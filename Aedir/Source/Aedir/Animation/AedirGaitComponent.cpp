@@ -1015,6 +1015,22 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		GaitState.ArmSwingLeft *= Armed(EAedirHand::Left) ? AedirArmedArmSwingShare : 1.f;
 		GaitState.ArmSwingRight *= Armed(EAedirHand::Right) ? AedirArmedArmSwingShare : 1.f;
 	}
+	// A hand held to a hurt place does not swing, nor an arm the other hand holds on to.
+	if (const USkeletalMeshComponent* SwingBody = CreatureOwner ? CreatureOwner->GetMesh() : nullptr)
+	{
+		const float Near = ClutchHeldArmNearCm * static_cast<float>(ActorTransform.GetScale3D().X);
+		for (int32 Slot = 0; Slot < 2; ++Slot)
+		{
+			const TCHAR* Suffix = Slot == 0 ? TEXT("_l") : TEXT("_r");
+			const FVector Shoulder = SwingBody->GetBoneLocation(FName(FString(TEXT("upperarm")) + Suffix));
+			const FVector Elbow = SwingBody->GetBoneLocation(FName(FString(TEXT("lowerarm")) + Suffix));
+			const FVector Wrist = SwingBody->GetBoneLocation(FName(FString(TEXT("hand")) + Suffix));
+			const FVector& Held = ClutchPlace[1 - Slot];
+			const bool bHeld = ClutchAlpha[1 - Slot] > 0.f && FMath::Min(FMath::PointDistToSegment(Held, Shoulder, Elbow), FMath::PointDistToSegment(Held, Elbow, Wrist)) < Near;
+			const float Still = FMath::Max(FMath::Clamp(ClutchAlpha[Slot], 0.f, 1.f), bHeld ? FMath::Clamp(ClutchAlpha[1 - Slot], 0.f, 1.f) : 0.f);
+			(Slot == 0 ? GaitState.ArmSwingLeft : GaitState.ArmSwingRight) *= 1.f - Still;
+		}
+	}
 	const float BalanceNow = BalanceComponent ? BalanceComponent->GetBalance() : 1.f;
 	GaitState.ArmBalanceSpread = FMath::FInterpTo(GaitState.ArmBalanceSpread, FMath::Clamp((0.85f - BalanceNow) / 0.5f, 0.f, 1.f), DeltaTime, 10.f);
 	GaitState.ArmRunSpread = RunBlend * RunArmSpreadShare;
@@ -2868,7 +2884,11 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 		// reaching after a place behind it, and the arm was drawn round to the back.
 		if (Wanted[Slot] > 0.f)
 		{
-			const FVector GoalIn = ActorTransform.InverseTransformPositionNoScale(Goal[Slot]);
+			// Moving, the place is followed slowly, so the hand rests over a swinging limb rather than swinging with it.
+			const float Moving = CreatureOwner ? FMath::Clamp(static_cast<float>(CreatureOwner->GetVelocity().Size2D()) / FMath::Max(ClutchMovingFullSpeedCm, 1.f), 0.f, 1.f) : 0.f;
+			const FVector RawGoalIn = ActorTransform.InverseTransformPositionNoScale(Goal[Slot]);
+			ClutchGoalEasedIn[Slot] = ClutchAlpha[Slot] <= KINDA_SMALL_NUMBER ? RawGoalIn : FMath::VInterpTo(ClutchGoalEasedIn[Slot], RawGoalIn, DeltaTime, FMath::Lerp(ClutchStillFollowHz, ClutchMovingFollowHz, Moving));
+			const FVector GoalIn = ClutchGoalEasedIn[Slot];
 			const FVector PlaceIn = ActorTransform.InverseTransformPositionNoScale(PlaceNow[Slot]);
 			const FVector OutIn = ActorTransform.InverseTransformVectorNoScale(OutNow[Slot]).GetSafeNormal();
 			if (ClutchAlpha[Slot] <= KINDA_SMALL_NUMBER || ClutchOutwardIn[Slot].IsNearlyZero())

@@ -1229,7 +1229,7 @@ void FAedirProceduralAnimProxy::ApplyGripOnBlade(FCSPose<FCompactPose>& CSPose, 
 	const float Off = FMath::RadiansToDegrees(OffRadians);
 	const float Turned = Off > GaitData.FistArmGripWristMaxDegrees ? GaitData.FistArmGripWristMaxDegrees / Off : 1.f;
 	const float LetGo = FMath::Max(GaitData.FistArmGripWristLetGoDegrees, 1.f);
-	const float Reach = 1.f - FMath::SmoothStep(LetGo - 50.f, LetGo, Off);
+	const float Reach = LetGo >= 180.f ? 1.f : 1.f - FMath::SmoothStep(LetGo - 50.f, LetGo, Off);
 	static IConsoleVariable* OffLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.GripLog"));
 	if (OffLogVar && OffLogVar->GetInt() != 0 && (OffLogVar->GetInt() > 1 || GFrameCounter % 6 == 0))
 	{

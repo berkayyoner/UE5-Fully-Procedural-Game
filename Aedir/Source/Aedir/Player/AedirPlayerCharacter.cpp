@@ -27,6 +27,7 @@
 
 #include "Engine/StaticMesh.h"
 #include "StaticMeshResources.h"
+#include "AnimationRuntime.h"
 #include "Engine/StaticMeshActor.h"
 
 #include "Settings/AedirSettingsSubsystem.h"
@@ -4003,7 +4004,24 @@ void AAedirPlayerCharacter::FistInfo(const FString& Label)
 				Moved[Index] = FMath::RadiansToDegrees(static_cast<float>(Now.AngularDistance(LastTurn[Index])));
 				LastTurn[Index] = Now;
 			}
-			UE_LOG(LogAedir, Display, TEXT("[FistInfo] %s bones turned hand_l %.0f lowerarm_l %.0f hand_r %.0f since last; hand_l %s"), *Label, Moved[0], Moved[1], Moved[2], *Turned(TEXT("hand_l")));
+			const AAedirItemActor* Blade = Interaction ? Interaction->GetHeldItem(EAedirHand::Right) : nullptr;
+			const FVector Point = Blade ? GetActorTransform().InverseTransformVectorNoScale(Blade->GetActorForwardVector()) : FVector::ZeroVector;
+			// How far each wrist is bent and turned off how the hand sits on the forearm at rest (degrees).
+			const auto WristOff = [&](const TCHAR* Forearm, const TCHAR* HandBone)
+			{
+				const FReferenceSkeleton& Ref = HandBody->GetSkeletalMeshAsset()->GetRefSkeleton();
+				const int32 F = Ref.FindBoneIndex(FName(Forearm));
+				const int32 H = Ref.FindBoneIndex(FName(HandBone));
+				if (F == INDEX_NONE || H == INDEX_NONE)
+				{
+					return 0.f;
+				}
+				const FQuat Rest = FAnimationRuntime::GetComponentSpaceTransformRefPose(Ref, F).GetRotation().Inverse() * FAnimationRuntime::GetComponentSpaceTransformRefPose(Ref, H).GetRotation();
+				const FQuat Now = HandBody->GetBoneQuaternion(FName(Forearm)).Inverse() * HandBody->GetBoneQuaternion(FName(HandBone));
+				return FMath::RadiansToDegrees(static_cast<float>(Now.AngularDistance(Rest)));
+			};
+			UE_LOG(LogAedir, Display, TEXT("[FistInfo] %s bones turned hand_l %.0f lowerarm_l %.0f hand_r %.0f since last; blade points %.2f %.2f %.2f; wrists off rest L %.0f R %.0f; hand_l %s"), *Label, Moved[0], Moved[1], Moved[2],
+				Point.X, Point.Y, Point.Z, WristOff(TEXT("lowerarm_l"), TEXT("hand_l")), WristOff(TEXT("lowerarm_r"), TEXT("hand_r")), *Turned(TEXT("hand_l")));
 		}
 		if (const USkeletalMeshComponent* ArmBody = GetMesh())
 		{

@@ -784,6 +784,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	float ClutchMoveSpeedCm = 220.f;
 
+	// Walking or running, a hand held to a hurt place follows the place only this quickly (per second, fully at
+	// ClutchMovingFullSpeedCm), so it rests over a swinging leg or arm instead of swinging along with every stride; standing
+	// it follows at ClutchStillFollowHz.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0.1"))
+	float ClutchMovingFollowHz = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0.1"))
+	float ClutchStillFollowHz = 30.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="1", Units="cm/s"))
+	float ClutchMovingFullSpeedCm = 150.f;
+
+	// An arm the other hand holds on to (its place this near the arm's bones) does not swing as the body walks, nor the arm
+	// holding.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", Units="cm"))
+	float ClutchHeldArmNearCm = 12.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	float ClutchTurnSpeed = 260.f;
 
@@ -1484,6 +1501,8 @@ private:
 	FVector ClutchLineFrom(const FVector& Shoulder, const FVector& PointWorld, const FVector& OutwardWorld, const FVector& Up) const;
 	// Where each hand holds, the place it holds and the way out of the body there, in the chest's frame: they go with the body.
 	FVector ClutchTargetIn[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	// Where the hurt place is, in the body's frame, eased as the body moves.
+	FVector ClutchGoalEasedIn[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	FVector ClutchPlaceIn[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	FVector ClutchOutwardIn[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	FVector ClutchUp = FVector::UpVector;

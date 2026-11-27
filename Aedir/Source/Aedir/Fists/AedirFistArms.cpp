@@ -440,9 +440,10 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			const float OutShare = FMath::Lerp(OneHandOut, FMath::SmoothStep(0.f, 1.f, FMath::Clamp(Past, 0.f, 1.f)), bBladeTwoHandEasedTurn ? GripAlpha : 0.f);
 			const float SideOut = FMath::Lerp(BladeSideOutDegrees, BladeTwoHandSideOutDegrees, GripAlpha);
 			const float CrossEnd = FMath::Lerp(BladeCrossTurnDegrees, BladeTwoHandCrossTurnDegrees, GripAlpha);
+			const float SideIn = FMath::Lerp(BladeSideInDegrees, BladeTwoHandSideInDegrees, GripAlpha);
 			const float TwoTurns = Share <= Split
-				? FMath::Lerp(0.f, bOwnSide ? BladeSideInDegrees : BladeCrossInDegrees, Share / Split)
-				: FMath::Lerp(bOwnSide ? BladeSideInDegrees : BladeCrossInDegrees, bOwnSide ? -SideOut : CrossEnd, OutShare);
+				? FMath::Lerp(0.f, bOwnSide ? SideIn : BladeCrossInDegrees, Share / Split)
+				: FMath::Lerp(bOwnSide ? SideIn : BladeCrossInDegrees, bOwnSide ? -SideOut : CrossEnd, OutShare);
 			// Fast, the wrist goes the one way all along, the edge leading.
 			const float OneWay = FMath::Lerp(0.f, bOwnSide ? -SideOut : CrossEnd, Share);
 			FistTurn[Slot] = FMath::Lerp(TwoTurns, OneWay, OneTurn) * Side;
@@ -478,6 +479,12 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			const float Peak = FMath::Clamp(BladeCrossWristUpPeak, 0.01f, 0.99f);
 			const float Bump = Share <= Peak ? FMath::SmoothStep(0.f, 1.f, Share / Peak) : 1.f - FMath::SmoothStep(0.f, 1.f, (Share - Peak) / (1.f - Peak));
 			BladeWristUp[Slot] += CrossSlow * (1.f - Raise) * Bump * FMath::Lerp(BladeAloneCrossWristUpDegrees, BladeTwoHandCrossWristUpDegrees, GripAlpha);
+			// In both hands, on its own side, it bends down towards the split so the point stays on the foe.
+			if (bFollows && bOwnSide && AimSide != 0.f)
+			{
+				const float Rise = Share <= Split ? FMath::SmoothStep(0.f, 1.f, Share / Split) : 1.f - FMath::SmoothStep(0.f, 1.f, (Share - Split) / (1.f - Split));
+				BladeWristUp[Slot] -= GripAlpha * (1.f - Raise) * Rise * BladeTwoHandSideWristDownDegrees;
+			}
 		}
 		BladeAimWay[Slot] = Look((Forward + Up * BladeGuardUpShare).GetSafeNormal());
 		ElbowWorld[Slot] = (Shoulder + FistWorld[Slot]) * 0.5 + Pole * (40.f * BodyScale);

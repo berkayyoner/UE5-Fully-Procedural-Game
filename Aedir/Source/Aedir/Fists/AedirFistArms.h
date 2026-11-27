@@ -373,18 +373,28 @@ public:
 	// In both hands, drawn round to its own side, the wrist bends up only this far by the end (BladeSideWristUpDegrees in
 	// one): further, the blade came to lie back along the second hand's forearm, and that hand turned right over on the grip.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
-	float BladeTwoHandSideWristUpDegrees = 20.f;
+	float BladeTwoHandSideWristUpDegrees = 50.f;
 
 	// In both hands, drawn round to its own side, the wrist's second turn ends turned out only this far (BladeSideOutDegrees
 	// in one): further, the second hand had to twist round its forearm by most of a half turn to stay on the grip.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
-	float BladeTwoHandSideOutDegrees = 0.f;
+	float BladeTwoHandSideOutDegrees = 50.f;
+
+	// In both hands, drawn round to its own side, the wrist turns in this far by the split (BladeSideInDegrees in one), so the
+	// point stays on the foe ahead and does not rise.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
+	float BladeTwoHandSideInDegrees = 70.f;
+
+	// And its wrist bends down by as much as this, most at the split and none at the middle or the end, so the point looks at
+	// the foe rather than up.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
+	float BladeTwoHandSideWristDownDegrees = 30.f;
 
 	// In both hands, brought across to the other side, the wrist's second turn ends turned this far (BladeCrossTurnDegrees in
 	// one): from all the way in it went round 120 degrees there, and the second hand, the blade near along its forearm,
 	// was turned round twice as fast as the first.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
-	float BladeTwoHandCrossTurnDegrees = -60.f;
+	float BladeTwoHandCrossTurnDegrees = 45.f;
 
 	// Brought across to the other side a blade's wrist turns out this far by BladeSideTurnSplit of the way, the point kept
 	// on the other, then back in to BladeCrossTurnDegrees at the end, the blade reaching from the other side round back.
@@ -471,13 +481,13 @@ public:
 	// 32 it lay 28 degrees across the grip at rest, crooked to the carrying hand; at 60, 7):
 	// past it the hand would turn into the blade.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandWristMaxDegrees = 60.f;
+	float TwoHandWristMaxDegrees = 180.f;
 
 	// The second hand on the grip turns about its own forearm to take hold at most the first this far one way (as the blade
 	// goes round to the carrying hand's side) and the second the other, and goes on from the turn it had: past half a turn
 	// the shortest way round flipped to the other side and the hand went right round.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="179", Units="deg"))
-	float TwoHandPalmMaxTurnDegrees = 100.f;
+	float TwoHandPalmMaxTurnDegrees = 179.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="179", Units="deg"))
 	float TwoHandPalmMaxTurnBackDegrees = 179.f;
@@ -485,7 +495,7 @@ public:
 	// The further the second hand is off its hold on the grip, the less its wrist reaches for it, not at all from this far off
 	// (starting 50 degrees before).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="60", ClampMax="180", Units="deg"))
-	float TwoHandWristLetGoDegrees = 165.f;
+	float TwoHandWristLetGoDegrees = 180.f;
 
 	// The second hand turns its palm round its forearm to its hold on the grip only as far as that way is clear: not at all
 	// with the hold's palm this little off along the forearm (share of it across), wholly from 0.4 more.
