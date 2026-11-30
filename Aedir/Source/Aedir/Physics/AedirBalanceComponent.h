@@ -508,7 +508,7 @@ public:
 	float SinkRiseSpeed = 60.f;
 
 	// How far the hips have sunk under a lost balance, in the world's cm.
-	float GetBalanceSinkCm() const { return SinkCm; }
+	float GetBalanceSinkCm() const { return SinkCm + SettleSinkNow; }
 
 	// Where the weight settles over the feet as the body stands is learnt over ComSettleSeconds while it is steady. The hips
 	// tip after the weight gone off from there however it got there: more than ComLeanFromCm off, ComLeanDegreesPerCm for
@@ -1053,6 +1053,70 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="1"))
 	float HoistSettleMoveShare = 0.5f;
 
+	// Hauled up, the body finds its feet as it is, not as the pose would have it: the pose's hips start as low as the real
+	// ones are and come up from there at SettleRiseCmPerSecond, so the muscles neither let them sag nor fling them up;
+	// the capsule slides in under where the hips really are (SettleFollowPerSecond of the way each second) instead of the
+	// hips being pulled over to it, and left behind the feet step after it. The weight is taken where the bodies really
+	// are, and off the feet by more than SettleStepMarginCm it steps to catch itself. It may walk only once it really
+	// stands: the hips within SettleStoodCm of the standing pose, the trunk up to SettleStoodUpright, and the weight over
+	// the feet; at most after SettleHoldMaxSeconds.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="1", ClampMax="300"))
+	float SettleRiseCmPerSecond = 35.f;
+
+	// A weapon swung hard is driven by its arm's muscles harder than a guard is held (UAedirBodyControlComponent::
+	// SwingArmBoost), as a punch is: not at all while the pose moves the hand holding it slower than the first of
+	// SwingArmHandCmPerSecMinMax about the chest, fully from the second, and the drive lets go over SwingArmDriveFadeSeconds
+	// once the swing slows.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Body")
+	FVector2D SwingArmHandCmPerSecMinMax = FVector2D(150.f, 450.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Body", meta=(ClampMin="0.01", ClampMax="2"))
+	float SwingArmDriveFadeSeconds = 0.2f;
+
+	// Getting up, a hand goes to the ground in an arc: while more than HoistHandArcFromCm from its spot (along the
+	// ground) it is led up to HoistHandArcLiftShare of the way still to go above it (at most HoistHandArcMaxCm) and
+	// HoistHandArcOutCm out from the trunk, all of it from HoistHandArcFullCm further on, less as it comes in.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="50"))
+	float HoistHandArcFromCm = 5.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="1", ClampMax="100"))
+	float HoistHandArcFullCm = 20.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="2"))
+	float HoistHandArcLiftShare = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="60"))
+	float HoistHandArcMaxCm = 20.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="40"))
+	float HoistHandArcOutCm = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="30"))
+	float SettleFollowPerSecond = 6.f;
+
+	// The pose's hips are never more than SettleLeadCm above the real ones nor sunk more than SettleSinkMaxCm, and are
+	// first measured once the pose has come within SettlePoseCatchCm of them.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="40"))
+	float SettleLeadCm = 6.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="80"))
+	float SettleSinkMaxCm = 35.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="5", ClampMax="200"))
+	float SettlePoseCatchCm = 40.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="-30", ClampMax="30"))
+	float SettleStepMarginCm = 2.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="30"))
+	float SettleStoodCm = 3.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="1"))
+	float SettleStoodUpright = 0.93f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.2", ClampMax="10"))
+	float SettleHoldMaxSeconds = 2.5f;
+
 	// Coming up the last of the way the body finds its feet: from HoistFeetFromSteps before the end of the steps on (coming in
 	// over HoistFeetEaseSteps) each foot is held flat to the ground where it stands, by a spring of HoistFootSpringPerSecondSq
 	// and turned flat at HoistFootHz, and the hips are lifted no higher than the legs reach from them (HoistLegReachShare of
@@ -1203,6 +1267,8 @@ public:
 	bool IsHoisting() const { return bHoisting; }
 	// Just hauled up onto its feet, being taken into the standing pose.
 	bool IsSettling() const { return HoistSettleLeft > 0.f; }
+	// Dev: one line on how the body stands while it gets up and finds its feet ([RiseWatch]).
+	FString DescribeRise() const;
 	// How far an awake body has come round from lying senseless, 0 to 1.
 	float GetWakeShare() const { return WakeShare; }
 	// The step of getting up the body is at (between two, mixed), and how far along the steps it is (0 lying, 1 the first
@@ -1692,6 +1758,10 @@ private:
 	float HoistSeconds = 0.f;
 	float HoistHighest = 0.f;
 	float HoistSettleLeft = 0.f;
+	// The pose's hands about its chest a frame ago, and how hard each arm is driven by a weapon swing now.
+	FVector SwingHandLast[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	bool bSwingHandKnown = false;
+	float SwingArmDrive[2] = { 0.f, 0.f };
 	double HeldUpUntil = 0.0;
 	float BodyThroughLeft = 0.f;
 	void SetBodyThrough(bool bThrough);
@@ -1903,6 +1973,13 @@ private:
 	FRotator CurrentLean = FRotator::ZeroRotator;
 	float TimeBelowThreshold = 0.f;
 	float SinkCm = 0.f;
+	// Just hauled up: how far below the standing pose the hips were when handed over, how far below it the pose has them
+	// now, how long since, and whether the body is held still until it stands.
+	float SettleSinkStart = -1.f;
+	float SettleSinkNow = 0.f;
+	float SettleElapsed = 0.f;
+	bool bSettleHolding = false;
+	void UpdateSettle(float DeltaTime);
 	float SinkSpeed = 0.f;
 	float SinkLastBalance = 1.f;
 	double NextSinkLogTime = 0.0;

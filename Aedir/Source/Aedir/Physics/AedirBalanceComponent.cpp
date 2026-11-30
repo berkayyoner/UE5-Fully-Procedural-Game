@@ -531,25 +531,8 @@ void UAedirBalanceComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	UpdateFaint(DeltaTime);
 	LookWhileDown();
 	UpdateKickLegContacts();
-	{
-		// Just hauled up, the capsule stays under the body while it finds its feet; walked or pushed off, it would leave the
-		// body behind, and the body would then be put back after it in one jump.
-		const bool bWasSettling = HoistSettleLeft > 0.f;
-		HoistSettleLeft = FMath::Max(HoistSettleLeft - DeltaTime, 0.f);
-		if (UCharacterMovementComponent* SettleMovement = CharacterOwner->GetCharacterMovement(); SettleMovement && !bIsRagdoll)
-		{
-			// Well on its way into the standing pose it may step off.
-			const bool bHeldStill = HoistSettleLeft > HoistSettleSeconds * (1.f - HoistSettleMoveShare);
-			if (bHeldStill)
-			{
-				SettleMovement->StopMovementImmediately();
-			}
-			else if (bWasSettling && SettleMovement->MovementMode == MOVE_None && !IsGettingUp())
-			{
-				SettleMovement->SetMovementMode(MOVE_Walking);
-			}
-		}
-	}
+	HoistSettleLeft = FMath::Max(HoistSettleLeft - DeltaTime, 0.f);
+	UpdateSettle(DeltaTime);
 	UpdateGetUp(DeltaTime);
 	UpdatePelvisLean(DeltaTime);
 	UpdateBalanceSink(DeltaTime);
@@ -945,6 +928,32 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 	const UAedirFistArms* FistArms = CharacterOwner->FindComponentByClass<UAedirFistArms>();
 	BodyControl->SetTwoHandGrip(FistArms ? FistArms->GetGripAlpha() : 0.f);
 	BodyControl->SetPunchArm(FistArms && FistArms->IsPunchDriving() ? FistArms->GetPunchSlot() : -1);
+	// A weapon swung hard is driven by its arm's muscles, as a punch is: read off how fast the pose throws the hand that
+	// holds it about the chest, and both arms of a two-handed grip together.
+	{
+		float Drive[2] = { 0.f, 0.f };
+		const FVector Chest = BodyControl->GetPoseLocation(TEXT("spine_05"));
+		const UAedirInteractionComponent* Hands = Creature ? Creature->Interaction.Get() : nullptr;
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const FVector Hand = BodyControl->GetPoseLocation(Side == 0 ? TEXT("hand_l") : TEXT("hand_r")) - Chest;
+			const AAedirItemActor* Held = Hands ? Hands->GetHeldItem(Side == 0 ? EAedirHand::Left : EAedirHand::Right) : nullptr;
+			const float Speed = bSwingHandKnown && DeltaTime > KINDA_SMALL_NUMBER ? static_cast<float>(FVector::Dist(Hand, SwingHandLast[Side])) / DeltaTime : 0.f;
+			SwingHandLast[Side] = Hand;
+			const float Want = Held ? FMath::SmoothStep(static_cast<float>(SwingArmHandCmPerSecMinMax.X), FMath::Max(static_cast<float>(SwingArmHandCmPerSecMinMax.Y), static_cast<float>(SwingArmHandCmPerSecMinMax.X) + 1.f), Speed) : 0.f;
+			const float Was = SwingArmDrive[Side];
+			SwingArmDrive[Side] = Want >= Was ? Want : FMath::Max(Want, Was - DeltaTime / FMath::Max(SwingArmDriveFadeSeconds, 0.01f));
+			UE_CLOG(Was < 0.5f && SwingArmDrive[Side] >= 0.5f, LogAedir, Log, TEXT("[Swing] %s drives its %s arm hard into the swing, the hand going %.0f cm/s."), *GetNameSafe(GetOwner()), Side == 1 ? TEXT("right") : TEXT("left"), Speed);
+			Drive[Side] = SwingArmDrive[Side];
+		}
+		bSwingHandKnown = true;
+		// One thing in both hands: both arms swing it.
+		if (Hands && Hands->GetHeldItem(EAedirHand::Left) && Hands->GetHeldItem(EAedirHand::Left) == Hands->GetHeldItem(EAedirHand::Right))
+		{
+			Drive[0] = Drive[1] = FMath::Max(Drive[0], Drive[1]);
+		}
+		BodyControl->SetSwingArms(Drive[0], Drive[1]);
+	}
 	// Held slack as long as the blow lasts, then the muscles take hold again quickly.
 	if (!GetWorld() || GetWorld()->GetTimeSeconds() >= BlowSoftUntil)
 	{
@@ -1008,7 +1017,7 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 		const FBodyInstance* Foot = BodyMesh->GetBodyInstance(Bone);
 		// Just come into the world it has no pose yet to be measured against.
 		const bool bThere = bFootPlanted[Side] || !Foot || SpawnAge < SpawnPosedSeconds + 0.5f || FVector::DistSquared(Foot->GetUnrealWorldTransform().GetLocation(), BodyControl->GetPoseLocation(Bone)) < FMath::Square(PlantedFootCatchCm);
-		bFootPlanted[Side] = bPlantable && Lift < AedirPlantedFootLift && bThere && HoistSettleLeft <= HoistSettleSeconds * (1.f - HoistSettleMoveShare);
+		bFootPlanted[Side] = bPlantable && Lift < AedirPlantedFootLift && bThere && !bSettleHolding && HoistSettleLeft <= HoistSettleSeconds * (1.f - HoistSettleMoveShare);
 		return bFootPlanted[Side];
 	};
 	const bool bPlantLeft = Plant(0, Pose.LeftFootLift);
@@ -1674,6 +1683,17 @@ bool UAedirBalanceComponent::GetRecoveryStepRequest(FVector& OutDirectionWorld, 
 		return false;
 	}
 
+	// Finding its feet after getting up, the weight off them is caught with a step however steady the body feels.
+	if (bSettleHolding)
+	{
+		if (SupportMargin >= -SettleStepMarginCm)
+		{
+			return false;
+		}
+		OutDirectionWorld = ComOffsetDirection;
+		OutUrgency = FMath::Clamp(-SupportMargin / ComBalanceFullLossMarginCm + 0.3f, 0.3f, 1.f);
+		return true;
+	}
 	// A body that is steady and unhurt never reaches with a foot, however the sampled centre of mass sits.
 	if (Balance > ComBalanceSteadyBalance && StaggerSeconds <= 0.f)
 	{
@@ -1841,7 +1861,8 @@ void UAedirBalanceComponent::SampleCenterOfMass()
 			? BodyMesh->GetBoneLocation(BoneName, EBoneSpaces::WorldSpace)
 			: Body->GetCOMPosition();
 		// Pushed about by blows, the bodies are where the weight really is.
-		const FVector BodyLocation = Body->IsInstanceSimulatingPhysics() ? FMath::Lerp(PoseLocation, Body->GetCOMPosition(), ComPhysicalShare) : PoseLocation;
+		// Finding its feet, the body is not yet where the pose has it: its weight is where its bodies are.
+		const FVector BodyLocation = Body->IsInstanceSimulatingPhysics() ? FMath::Lerp(PoseLocation, Body->GetCOMPosition(), bSettleHolding ? 1.f : ComPhysicalShare) : PoseLocation;
 		WeightedSum += BodyLocation * Mass;
 		TotalMass += Mass;
 	}
@@ -1931,6 +1952,101 @@ void UAedirBalanceComponent::SampleCenterOfMass()
 		UE_LOG(LogAedir, Log, TEXT("[Com] %s weight %.1f forward %.1f right of the feet, off where it settles by %.1f %.1f, %.1f cm from their edge%s, balance %.2f, hips %s"), *GetNameSafe(GetOwner()), ComFromFeetLocal.X, ComFromFeetLocal.Y,
 			ComDriftLocal.X, ComDriftLocal.Y, ComEdgeCm, bComEdgeCounts ? TEXT("") : TEXT(" (walking)"), Balance, *CurrentLean.ToCompactString());
 	}
+}
+
+void UAedirBalanceComponent::UpdateSettle(float DeltaTime)
+{
+	// Just hauled up, the capsule stays under the body while it finds its feet; walked or pushed off, it would leave the
+	// body behind, and the body would then be put back after it in one jump.
+	UCharacterMovementComponent* Movement = CharacterOwner ? CharacterOwner->GetCharacterMovement() : nullptr;
+	if (!bSettleHolding || bIsRagdoll || !BodyMesh || !BodyControl || !Movement)
+	{
+		bSettleHolding = false;
+		SettleSinkNow = 0.f;
+		return;
+	}
+	SettleElapsed += DeltaTime;
+	const FBodyInstance* Pelvis = BodyMesh->GetBodyInstance(PelvisBoneName);
+	const FVector Hips = Pelvis ? Pelvis->GetUnrealWorldTransform().GetLocation() : BodyMesh->GetBoneLocation(PelvisBoneName);
+	const FVector Posed = BodyControl->GetPoseLocation(PelvisBoneName);
+	// How far below the standing pose's hips the real ones are, without what the pose is sunk by now.
+	const float Below = static_cast<float>(Posed.Z + SettleSinkNow - Hips.Z);
+	if (SettleSinkStart < 0.f)
+	{
+		// The pose is put on the capsule a frame or two after the body is handed over to it.
+		if (FVector::Dist2D(Hips, Posed) > SettlePoseCatchCm)
+		{
+			Movement->StopMovementImmediately();
+			return;
+		}
+		SettleSinkStart = FMath::Max(Below, 0.f);
+		SettleSinkNow = SettleSinkStart;
+		UE_LOG(LogAedir, Log, TEXT("[GetUp] %s finds its feet from %.0f cm below the standing pose, %.0f cm aside of it."), *GetNameSafe(GetOwner()), SettleSinkStart, FVector::Dist2D(Hips, Posed));
+	}
+	// The pose's hips come up at the pace of a body standing up, and never more than a little ahead of the real ones: the
+	// muscles lift them, they do not fling them up to where the pose is.
+	SettleSinkNow = FMath::Clamp(FMath::Max(SettleSinkNow - SettleRiseCmPerSecond * DeltaTime, Below - SettleLeadCm), 0.f, SettleSinkMaxCm);
+	// The capsule slides in under the hips; the pose and the feet left behind go after it.
+	const FVector Aside = FVector(Hips.X - Posed.X, Hips.Y - Posed.Y, 0.f);
+	if (IsAuthoritative() && Aside.SizeSquared() > 0.25f)
+	{
+		CharacterOwner->AddActorWorldOffset(Aside * FMath::Clamp(SettleFollowPerSecond * DeltaTime, 0.f, 1.f), true, nullptr, ETeleportType::None);
+	}
+	Movement->StopMovementImmediately();
+	const FVector Spine = (BodyMesh->GetBoneLocation(TEXT("neck_01")) - BodyMesh->GetBoneLocation(TEXT("spine_01"))).GetSafeNormal();
+	// Standing: the muscles come well in, the hips up where the pose has them, the trunk up and the weight over the feet.
+	const bool bStrong = HoistSettleLeft <= HoistSettleSeconds * (1.f - HoistSettleMoveShare);
+	const bool bStood = bStrong && SettleSinkNow <= 0.f && Below <= SettleStoodCm && Spine.Z >= SettleStoodUpright && Aside.Size() <= SettleStoodCm * 2.f && bSupportGrounded && SupportMargin >= 0.f;
+	if (bStood || SettleElapsed >= SettleHoldMaxSeconds)
+	{
+		bSettleHolding = false;
+		SettleSinkNow = 0.f;
+		if (Movement->MovementMode == MOVE_None && !IsGettingUp())
+		{
+			Movement->SetMovementMode(MOVE_Walking);
+		}
+		UE_LOG(LogAedir, Log, TEXT("[GetUp] %s %s after %.2f s: the hips %.0f cm below the standing pose, %.0f cm aside, the chest up %.2f, the weight %.0f cm inside the feet."), *GetNameSafe(GetOwner()),
+			bStood ? TEXT("stands") : TEXT("is let walk without having stood"), SettleElapsed, Below, Aside.Size(), Spine.Z, SupportMargin);
+	}
+}
+
+FString UAedirBalanceComponent::DescribeRise() const
+{
+	if (!BodyMesh || !CharacterOwner)
+	{
+		return TEXT("no body");
+	}
+	const FVector Spine = (BodyMesh->GetBoneLocation(TEXT("neck_01")) - BodyMesh->GetBoneLocation(TEXT("spine_01"))).GetSafeNormal();
+	const FBodyInstance* Pelvis = BodyMesh->GetBodyInstance(PelvisBoneName);
+	const FVector Hips = Pelvis ? Pelvis->GetUnrealWorldTransform().GetLocation() : BodyMesh->GetBoneLocation(PelvisBoneName);
+	const FVector Posed = BodyControl ? BodyControl->GetPoseLocation(PelvisBoneName) : Hips;
+	// Where the weight really is, from the bodies alone, against the feet on the ground.
+	FVector Sum = FVector::ZeroVector;
+	double Mass = 0.0;
+	for (const FBodyInstance* Body : BodyMesh->Bodies)
+	{
+		if (Body && Body->GetBodyMass() > 0.f)
+		{
+			Sum += Body->GetCOMPosition() * Body->GetBodyMass();
+			Mass += Body->GetBodyMass();
+		}
+	}
+	TArray<FVector2D> Points;
+	AddFootSupportPoints(FootLeftBone, BallLeftBone, Points);
+	AddFootSupportPoints(FootRightBone, BallRightBone, Points);
+	TArray<FVector2D> Hull;
+	ComputeConvexHull2D(Points, Hull);
+	const FVector Com = Mass > 0.0 ? Sum / Mass : Hips;
+	const float Edge = Hull.Num() > 0 ? ComputeSupportMargin(Hull, FVector2D(Com.X, Com.Y)) : 0.f;
+	const UCharacterMovementComponent* Movement = CharacterOwner->GetCharacterMovement();
+	FVector StepWay;
+	float Urgency = 0.f;
+	const bool bStep = GetRecoveryStepRequest(StepWay, Urgency);
+	const float FloorZ = static_cast<float>(CharacterOwner->GetActorLocation().Z - (BodyCapsule ? BodyCapsule->GetScaledCapsuleHalfHeight() : 0.f));
+	return FString::Printf(TEXT("%s mode %d, chest up %.2f, hips %.0f cm up, %.1f cm from the pose aside and %.1f below it, the weight %.1f cm inside the feet (sampled %.1f), balance %.2f, step %d, speed %.0f, settle %.2f, ankles %.0f %.0f up, hands %.0f %.0f up"),
+		bIsRagdoll ? (bHoisting ? TEXT("hauling") : TEXT("down")) : HoistSettleLeft > 0.f ? TEXT("settling") : IsGettingUp() ? TEXT("rising") : TEXT("standing"),
+		Movement ? static_cast<int32>(Movement->MovementMode.GetValue()) : -1, Spine.Z, Hips.Z - FloorZ, FVector::Dist2D(Hips, Posed), Posed.Z - Hips.Z, Edge, ComEdgeCm, Balance, bStep ? 1 : 0,
+		CharacterOwner->GetVelocity().Size2D(), HoistSettleLeft, BodyMesh->GetBoneLocation(FootLeftBone).Z - FloorZ, BodyMesh->GetBoneLocation(FootRightBone).Z - FloorZ, BodyMesh->GetBoneLocation(TEXT("hand_l")).Z - FloorZ, BodyMesh->GetBoneLocation(TEXT("hand_r")).Z - FloorZ);
 }
 
 float UAedirBalanceComponent::GetFoundFeetShare() const
@@ -3072,6 +3188,8 @@ void UAedirBalanceComponent::ApplyRagdollPhysics(bool bRagdoll)
 		bHoistFinished = false;
 		HoistDrive = 0.f;
 		HoistSettleLeft = 0.f;
+		bSettleHolding = false;
+		SettleSinkNow = 0.f;
 		if (BodyControl)
 		{
 			BodyControl->SetHoist(0.f);
@@ -3238,6 +3356,10 @@ void UAedirBalanceComponent::ApplyRagdollPhysics(bool bRagdoll)
 			BodyControl->SetLimp(false);
 			BodyControl->SetRising(false);
 			HoistSettleLeft = HoistSettleSeconds;
+			bSettleHolding = true;
+			SettleSinkStart = -1.f;
+			SettleSinkNow = 0.f;
+			SettleElapsed = 0.f;
 			// The hips' and feet's hold comes in from nothing from this very step on, before the hips are tied to the capsule.
 			BodyControl->SetHoldEase(0.f);
 			BodyControl->HoldArmsThroughHandover(HandoverArmHoldSeconds);
@@ -3998,8 +4120,26 @@ void UAedirBalanceComponent::UpdateHoist(float FrameSeconds)
 		Spot = Under + FVector(0.f, 0.f, HoistHandAboveGroundCm * Scale);
 		const FVector HandAt = HandBody->GetUnrealWorldTransform().GetLocation();
 		HandOff = FMath::Max(HandOff, static_cast<float>(FVector::Dist(Spot, HandAt)));
+		// The hand is carried to its spot in an arc, not straight at it: the further it still has to go, the higher off the
+		// ground and the further out from the trunk it is led, so on the way it passes over what lies there and round its own
+		// body instead of through them, and comes down onto the spot from above.
+		FVector Aim = Spot;
+		const float ToGo = static_cast<float>(FVector::Dist2D(HandAt, Spot));
+		if (ToGo > HoistHandArcFromCm * Scale)
+		{
+			const float Far = FMath::Clamp((ToGo - HoistHandArcFromCm * Scale) / FMath::Max(HoistHandArcFullCm * Scale, 1.f), 0.f, 1.f);
+			const FVector TrunkFrom = Hips;
+			const FVector TrunkTo = Chest ? Chest->GetUnrealWorldTransform().GetLocation() : Hips + Headward * (ChestAboveHips * Scale);
+			const FVector OnTrunk = FMath::ClosestPointOnSegment(HandAt, TrunkFrom, TrunkTo);
+			FVector Out = FVector(HandAt.X - OnTrunk.X, HandAt.Y - OnTrunk.Y, 0.f).GetSafeNormal();
+			if (Out.IsNearlyZero())
+			{
+				Out = FVector(Spot.X - OnTrunk.X, Spot.Y - OnTrunk.Y, 0.f).GetSafeNormal();
+			}
+			Aim = Spot + FVector(0.f, 0.f, FMath::Min(ToGo * HoistHandArcLiftShare, HoistHandArcMaxCm * Scale) * Far) + Out * (HoistHandArcOutCm * Scale * Far);
+		}
 		const float Hk = HoistHandSpringPerSecondSq;
-		const FVector HandAccel = ((Spot - HandAt) * Hk - HandBody->GetUnrealWorldVelocity() * (2.f * FMath::Sqrt(Hk))) * (Share * AedirStableSpring(FMath::Sqrt(Hk), DeltaTime)) + FVector(0.f, 0.f, Gravity * 0.5f * Share);
+		const FVector HandAccel = ((Aim - HandAt) * Hk - HandBody->GetUnrealWorldVelocity() * (2.f * FMath::Sqrt(Hk))) * (Share * AedirStableSpring(FMath::Sqrt(Hk), DeltaTime)) + FVector(0.f, 0.f, Gravity * 0.5f * Share);
 		// The hand carries the arm after it: the force is for the whole arm's weight.
 		float ArmMass = 0.f;
 		for (const TCHAR* Part : { TEXT("hand"), TEXT("lowerarm"), TEXT("upperarm") })
@@ -4905,7 +5045,7 @@ void UAedirBalanceComponent::HurtPartOnImpact(FName Bone, const FVector& NormalI
 	if (UAedirStatsComponent* StatsComponent = FindStats())
 	{
 		// Knocked over, a body only knocks itself; come down from a height, it breaks.
-		StatsComponent->ApplyDamage((Speed - Harmless) * ImpactDamagePerSpeed, Speed >= ImpactBreakSpeed ? EAedirHarm::Blow : EAedirHarm::Knock);
+		StatsComponent->ApplyDamage((Speed - Harmless) * ImpactDamagePerSpeed, Speed >= ImpactBreakSpeed ? EAedirHarm::Blow : Bone == HeadBoneName ? EAedirHarm::HeadKnock : EAedirHarm::Knock);
 	}
 	UAedirSfxSubsystem::Play(this, EAedirSfx::BodyImpact, Hit.ImpactPoint, FMath::Clamp((Speed - Harmless) / ImpactHarmlessSpeed, 0.2f, 1.f));
 	// Struck hard against the ground or something fixed, from a fall or thrown against it, it knocks dust off where it met.
@@ -4970,7 +5110,7 @@ float UAedirBalanceComponent::KnockPart(FName Bone, FName BehindBone, float Spee
 		Damage = (Speed - FistWorldHarmlessSpeed) * FistWorldDamagePerSpeed * DamageShare;
 		if (UAedirStatsComponent* StatsComponent = FindStats())
 		{
-			StatsComponent->ApplyDamage(Damage, EAedirHarm::Knock);
+			StatsComponent->ApplyDamage(Damage, Bone == HeadBoneName ? EAedirHarm::HeadKnock : EAedirHarm::Knock);
 		}
 	}
 	KnockWatchBone = Bone;

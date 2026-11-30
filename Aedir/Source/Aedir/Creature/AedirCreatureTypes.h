@@ -30,14 +30,17 @@ enum class EAedirSkill : uint8
 	Count UMETA(Hidden)
 };
 
-// What a hurt does to a body. Knock: a fist, a kick, a bump; it takes the senses and never the life. Blow: a weapon, a long
-// fall; it hurts inside as well. Life: poison, hunger, lightning, a hand at the throat; it goes at the life.
+// What a hurt does to a body. Knock: a fist, a kick, a bump anywhere but the head; it never takes the life, and never the
+// senses either, however much of the health it has taken: a fist against a wall or into the belly does not knock anyone
+// out. HeadKnock: the same to the head; once there is no health left for it to take, it takes the senses. Blow: a weapon,
+// a long fall; it hurts inside as well. Life: poison, hunger, lightning, a hand at the throat; it goes at the life.
 UENUM(BlueprintType)
 enum class EAedirHarm : uint8
 {
 	Knock,
 	Blow,
-	Life
+	Life,
+	HeadKnock
 };
 
 USTRUCT(BlueprintType)

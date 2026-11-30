@@ -110,7 +110,12 @@ public:
 
 	// Just hauled up, the legs' share of their strength they come in from (to all of it as the hold comes in).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
-	float SettleLegStartShare = 0.4f;
+	float SettleLegStartShare = 0.85f;
+
+	// And its hips are held on the capsule by this share of their hold from the first: they carry the body's weight (the
+	// legs standing do not meet the ground), and held by none they let it drop.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
+	float SettleHipStartShare = 0.85f;
 
 	// And its feet are held where they stand by this share of what they are later.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
@@ -235,6 +240,13 @@ public:
 	// The arm throwing a punch now (0 left, 1 right, -1 none).
 	void SetPunchArm(int32 Side);
 
+	// A weapon swung hard is driven by its arm up to this many times as hard as a guard is held, by how hard the swing is.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="1", ClampMax="5"))
+	float SwingArmBoost = 1.8f;
+
+	// How hard each arm is driven by a weapon swing now (0..1, left and right).
+	void SetSwingArms(float Left, float Right);
+
 	// An arm (from the upper arm down) shown as the pose has it, its bodies simulating under it, or shown where its bodies are.
 	void SetArmsPosed(bool bLeft, bool bRight);
 	bool IsArmPosed(bool bRight) const { return bArmPosed[bRight ? 1 : 0]; }
@@ -344,6 +356,7 @@ private:
 	float FaintLegWeight = 0.f;
 	float FaintTone = 0.f;
 	int32 PunchArm = -1;
+	float SwingArm[2] = { 0.f, 0.f };
 	float HoldEase = 1.f;
 	bool bAirborne = false;
 	bool bRising = false;

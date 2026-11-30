@@ -434,9 +434,10 @@ float UAedirStatsComponent::ApplyDamage(float Amount, EAedirHarm Harm)
 	}
 
 	// A body already failing slips away faster with every further wound; fists do not hurry it.
+	const bool bKnock = Harm == EAedirHarm::Knock || Harm == EAedirHarm::HeadKnock;
 	if (bIsDying)
 	{
-		if (Harm != EAedirHarm::Knock)
+		if (!bKnock)
 		{
 			LoseBlood(Amount);
 		}
@@ -444,13 +445,13 @@ float UAedirStatsComponent::ApplyDamage(float Amount, EAedirHarm Harm)
 	}
 
 	HealthQuietSeconds = 0.f;
-	const float Floor = Harm == EAedirHarm::Knock ? MaxHealth * KnockHealthFloor : 0.f;
+	const float Floor = bKnock ? MaxHealth * KnockHealthFloor : 0.f;
 	const float AppliedDamage = FMath::Min(Amount, FMath::Max(Health - Floor, 0.f));
 	Health -= AppliedDamage;
-	if (Harm == EAedirHarm::Knock)
+	if (bKnock)
 	{
-		// A fist has nothing more to take than the senses.
-		if (AppliedDamage < Amount)
+		// A fist to the head has nothing more to take than the senses; anywhere else it has nothing more to take at all.
+		if (AppliedDamage < Amount && Harm == EAedirHarm::HeadKnock)
 		{
 			GoSenseless(TEXT("beaten"));
 		}

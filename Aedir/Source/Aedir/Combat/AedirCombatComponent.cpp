@@ -4608,7 +4608,7 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 	// No one blow takes more than a share of a body's health, the head a larger one.
 	const float MaxShare = Zone == EAedirBodyZone::Head ? HeadBlowMaxHealthShare : BlowMaxHealthShare;
 	const float Damage = DamageShare * (!Victim->Stats ? RawDamage : FMath::Min(RawDamage, Victim->Stats->GetMaxHealth() * MaxShare));
-	const float AppliedDamage = Victim->ReceiveCreatureDamage(Damage, HeldItem ? EAedirHarm::Blow : EAedirHarm::Knock);
+	const float AppliedDamage = Victim->ReceiveCreatureDamage(Damage, HeldItem ? EAedirHarm::Blow : Zone == EAedirBodyZone::Head ? EAedirHarm::HeadKnock : EAedirHarm::Knock);
 	// A heavy enough blow to the head knocks out a body that lives through it.
 	if (Zone == EAedirBodyZone::Head && Victim->Stats)
 	{
@@ -6650,7 +6650,7 @@ void UAedirCombatComponent::ApplyBodyPartBlow(AAedirCreature* Victim, const FHit
 	const float RawDamage = Energy * ImpactDamageScale * ComputeDamageTypeFactor(EAedirDamageType::Blunt, 0.f) * GetZoneDamageMultiplier(Zone) * ArmorFactor * Harm * FistShare + FistDamage * Harm * FistShare;
 	const float MaxShare = Zone == EAedirBodyZone::Head ? HeadBlowMaxHealthShare : BlowMaxHealthShare;
 	const float Damage = !Victim->Stats ? RawDamage : FMath::Min(RawDamage, Victim->Stats->GetMaxHealth() * MaxShare);
-	const float KickDamage = Victim->ReceiveCreatureDamage(Damage, EAedirHarm::Knock);
+	const float KickDamage = Victim->ReceiveCreatureDamage(Damage, Zone == EAedirBodyZone::Head ? EAedirHarm::HeadKnock : EAedirHarm::Knock);
 	if (Zone == EAedirBodyZone::Head && Victim->Stats)
 	{
 		Victim->Stats->TakeHeadBlow(KickDamage);

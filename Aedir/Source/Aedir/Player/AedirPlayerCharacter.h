@@ -89,6 +89,19 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="1", ClampMax="60"))
 	float CameraBackFollowSpeed = 18.f;
 
+	// How much of the body's motion reaches the camera goes with how fast the body moves: standing and walking (up to the
+	// first of CameraMotionSpeedMinMax, cm/s) the first of CameraMotionShareMinMax of it, followed at the first of
+	// CameraMotionFollowSpeedMinMax so the small sway of a stance or a walk is smoothed away; running (from the second
+	// speed) the second share, followed at the second speed. Both are on top of the player's Camera body motion setting.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
+	FVector2D CameraMotionSpeedMinMax = FVector2D(130.f, 280.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
+	FVector2D CameraMotionShareMinMax = FVector2D(0.3f, 0.5f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
+	FVector2D CameraMotionFollowSpeedMinMax = FVector2D(6.f, 18.f);
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float CameraRagdollFollowSpeed = 5.f;
 
@@ -145,6 +158,11 @@ public:
 	FVector2D CameraBackAngleBaseline = FVector2D::ZeroVector;
 	FRotator CameraBackTurn = FRotator::ZeroRotator;
 	bool bCameraBackReady = false;
+	// How fast the body is taken to be moving for the camera's share of its motion, eased so a stop does not snap it.
+	float CameraMotionPace = 0.f;
+	// This frame's share of the body's motion the camera takes, setting included, and how fast it follows it.
+	float CameraMotionShare = 1.f;
+	float CameraMotionFollow = 18.f;
 	// Dev (CameraWatch): the most the pivot and the view moved with the body over the window.
 	float CameraWatchLeft = 0.f;
 	FVector CameraWatchMin = FVector::ZeroVector;
@@ -152,6 +170,7 @@ public:
 	FVector CameraWatchPelvisMin = FVector::ZeroVector;
 	FVector CameraWatchPelvisMax = FVector::ZeroVector;
 	// The camera rides on the upper back as it moves (or, given no body, lets go of it).
+	void UpdateCameraMotionShare(float DeltaSeconds);
 	void UpdateCameraBack(const USkeletalMeshComponent* BodyMesh, float DeltaSeconds);
 	FVector2D CameraWatchTurnMax = FVector2D::ZeroVector;
 	FTransform CameraActorLast = FTransform::Identity;
@@ -336,6 +355,10 @@ public:
 	// every tenth of a second ([FallWatch]), and which of them came down to the ground first.
 	UFUNCTION(Exec)
 	void FallWatch(float Seconds = 3.f);
+
+	// Dev: for this many seconds, every tenth of a second, how the body stands as it gets up and finds its feet ([RiseWatch]).
+	UFUNCTION(Exec)
+	void RiseWatch(float Seconds = 6.f);
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
 	// Server only. Applies the chosen race and posts the starter quest.

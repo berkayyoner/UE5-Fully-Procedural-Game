@@ -406,6 +406,27 @@ void AAedirPlayerCharacter::BuildHeartbeat()
 	HeartAudio->RegisterComponent();
 }
 
+void AAedirPlayerCharacter::RiseWatch(float Seconds)
+{
+	struct FRiseWatch
+	{
+		FTimerHandle Timer;
+		double Start = 0.0;
+	};
+	TSharedRef<FRiseWatch> Watch = MakeShared<FRiseWatch>();
+	Watch->Start = GetWorld()->GetTimeSeconds();
+	const float Total = FMath::Clamp(Seconds, 0.2f, 30.f);
+	GetWorldTimerManager().SetTimer(Watch->Timer, FTimerDelegate::CreateWeakLambda(this, [this, Watch, Total]()
+	{
+		const double Now = GetWorld()->GetTimeSeconds();
+		UE_LOG(LogAedir, Display, TEXT("[RiseWatch] t=%.2f %s"), Now - Watch->Start, Balance ? *Balance->DescribeRise() : TEXT("no balance"));
+		if (Now - Watch->Start > Total)
+		{
+			GetWorldTimerManager().ClearTimer(Watch->Timer);
+		}
+	}), 0.1f, true);
+}
+
 void AAedirPlayerCharacter::FallWatch(float Seconds)
 {
 	struct FFallWatch
@@ -462,9 +483,18 @@ void AAedirPlayerCharacter::CameraWatch(float Seconds)
 	CameraWatchTurnMax = FVector2D::ZeroVector;
 }
 
+void AAedirPlayerCharacter::UpdateCameraMotionShare(float DeltaSeconds)
+{
+	// Standing and walking the camera takes little of the body's sway and smooths it; running, more of it, followed closely.
+	CameraMotionPace = FMath::FInterpTo(CameraMotionPace, static_cast<float>(GetVelocity().Size2D()), DeltaSeconds, 3.f);
+	const float Pace = FMath::SmoothStep(static_cast<float>(CameraMotionSpeedMinMax.X), FMath::Max(static_cast<float>(CameraMotionSpeedMinMax.Y), static_cast<float>(CameraMotionSpeedMinMax.X) + 1.f), CameraMotionPace);
+	CameraMotionShare = UAedirSettingsSubsystem::GetValues().CameraBodyMotion * FMath::Lerp(static_cast<float>(CameraMotionShareMinMax.X), static_cast<float>(CameraMotionShareMinMax.Y), Pace);
+	CameraMotionFollow = FMath::Lerp(static_cast<float>(CameraMotionFollowSpeedMinMax.X), static_cast<float>(CameraMotionFollowSpeedMinMax.Y), Pace);
+}
+
 void AAedirPlayerCharacter::UpdateCameraBack(const USkeletalMeshComponent* BodyMesh, float DeltaSeconds)
 {
-	const float Motion = UAedirSettingsSubsystem::GetValues().CameraBodyMotion;
+	const float Motion = CameraMotionShare;
 	const auto Bone = [BodyMesh](const TCHAR* Name) { return BodyMesh->GetBoneIndex(Name) != INDEX_NONE; };
 	if (!BodyMesh || Motion <= 0.f || !Bone(TEXT("spine_05")) || !Bone(TEXT("spine_01")) || !Bone(TEXT("upperarm_l")) || !Bone(TEXT("upperarm_r")) || DeltaSeconds <= KINDA_SMALL_NUMBER)
 	{
@@ -493,13 +523,13 @@ void AAedirPlayerCharacter::UpdateCameraBack(const USkeletalMeshComponent* BodyM
 	// The pelvis already gives the pivot its share of the motion; the back adds what it moves beyond that.
 	const FVector Moved = Back - CameraBackBaseline;
 	const FVector Wanted = FVector(Moved.X * CameraBackForwardShare, Moved.Y * CameraBackSideShare, Moved.Z * CameraBackUpShare) * Motion;
-	CameraBackOffset = FMath::VInterpTo(CameraBackOffset, Wanted.GetClampedToMaxSize(25.f), DeltaSeconds, CameraBackFollowSpeed);
+	CameraBackOffset = FMath::VInterpTo(CameraBackOffset, Wanted.GetClampedToMaxSize(25.f), DeltaSeconds, FMath::Min(CameraBackFollowSpeed, CameraMotionFollow));
 	const FVector2D Turned = (Angles - CameraBackAngleBaseline) * Motion;
 	// The back's own roll and pitch, and the sway and the bob of it as well: a step to the side tips the view a little that
 	// way, and each footfall nods it.
 	const FRotator WantedTurn(FMath::Clamp(-Turned.Y * CameraBackPitchShare - static_cast<float>(Moved.Z) * CameraBackBobPitchPerCm * Motion, -4.f, 4.f), 0.f,
 		FMath::Clamp(Turned.X * CameraBackRollShare + static_cast<float>(Moved.Y) * CameraBackSwayRollPerCm * Motion, -5.f, 5.f));
-	CameraBackTurn = FMath::RInterpTo(CameraBackTurn, WantedTurn, DeltaSeconds, CameraBackFollowSpeed);
+	CameraBackTurn = FMath::RInterpTo(CameraBackTurn, WantedTurn, DeltaSeconds, FMath::Min(CameraBackFollowSpeed, CameraMotionFollow));
 	if (CameraWatchLeft > 0.f)
 	{
 		CameraWatchLeft -= DeltaSeconds;
@@ -1351,7 +1381,9 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 				// Horizontally too: sway, lean and step shifts of the pelvis move the pivot a little.
 				const FVector PelvisLocal = GetActorTransform().InverseTransformPositionNoScale(PelvisWorld);
 				CameraPelvisBaseline = bCameraStateInitialized ? FMath::VInterpTo(CameraPelvisBaseline, PelvisLocal, DeltaSeconds, 0.6f) : PelvisLocal;
-				TargetRelative += (PelvisLocal - CameraPelvisBaseline) * CameraPelvisInfluence * UAedirSettingsSubsystem::GetValues().CameraBodyMotion;
+				UpdateCameraMotionShare(DeltaSeconds);
+				TargetRelative += (PelvisLocal - CameraPelvisBaseline) * CameraPelvisInfluence * CameraMotionShare;
+				FollowSpeed = FMath::Min(FollowSpeed, CameraMotionFollow);
 				bRideBack = true;
 			}
 		}

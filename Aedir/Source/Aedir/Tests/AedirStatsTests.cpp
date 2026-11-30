@@ -5,6 +5,7 @@
 #include "Misc/AutomationTest.h"
 #include "UObject/UObjectGlobals.h"
 #include "Creature/AedirStatsComponent.h"
+#include "GameFramework/Actor.h"
 
 namespace
 {
@@ -212,6 +213,32 @@ bool FAedirStatsAuthorityTest::RunTest(const FString& Parameters)
 	Stats->AddSkillExperience(EAedirSkill::Smelting, 20.f);
 	TestEqual(TEXT("Skill experience is ignored without authority"), Stats->GetSkill(EAedirSkill::Smelting), 0.f);
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAedirStatsKnockOnlyHeadTest, "Aedir.Stats.KnockSensesOnlyFromHead", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAedirStatsKnockOnlyHeadTest::RunTest(const FString& Parameters)
+{
+	// A fist against a wall or into the belly takes the health down to its floor but never the senses; the same to the head
+	// takes the senses once there is no health left for it.
+	AActor* Owner = NewObject<AActor>(GetTransientPackage());
+	UAedirStatsComponent* Stats = Owner ? NewObject<UAedirStatsComponent>(Owner) : nullptr;
+	if (!TestTrue(TEXT("Stats component with an owner is created"), Stats != nullptr && Owner->HasAuthority()))
+	{
+		return false;
+	}
+	Stats->MaxHealth = 100.f;
+	Stats->Health = 100.f;
+	for (int32 Blow = 0; Blow < 20; ++Blow)
+	{
+		Stats->ApplyDamage(15.f, EAedirHarm::Knock);
+	}
+	TestEqual(TEXT("Knocks to the body stop at the health floor"), Stats->GetHealth(), Stats->GetMaxHealth() * Stats->KnockHealthFloor);
+	TestFalse(TEXT("Knocks to the body never knock it senseless"), Stats->IsKnockedOut());
+	TestEqual(TEXT("Knocks to the body leave the senses whole"), Stats->Consciousness, 100.f);
+	Stats->ApplyDamage(15.f, EAedirHarm::HeadKnock);
+	TestTrue(TEXT("A knock to the head with no health left for it knocks it senseless"), Stats->IsKnockedOut());
 	return true;
 }
 

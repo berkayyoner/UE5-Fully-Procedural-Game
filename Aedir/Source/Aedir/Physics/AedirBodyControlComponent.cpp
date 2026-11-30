@@ -592,6 +592,19 @@ void UAedirBodyControlComponent::SetPunchArm(int32 Side)
 	}
 }
 
+void UAedirBodyControlComponent::SetSwingArms(float Left, float Right)
+{
+	// Taken in quarter steps, so the muscles are not set anew every frame of a swing.
+	const float Steps[2] = { FMath::RoundToFloat(FMath::Clamp(Left, 0.f, 1.f) * 4.f) / 4.f, FMath::RoundToFloat(FMath::Clamp(Right, 0.f, 1.f) * 4.f) / 4.f };
+	if (Steps[0] != SwingArm[0] || Steps[1] != SwingArm[1])
+	{
+		SwingArm[0] = Steps[0];
+		SwingArm[1] = Steps[1];
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
 void UAedirBodyControlComponent::SetArmBoost(bool bRight, bool bBoost)
 {
 	if (bArmBoost[bRight ? 1 : 0] != bBoost)
@@ -920,8 +933,8 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	const float ArmAwake = bLimp && !bDead ? DownAwakeArms : 0.f;
 	const auto LimpArmOf = [&](int32 Side) { return FMath::Lerp(FMath::Lerp(bDead ? LimpBase : FMath::Lerp(LimpShare, 1.f, ArmAwake), FMath::Max(FaintTone, LimpBase), FaintBodyWeight), Side == HoistFreeArm || HoistFreeArm == AedirBothHands ? HoistFreeArmShare : HoistArmShare, Hauled); };
 	const float LimpArm[2] = { LimpArmOf(0), LimpArmOf(1) };
-	const float LeftArmHz = ArmHz * (bLimp ? LimpArm[0] : bBroken[0] ? LimpShare : FMath::Lerp(0.3f, 1.f, LeftArmShare) * LeftLoadShare) * (bArmBoost[0] ? ArmFreeBoost : 1.f) * (PunchArm == 0 && !bLimp ? PunchArmBoost : 1.f);
-	const float RightArmHz = ArmHz * (bLimp ? LimpArm[1] : bBroken[1] ? LimpShare : FMath::Lerp(0.3f, 1.f, RightArmShare) * RightLoadShare) * (bArmBoost[1] ? ArmFreeBoost : 1.f) * (PunchArm == 1 && !bLimp ? PunchArmBoost : 1.f);
+	const float LeftArmHz = ArmHz * (bLimp ? LimpArm[0] : bBroken[0] ? LimpShare : FMath::Lerp(0.3f, 1.f, LeftArmShare) * LeftLoadShare) * (bArmBoost[0] ? ArmFreeBoost : 1.f) * (PunchArm == 0 && !bLimp ? PunchArmBoost : bLimp ? 1.f : FMath::Lerp(1.f, SwingArmBoost, SwingArm[0]));
+	const float RightArmHz = ArmHz * (bLimp ? LimpArm[1] : bBroken[1] ? LimpShare : FMath::Lerp(0.3f, 1.f, RightArmShare) * RightLoadShare) * (bArmBoost[1] ? ArmFreeBoost : 1.f) * (PunchArm == 1 && !bLimp ? PunchArmBoost : bLimp ? 1.f : FMath::Lerp(1.f, SwingArmBoost, SwingArm[1]));
 	// The arms keep most of their muscle through a blow.
 	const float ArmSoft = (bRising && !bLimp ? RisingMuscleShare : 1.f) * (bLimp ? 1.f : 1.f - BlowSoftness * FMath::Clamp(BlowArmSlackShare, 0.f, 1.f));
 	Apply(LeftArmControls, LeftArmHz * ArmSoft, 0.f);
@@ -959,7 +972,8 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	// Rising, the hips are lifted along the moves by the muscles, as hard as the body has it in it, never carried.
 	const float Rise = CVarAedirBodyRise.GetValueOnGameThread() >= 0.f ? CVarAedirBodyRise.GetValueOnGameThread() : RiseHipShare;
 	const float HipShare = bRising ? Rise * Body : Body;
-	Apply({ HipControl }, bHold ? HipAngularStrength * HipShare * HoldEase * HoldEase : 0.f, bHold ? Hips * HipShare * HoldEase * HoldEase : 0.f);
+	const float HipHold = FMath::Lerp(SettleHipStartShare, 1.f, HoldEase);
+	Apply({ HipControl }, bHold ? HipAngularStrength * HipShare * HipHold : 0.f, bHold ? Hips * HipShare * HipHold : 0.f);
 	Control->SetControlEnabled(HipControl, bHold);
 
 	// The trunk is kept upright as a whole, and standing it carries only part of its weight.

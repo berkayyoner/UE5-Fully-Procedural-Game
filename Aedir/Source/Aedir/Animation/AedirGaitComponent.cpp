@@ -98,6 +98,8 @@ namespace
 	constexpr float AirLegTuckLift = 0.35f;
 	constexpr float FootLeashTriggerShare = 1.25f;
 	constexpr float FootLeashMinCm = 36.f;
+	// Just up, a foot left further back than the leash is set down this share of the leash from its place.
+	constexpr float AedirJustUpLeashShare = 0.85f;
 	// A running foot pushes off further behind the body than it landed ahead.
 	constexpr float RunTrailShare = 1.14f;
 	constexpr float AedirRunBlendInterpSpeed = 6.f;
@@ -500,13 +502,17 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			PlantedContact[Foot] = LandingLocation[Foot];
 			PlantedNormal[Foot] = LandingNormal[Foot];
 			bSwinging[Foot] = false;
-			// Just up off the ground it stands where its feet are, and steps on from there.
+			// Just up off the ground it stands where its feet are, and steps on from there: a foot left further back than
+			// the leash is set down as near to where it is as the leash lets it, not under the hip at once.
 			if (bWasDown && BodyMesh->GetBoneIndex(Foot == 0 ? LeftFootBoneName : RightFootBoneName) != INDEX_NONE)
 			{
 				const FVector Ankle = BodyMesh->GetBoneLocation(Foot == 0 ? LeftFootBoneName : RightFootBoneName);
+				FVector Off = Ankle - LandingLocation[Foot];
+				Off.Z = 0.f;
+				const FVector Kept = LandingLocation[Foot] + Off.GetClampedToMaxSize(FootLeashMinCm * ActorScale * AedirJustUpLeashShare);
 				FVector Under;
 				FVector UnderNormal;
-				if (FVector::Dist2D(Ankle, LandingLocation[Foot]) < FootLeashMinCm * ActorScale && SampleGround(Ankle, BottomZ, Under, UnderNormal))
+				if (SampleGround(FVector(Kept.X, Kept.Y, Ankle.Z), BottomZ, Under, UnderNormal))
 				{
 					PlantedContact[Foot] = Under;
 					PlantedNormal[Foot] = UnderNormal;

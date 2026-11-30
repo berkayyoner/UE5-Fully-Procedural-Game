@@ -66,8 +66,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Stats|Blood", meta=(ClampMin="0", ClampMax="1"))
 	float BlowBloodShare = 0.2f;
 
-	// Fists, kicks and bumps take the health no lower than this share of all of it, and at that the body drops senseless; it
-	// comes round once it has HealthWakeShare of its health again.
+	// Fists, kicks and bumps take the health no lower than this share of all of it; one to the head with nothing more to
+	// take drops the body senseless, and it comes round once it has HealthWakeShare of its health again.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Stats", meta=(ClampMin="0", ClampMax="1"))
 	float KnockHealthFloor = 0.1f;
 
