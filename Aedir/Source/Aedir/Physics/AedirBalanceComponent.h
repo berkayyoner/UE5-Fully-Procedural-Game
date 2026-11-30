@@ -241,6 +241,45 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
 	float DownAwakeArmShare = 0.35f;
 
+	// Starting to get up, the muscles go from what they keep lying awake to all of it over this long, eased in and out, so
+	// the body tightens into getting up little by little instead of stiffening in one frame.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.05", Units="s"))
+	float HoistTenseSeconds = 1.6f;
+
+	// Fainting on its feet (knocked senseless, or dying, with nothing else throwing it over) the body does not drop as a log:
+	// the knees go first, pushed forward at FaintKneeAccel over the first FaintKneeSeconds, and the trunk is held over the
+	// hips (a spring of FaintTrunkHz, the hips' sideways speed taken off at FaintHipsDragPerSecond) so the body sinks
+	// straight down onto its seat. Once the hips are within FaintSeatCm of the ground (for a 95 cm hip height), or after
+	// FaintSeconds at most, the hold lets go over FaintLetGoSeconds and the trunk falls over as it will.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down")
+	bool bFaintOntoSeat = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0.1", Units="s"))
+	float FaintSeconds = 1.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0"))
+	float FaintKneeAccel = 900.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", Units="s"))
+	float FaintKneeSeconds = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0"))
+	float FaintTrunkHz = 2.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0"))
+	float FaintHipsDragPerSecond = 3.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", Units="cm"))
+	float FaintSeatCm = 30.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0.05", Units="s"))
+	float FaintLetGoSeconds = 1.3f;
+
+	// Let go once seated, the trunk and the head fall slowed by this much of their speed each second, fading with the hold,
+	// so the body slumps over onto the ground instead of slamming its head down.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0"))
+	float FaintSlumpDragPerSecond = 9.f;
+
 	// Come round after lying senseless, the muscles, the arms' joints and the look come back to what an awake body has over
 	// this long: the first for a body with all its breath and health, the second for one with none. It gets up only once this
 	// share of it is back.
@@ -685,6 +724,17 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Upright")
 	float UprightDyingShare = 0.45f;
+
+	// Bled out, the spring that carries the hips and every muscle go slack: from BloodSlackFromShare of the blood down to
+	// none, eased, they keep down to BloodSlackStrengthShare of their strength (on top of what lost health takes).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Upright", meta=(ClampMin="0.05", ClampMax="1"))
+	float BloodSlackFromShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Upright", meta=(ClampMin="0", ClampMax="1"))
+	float BloodSlackStrengthShare = 0.25f;
+
+	// How much of their strength the muscles keep for the blood left (see BloodSlackFromShare), 1 with enough of it.
+	float GetBloodStrength() const;
 
 	// Hips pushed this far off where the legs carry them start to cost balance, all of it per second at the second distance,
 	// and faster for a weak body.
@@ -1565,6 +1615,7 @@ private:
 	void UpdateGetUp(float DeltaTime);
 	void StartHoist();
 	void UpdateHoist(float DeltaTime);
+	void UpdateFaint(float DeltaTime);
 	void StopHoist(const TCHAR* Why);
 	void LookWhileDown();
 	void WidenKnees();
@@ -1584,6 +1635,13 @@ private:
 	float HoistStepWaited = 0.f;
 	bool bHoistFinished = false;
 	float HoistDrive = 0.f;
+	// How far, 0 to 1, the muscles have tightened from lying awake to getting up (HoistTenseSeconds).
+	float HoistTense = 0.f;
+	// Fainting onto its seat: how long the hold has left, how long it has gone on, and where the ground is under it.
+	float FaintLeft = 0.f;
+	float FaintFor = 0.f;
+	float FaintGroundZ = 0.f;
+	bool bFaintSeated = false;
 	float HoistDoneFor = 0.f;
 	float HoistRestFor = 0.f;
 	float HoistHeldSeconds = 0.f;

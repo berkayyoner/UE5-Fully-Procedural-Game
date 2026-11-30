@@ -762,6 +762,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
 	float ClutchWoundShare = 1.f;
 
+	// A deep wound in the neck still bleeding (a cut or a stab of ThroatBothHandsSeverity up) makes the body let go of what it
+	// holds and press both hands to it, in the fight or not: the first on the wound, the second over it, ThroatSecondHandCm
+	// further out and towards its own side.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
+	float ThroatBothHandsSeverity = 0.45f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", Units="cm"))
+	float ThroatSecondHandCm = 4.f;
+
 	// A wound held already counts this many times as bad as it is, so the hand stays on it rather than going over to
 	// another nearly as bad.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="1"))
@@ -1323,6 +1332,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Reflex")
 	float ProtectiveSpineLeanDegrees = 10.f;
 
+	// On its feet with a wound in the chest, the belly or the hips still bleeding, from TrunkWoundBendFromSeverity up, the
+	// waist bends forward over it, up to TrunkWoundBendDegrees at the worst, coming in at TrunkWoundBendInSpeed and the hips
+	// drawn back TrunkWoundHipBackCm with it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", ClampMax="1"))
+	float TrunkWoundBendFromSeverity = 0.45f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", ClampMax="60", Units="deg"))
+	float TrunkWoundBendDegrees = 24.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0"))
+	float TrunkWoundBendInSpeed = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", Units="cm"))
+	float TrunkWoundHipBackCm = 4.f;
+
 	// The slack shape the weak muscles of a body that is down pull it to (falling, knocked down, out cold): the hips and the
 	// knees a little bent, the arms down at the sides with the elbows bent, the back and the neck bowed forward. Degrees.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Limp")
@@ -1582,6 +1606,9 @@ private:
 	float FistStanceAlpha = 0.f;
 	float SmoothedSwingTwist = 0.f;
 	float SmoothedSwingBend = 0.f;
+	float SmoothedWoundBend = 0.f;
+	// The neck wound the hands were last let go for, so what they held is dropped only once for it.
+	int32 ThroatDroppedFor = INDEX_NONE;
 	float SmoothedPunchLean = 0.f;
 	bool bFeetInitialized = false;
 

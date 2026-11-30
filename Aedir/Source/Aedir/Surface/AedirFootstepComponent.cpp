@@ -313,6 +313,18 @@ void UAedirFootstepComponent::LeaveStepMarks(int32 FootIndex, const FVector& Poi
 	{
 		StepMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Aedir/Materials/M_Footprint.M_Footprint"), nullptr, LOAD_NoWarn | LOAD_Quiet);
 	}
+	// How far the sole presses the ground in: soft ground gives, stone and wood do not; snow and mud give more.
+	float PrintDepth = FootprintSoftDepth;
+	{
+		const UAedirPhysicalMaterial* OwnGround = Cast<UAedirPhysicalMaterial>(GroundHit.PhysMaterial.Get() ? GroundHit.PhysMaterial.Get() : Physical);
+		const EPhysicalSurface Kind = Physical ? Physical->SurfaceType.GetValue() : SurfaceType_Default;
+		const FString Family = Kind != SurfaceType_Default ? FString(Kind == SurfaceType2 ? TEXT("Concrete") : Kind == SurfaceType3 ? TEXT("Wood") : TEXT("Dirt")) : GuessStepFamily(SoleMiddle);
+		const bool bHard = Family.Contains(TEXT("Concrete")) || Family.Contains(TEXT("Wood")) || Family.Contains(TEXT("Stone")) || Family.Contains(TEXT("Metal")) || Family.Contains(TEXT("Tile"));
+		PrintDepth = OwnGround && OwnGround->FootprintDepth >= 0.f ? OwnGround->FootprintDepth : bHard ? FootprintHardDepth : FootprintSoftDepth;
+		const UAedirSurfaceSubsystem* Lay = GetSurfaceSubsystem();
+		const float SnowHere = Lay ? Lay->GetSnow(PrintPoint) : 0.f;
+		PrintDepth *= 1.f + FootprintSnowDepthBonus * FMath::Clamp(SnowHere, 0.f, 1.f) + FootprintWetDepthBonus * FMath::Clamp(SurfaceWetness, 0.f, 1.f) + (bStepIsLanding ? FootprintLandingDepthBonus : 0.f);
+	}
 	if (UMaterialInterface* Base = StepMaterial.Get())
 	{
 		const FVector Forward = FVector::VectorPlaneProject(FootWay, PrintNormal).GetSafeNormal();
@@ -325,7 +337,7 @@ void UAedirFootstepComponent::LeaveStepMarks(int32 FootIndex, const FVector& Poi
 			UMaterialInstanceDynamic* Print = Decal->CreateDynamicMaterialInstance();
 			if (UAedirFootprintSubsystem* Footprints = World->GetSubsystem<UAedirFootprintSubsystem>())
 			{
-				Footprints->Add(Decal, Print, Strength, FootprintFadeGameDays * AAedirWeatherManager::GetDayRealSeconds(), MaxFootprints);
+				Footprints->Add(Decal, Print, Strength, FootprintFadeGameDays * AAedirWeatherManager::GetDayRealSeconds(), MaxFootprints, PrintDepth);
 			}
 			if (Print)
 			{
@@ -337,6 +349,7 @@ void UAedirFootstepComponent::LeaveStepMarks(int32 FootIndex, const FVector& Poi
 				Print->SetScalarParameterValue(TEXT("Roughness"), Roughness);
 				// The print is drawn as a right foot's; the left foot gets it mirrored.
 				Print->SetScalarParameterValue(TEXT("Mirror"), Foot == 0 ? 1.f : 0.f);
+				Print->SetScalarParameterValue(TEXT("Depth"), PrintDepth);
 			}
 		}
 	}

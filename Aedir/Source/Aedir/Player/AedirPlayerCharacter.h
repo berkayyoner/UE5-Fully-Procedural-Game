@@ -56,6 +56,39 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float CameraPelvisInfluence = 0.8f;
 
+	// On its feet the camera rides on the upper back: the chest's rise and fall with each step goes to the pivot
+	// CameraBackUpShare times over, its sway side to side CameraBackSideShare, its rock fore and aft CameraBackForwardShare,
+	// all of it on top of the pelvis (above) and followed at CameraBackFollowSpeed; the shoulders' roll and the trunk's
+	// pitch with the strides turn the view by CameraBackRollShare and CameraBackPitchShare of theirs. Only the motion is
+	// taken: a lean held steadier than CameraBackBaselineHz is let go of, so the view does not stay tilted.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0", ClampMax="3"))
+	float CameraBackUpShare = 1.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0", ClampMax="3"))
+	float CameraBackSideShare = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0", ClampMax="3"))
+	float CameraBackForwardShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0", ClampMax="2"))
+	float CameraBackRollShare = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0", ClampMax="2"))
+	float CameraBackPitchShare = 0.25f;
+
+	// The view also rolls this many degrees for each cm the back sways aside, and nods this many for each cm it bobs.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0", ClampMax="2"))
+	float CameraBackSwayRollPerCm = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0", ClampMax="2"))
+	float CameraBackBobPitchPerCm = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0.05", ClampMax="5"))
+	float CameraBackBaselineHz = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="1", ClampMax="60"))
+	float CameraBackFollowSpeed = 18.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float CameraRagdollFollowSpeed = 5.f;
 
@@ -105,6 +138,22 @@ public:
 
 	FVector CameraRelative = FVector::ZeroVector;
 	FVector CameraPelvisBaseline = FVector::ZeroVector;
+	// The upper back in the capsule's frame, followed slowly, and how far it is off that now; the shoulders' roll and the
+	// trunk's pitch the same way, and the turn of the view they give.
+	FVector CameraBackBaseline = FVector::ZeroVector;
+	FVector CameraBackOffset = FVector::ZeroVector;
+	FVector2D CameraBackAngleBaseline = FVector2D::ZeroVector;
+	FRotator CameraBackTurn = FRotator::ZeroRotator;
+	bool bCameraBackReady = false;
+	// Dev (CameraWatch): the most the pivot and the view moved with the body over the window.
+	float CameraWatchLeft = 0.f;
+	FVector CameraWatchMin = FVector::ZeroVector;
+	FVector CameraWatchMax = FVector::ZeroVector;
+	FVector CameraWatchPelvisMin = FVector::ZeroVector;
+	FVector CameraWatchPelvisMax = FVector::ZeroVector;
+	// The camera rides on the upper back as it moves (or, given no body, lets go of it).
+	void UpdateCameraBack(const USkeletalMeshComponent* BodyMesh, float DeltaSeconds);
+	FVector2D CameraWatchTurnMax = FVector2D::ZeroVector;
 	FTransform CameraActorLast = FTransform::Identity;
 	bool bCameraStateInitialized = false;
 
@@ -277,6 +326,16 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void PossessedBy(AController* NewController) override;
 	virtual void Tick(float DeltaSeconds) override;
+
+	// Dev: for this many seconds, how far the camera's pivot and view move with the body, logged at the end ([CameraWatch]),
+	// with and without what the upper back gives.
+	UFUNCTION(Exec)
+	void CameraWatch(float Seconds = 3.f);
+
+	// Dev: for this many seconds, how high the hips, the chest, the head and the knees are over the floor the feet stood on,
+	// every tenth of a second ([FallWatch]), and which of them came down to the ground first.
+	UFUNCTION(Exec)
+	void FallWatch(float Seconds = 3.f);
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
 	// Server only. Applies the chosen race and posts the starter quest.

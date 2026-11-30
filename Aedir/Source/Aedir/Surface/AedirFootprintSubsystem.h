@@ -17,7 +17,8 @@ class AEDIR_API UAedirFootprintSubsystem : public UTickableWorldSubsystem
 public:
 	// A print just made, as strong as this, to fade out over this many seconds of play. Without a material of its own to
 	// fade, it is only taken away at the end.
-	void Add(UDecalComponent* Decal, UMaterialInstanceDynamic* Print, float Strength, float LifeSeconds, int32 MaxPrints);
+	// Depth is how far it is pressed into the ground (1 soft ground, 0 none); it settles back with the colour.
+	void Add(UDecalComponent* Decal, UMaterialInstanceDynamic* Print, float Strength, float LifeSeconds, int32 MaxPrints, float Depth = 0.f);
 
 	int32 GetCount() const { return Prints.Num(); }
 	// How strong the oldest print still is, as a share of how it was made.
@@ -32,6 +33,7 @@ private:
 		TWeakObjectPtr<UDecalComponent> Decal;
 		TWeakObjectPtr<UMaterialInstanceDynamic> Print;
 		float Strength = 1.f;
+		float Depth = 0.f;
 		double BornSeconds = 0.0;
 		float LifeSeconds = 1.f;
 	};

@@ -528,6 +528,7 @@ void UAedirBalanceComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	WatchPartImpacts();
 	WatchKnock(DeltaTime);
 	UpdateHoist(DeltaTime);
+	UpdateFaint(DeltaTime);
 	LookWhileDown();
 	UpdateKickLegContacts();
 	{
@@ -600,9 +601,16 @@ float UAedirBalanceComponent::GetUprightStrength() const
 	const float Stamina = Stats ? FMath::Clamp(Stats->GetStaminaFraction(), 0.f, 1.f) : 1.f;
 	const float Health = Stats ? FMath::Clamp(Stats->GetHealth() / FMath::Max(Stats->GetMaxHealth(), 1.f), 0.f, 1.f) : 1.f;
 	// The less breath it has left, all the way from full to none, the weaker it stands and holds its trunk.
-	return FMath::Lerp(UprightExhaustedShare, 1.f, Stamina) * FMath::Lerp(UprightDyingShare, 1.f, Health)
+	return FMath::Lerp(UprightExhaustedShare, 1.f, Stamina) * FMath::Lerp(UprightDyingShare, 1.f, Health) * GetBloodStrength()
 		* (1.f - 0.5f * GetDazeFactor()) * FMath::Lerp(1.f, GetUpMuscleShare, GetGetUpShare())
 		* (IsGettingUp() ? FMath::Lerp(GetUpWeakMuscleShare, 1.f, GetUpLift) : 1.f);
+}
+
+float UAedirBalanceComponent::GetBloodStrength() const
+{
+	const UAedirStatsComponent* Stats = FindStats();
+	const float Blood = Stats ? Stats->GetBloodFraction() : 1.f;
+	return FMath::Lerp(BloodSlackStrengthShare, 1.f, FMath::SmoothStep(0.f, FMath::Max(BloodSlackFromShare, 0.05f), Blood));
 }
 
 void UAedirBalanceComponent::HoldPelvis(float DeltaTime)
@@ -739,6 +747,92 @@ void UAedirBalanceComponent::HoldPelvis(float DeltaTime)
 	}
 }
 
+void UAedirBalanceComponent::UpdateFaint(float DeltaTime)
+{
+	if (FaintLeft <= 0.f)
+	{
+		return;
+	}
+	FBodyInstance* Pelvis = BodyMesh ? BodyMesh->GetBodyInstance(PelvisBoneName) : nullptr;
+	FBodyInstance* Chest = nullptr;
+	for (const TCHAR* Name : { TEXT("spine_05"), TEXT("spine_04"), TEXT("spine_03"), TEXT("spine_02") })
+	{
+		Chest = Chest || !BodyMesh ? Chest : BodyMesh->GetBodyInstance(Name);
+	}
+	if (!bIsRagdoll || !IsAuthoritative() || !Pelvis || !Chest || bHoisting)
+	{
+		FaintLeft = 0.f;
+		return;
+	}
+	// The bodies are let go into their physics a frame or two after the body goes down.
+	if (!Pelvis->IsInstanceSimulatingPhysics() || !Chest->IsInstanceSimulatingPhysics() || DeltaTime <= KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
+	FaintFor += DeltaTime;
+	FaintLeft = FMath::Max(FaintLeft - DeltaTime, 0.f);
+	UE_CLOG(FaintLeft <= 0.f && !bFaintSeated, LogAedir, Log, TEXT("[Fall] %s did not come down onto its seat within %.1f s of fainting: the trunk is let go."), *GetNameSafe(GetOwner()), FaintSeconds);
+	const float Size = FMath::Max(GetPelvisStandHeight(), 10.f) / 95.f;
+	const FVector Hips = Pelvis->GetUnrealWorldTransform().GetLocation();
+	const FVector HipsSpeed = Pelvis->GetUnrealWorldVelocity();
+	const float Height = static_cast<float>(Hips.Z) - FaintGroundZ;
+	if (!bFaintSeated && Height <= FaintSeatCm * Size)
+	{
+		bFaintSeated = true;
+		FaintLeft = FMath::Min(FaintLeft, FaintLetGoSeconds);
+		UE_LOG(LogAedir, Log, TEXT("[Fall] %s sinks onto its seat %.2f s after fainting, the hips %.0f cm off the ground, the chest %.0f cm; the trunk is let go."), *GetNameSafe(GetOwner()), FaintFor, Height,
+			Chest->GetUnrealWorldTransform().GetLocation().Z - FaintGroundZ);
+	}
+	// Held fully until seated, then let go over a moment.
+	const float Hold = bFaintSeated ? FMath::SmoothStep(0.f, 1.f, FaintLeft / FMath::Max(FaintLetGoSeconds, 0.05f)) : FMath::Min(1.f, FaintLeft / FMath::Max(FaintLetGoSeconds, 0.05f));
+	float UpperMass = 0.f;
+	float Mass = 0.f;
+	for (const FBodyInstance* Body : BodyMesh->Bodies)
+	{
+		if (Body && Body->IsInstanceSimulatingPhysics())
+		{
+			Mass += Body->GetBodyMass();
+			const FName Bone = Body->BodySetup.IsValid() ? Body->BodySetup->BoneName : NAME_None;
+			if (Bone != NAME_None && BodyMesh->BoneIsChildOf(Bone, TEXT("spine_02")))
+			{
+				UpperMass += Body->GetBodyMass();
+			}
+		}
+	}
+	// The chest kept over the hips, so the weight comes straight down through them.
+	const FVector ChestAt = Chest->GetUnrealWorldTransform().GetLocation();
+	const float K = FMath::Square(UE_TWO_PI * FaintTrunkHz);
+	const FVector Off = FVector(Hips.X - ChestAt.X, Hips.Y - ChestAt.Y, 0.f);
+	const FVector Slip = FVector(Chest->GetUnrealWorldVelocity().X - HipsSpeed.X, Chest->GetUnrealWorldVelocity().Y - HipsSpeed.Y, 0.f);
+	if (!bFaintSeated)
+	{
+		Chest->AddForce((Off * K - Slip * (2.f * FMath::Sqrt(K))) * (UpperMass * Hold), true, false);
+	}
+	else
+	{
+		// Seated, the trunk slumps over rather than slamming down: its fall and the head's are slowed while the hold lasts.
+		Chest->AddForce(-Chest->GetUnrealWorldVelocity() * (FaintSlumpDragPerSecond * UpperMass * Hold), true, false);
+		if (FBodyInstance* Head = BodyMesh->GetBodyInstance(HeadBoneName); Head && Head->IsInstanceSimulatingPhysics())
+		{
+			Head->AddForce(-Head->GetUnrealWorldVelocity() * (FaintSlumpDragPerSecond * Head->GetBodyMass() * Hold), true, false);
+		}
+	}
+	// The hips go down, not off to the side.
+	Pelvis->AddForce(-FVector(HipsSpeed.X, HipsSpeed.Y, 0.f) * (FaintHipsDragPerSecond * Mass * Hold), true, false);
+	// The knees go first: pushed forward the way the body faces, they fold and the body sinks on them.
+	if (FaintFor <= FaintKneeSeconds && CharacterOwner)
+	{
+		const FVector Ahead = CharacterOwner->GetActorForwardVector().GetSafeNormal2D();
+		for (const TCHAR* Knee : { TEXT("calf_l"), TEXT("calf_r") })
+		{
+			if (FBodyInstance* Shin = BodyMesh->GetBodyInstance(Knee); Shin && Shin->IsInstanceSimulatingPhysics())
+			{
+				Shin->AddForce(Ahead * (FaintKneeAccel * Shin->GetBodyMass()), true, false);
+			}
+		}
+	}
+}
+
 bool UAedirBalanceComponent::UsesBodyControl() const
 {
 	const int32 Forced = CVarAedirBodyControl.GetValueOnGameThread();
@@ -774,10 +868,12 @@ void UAedirBalanceComponent::UpdateDownMuscles(float DeltaTime)
 	// the senseless and the dead are slack.
 	const bool bSenseless = Stats && (Stats->IsDead() || Stats->IsDying() || Stats->IsKnockedOut());
 	const float Breath = FMath::Lerp(TiredStrengthShare, 1.f, Stats ? FMath::Clamp(Stats->GetStaminaFraction(), 0.f, 1.f) : 1.f);
-	// Hauling itself up it puts all it has into it.
-	const float Share = bHoisting ? 1.f : DownAwakeMotorShare;
-	const float Senses = Breath * (1.f - 0.6f * GetDazeFactor()) * GetWakeStrength();
-	BodyControl->SetDownAwake(bSenseless ? 0.f : Share * Senses, bSenseless ? 0.f : (bHoisting ? 1.f : DownAwakeArmShare) * Senses);
+	// Hauling itself up it puts all it has into it, tightening into it over HoistTenseSeconds rather than at once.
+	HoistTense = FMath::FInterpConstantTo(HoistTense, bHoisting ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(HoistTenseSeconds, 0.05f));
+	const float Tense = FMath::SmoothStep(0.f, 1.f, HoistTense);
+	const float Share = FMath::Lerp(DownAwakeMotorShare, 1.f, Tense);
+	const float Senses = Breath * (1.f - 0.6f * GetDazeFactor()) * GetWakeStrength() * GetBloodStrength();
+	BodyControl->SetDownAwake(bSenseless ? 0.f : Share * Senses, bSenseless ? 0.f : FMath::Lerp(DownAwakeArmShare, 1.f, Tense) * Senses);
 	BodyControl->SetHoistFreeArm(bHoisting ? HoistFreeHand : -1);
 	const bool bAwakeNow = bIsRagdoll && !bSenseless;
 	const float Wake = GetWakeStrength();
@@ -856,7 +952,9 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 	// The less breath left, from full to none, the less firmly the arms hold their pose.
 	const UAedirStatsComponent* BreathStats = FindStats();
 	const float Breath = FMath::Lerp(TiredStrengthShare, 1.f, BreathStats ? FMath::Clamp(BreathStats->GetStaminaFraction(), 0.f, 1.f) : 1.f);
-	BodyControl->SetStrengths(Upright, LeftArm * Breath, RightArm * Breath);
+	// Bled out the arms go slack with the rest.
+	const float BloodArms = GetBloodStrength();
+	BodyControl->SetStrengths(Upright, LeftArm * Breath * BloodArms, RightArm * Breath * BloodArms);
 	// Dying, the body goes down as the dead do: what muscle it has left only holds its shape a while longer.
 	BodyControl->SetDead(Creature && Creature->Stats && (Creature->Stats->IsDead() || Creature->Stats->IsDying()));
 	const UAedirWoundComponent* Wounds = Creature ? Creature->Wounds.Get() : nullptr;
@@ -2209,6 +2307,15 @@ void UAedirBalanceComponent::UpdateServerState(float DeltaTime)
 	{
 		UE_LOG(LogAedir, Log, TEXT("[Fall] %s goes down: dead %d, senseless %d, leg %d, tipped over %d, balance %.2f, weight %.0f cm beyond the feet."), *GetNameSafe(GetOwner()), bDead ? 1 : 0, bSenseless ? 1 : 0, bLegGivesWay ? 1 : 0, bTipsOver ? 1 : 0, Balance, -SupportMargin);
 		EnterRagdoll(MinRagdollSeconds);
+		// Fainting where it stands, it sinks down onto its seat before it goes over.
+		if (bFaintOntoSeat && (bSenseless || (StatsComponent && StatsComponent->IsDying() && !StatsComponent->IsDead())) && !bLegGivesWay && !bTipsOver && CharacterOwner && BodyCapsule)
+		{
+			FaintLeft = FaintSeconds;
+			FaintFor = 0.f;
+			bFaintSeated = false;
+			FaintGroundZ = static_cast<float>(CharacterOwner->GetActorLocation().Z - BodyCapsule->GetScaledCapsuleHalfHeight());
+			UE_LOG(LogAedir, Log, TEXT("[Fall] %s faints on its feet: the knees give and it sinks onto its seat."), *GetNameSafe(GetOwner()));
+		}
 		// Sunk down, it goes over the way it was going.
 		const FVector Over = CharacterOwner ? CharacterOwner->GetActorTransform().TransformVectorNoScale(FVector(LeanDirection.X, LeanDirection.Y, 0.f)).GetSafeNormal2D() : FVector::ZeroVector;
 		if (bTipsOver && !(Over.IsNearlyZero() && ComOffsetDirection.IsNearlyZero()))
@@ -5243,7 +5350,7 @@ void UAedirBalanceComponent::UpdateMotors(float DeltaTime, bool bForce)
 	}
 	else if (bIsRagdoll)
 	{
-		Common = FMath::Max(FMath::Lerp(RagdollMotorShare, AedirLivingFallMotorShare, GetWakeStrength()), (bHoisting ? 1.f : DownAwakeMotorShare) * FMath::Lerp(TiredStrengthShare, 1.f, StaminaFraction) * (1.f - 0.6f * GetDazeFactor()) * GetWakeStrength());
+		Common = FMath::Max(FMath::Lerp(RagdollMotorShare, AedirLivingFallMotorShare, GetWakeStrength()), FMath::Lerp(DownAwakeMotorShare, 1.f, FMath::SmoothStep(0.f, 1.f, HoistTense)) * FMath::Lerp(TiredStrengthShare, 1.f, StaminaFraction) * (1.f - 0.6f * GetDazeFactor()) * GetWakeStrength());
 	}
 
 	float Strength[5];

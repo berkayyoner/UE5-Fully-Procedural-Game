@@ -10,7 +10,7 @@ namespace
 	constexpr int32 FootprintFadePerFrame = 40;
 }
 
-void UAedirFootprintSubsystem::Add(UDecalComponent* Decal, UMaterialInstanceDynamic* Print, float Strength, float LifeSeconds, int32 MaxPrints)
+void UAedirFootprintSubsystem::Add(UDecalComponent* Decal, UMaterialInstanceDynamic* Print, float Strength, float LifeSeconds, int32 MaxPrints, float Depth)
 {
 	if (!Decal)
 	{
@@ -29,6 +29,7 @@ void UAedirFootprintSubsystem::Add(UDecalComponent* Decal, UMaterialInstanceDyna
 	Made.Decal = Decal;
 	Made.Print = Print;
 	Made.Strength = Strength;
+	Made.Depth = Depth;
 	Made.BornSeconds = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	Made.LifeSeconds = FMath::Max(LifeSeconds, 1.f);
 }
@@ -68,7 +69,9 @@ void UAedirFootprintSubsystem::Tick(float DeltaTime)
 		const FPrint& Print = Prints[NextToFade++];
 		if (UMaterialInstanceDynamic* Material = Print.Print.Get())
 		{
-			Material->SetScalarParameterValue(TEXT("Strength"), Print.Strength * LastShare(Print, Now));
+			const float Share = LastShare(Print, Now);
+			Material->SetScalarParameterValue(TEXT("Strength"), Print.Strength * Share);
+			Material->SetScalarParameterValue(TEXT("Depth"), Print.Depth * Share);
 		}
 	}
 }

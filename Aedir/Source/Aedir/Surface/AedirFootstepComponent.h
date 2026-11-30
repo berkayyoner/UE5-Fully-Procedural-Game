@@ -64,6 +64,24 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Effects", meta=(ClampMin=1))
 	int32 MaxFootprints = 3000;
 
+	// A print presses the ground in: FootprintSoftDepth deep on earth, grass, sand or gravel (1 is the full dent of the print),
+	// FootprintHardDepth on stone, concrete or wood; deeper by FootprintSnowDepthBonus in snow and FootprintWetDepthBonus on
+	// wet ground, and by FootprintLandingDepthBonus for a landing. A ground's own physical material can set it instead.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Effects", meta=(ClampMin=0, ClampMax=2))
+	float FootprintSoftDepth = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Effects", meta=(ClampMin=0, ClampMax=2))
+	float FootprintHardDepth = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Effects", meta=(ClampMin=0, ClampMax=2))
+	float FootprintSnowDepthBonus = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Effects", meta=(ClampMin=0, ClampMax=2))
+	float FootprintWetDepthBonus = 0.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Effects", meta=(ClampMin=0, ClampMax=2))
+	float FootprintLandingDepthBonus = 0.3f;
+
 	virtual void BeginPlay() override;
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 

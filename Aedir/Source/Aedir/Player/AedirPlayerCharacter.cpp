@@ -406,6 +406,114 @@ void AAedirPlayerCharacter::BuildHeartbeat()
 	HeartAudio->RegisterComponent();
 }
 
+void AAedirPlayerCharacter::FallWatch(float Seconds)
+{
+	struct FFallWatch
+	{
+		FTimerHandle Timer;
+		double Start = 0.0;
+		double NextLog = 0.0;
+		float FloorZ = 0.f;
+		FString First;
+	};
+	TSharedRef<FFallWatch> Watch = MakeShared<FFallWatch>();
+	Watch->Start = GetWorld()->GetTimeSeconds();
+	Watch->FloorZ = static_cast<float>(GetActorLocation().Z - GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	const float Total = FMath::Clamp(Seconds, 0.2f, 30.f);
+	FTimerManagerTimerParameters Params;
+	Params.bLoop = true;
+	Params.bMaxOncePerFrame = true;
+	GetWorldTimerManager().SetTimer(Watch->Timer, FTimerDelegate::CreateWeakLambda(this, [this, Watch, Total]()
+	{
+		const USkeletalMeshComponent* Body = GetMesh();
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (!Body)
+		{
+			return;
+		}
+		static const TCHAR* const Parts[] = { TEXT("pelvis"), TEXT("spine_05"), TEXT("head"), TEXT("calf_l"), TEXT("calf_r") };
+		float Heights[5];
+		for (int32 Index = 0; Index < 5; ++Index)
+		{
+			Heights[Index] = static_cast<float>(Body->GetBoneLocation(Parts[Index]).Z) - Watch->FloorZ;
+			if (Watch->First.IsEmpty() && Heights[Index] < 18.f)
+			{
+				Watch->First = FString::Printf(TEXT("%s at %.2f s"), Parts[Index], Now - Watch->Start);
+				UE_LOG(LogAedir, Display, TEXT("[FallWatch] the first to come down to the ground is the %s"), *Watch->First);
+			}
+		}
+		if (Now >= Watch->NextLog)
+		{
+			Watch->NextLog = Now + 0.1;
+			UE_LOG(LogAedir, Display, TEXT("[FallWatch] t=%.2f hips %.0f chest %.0f head %.0f knees %.0f %.0f cm"), Now - Watch->Start, Heights[0], Heights[1], Heights[2], Heights[3], Heights[4]);
+		}
+		if (Now - Watch->Start > Total)
+		{
+			GetWorldTimerManager().ClearTimer(Watch->Timer);
+		}
+	}), 0.001f, Params);
+}
+
+void AAedirPlayerCharacter::CameraWatch(float Seconds)
+{
+	CameraWatchLeft = FMath::Max(Seconds, 0.1f);
+	CameraWatchMin = CameraWatchPelvisMin = FVector(UE_BIG_NUMBER);
+	CameraWatchMax = CameraWatchPelvisMax = FVector(-UE_BIG_NUMBER);
+	CameraWatchTurnMax = FVector2D::ZeroVector;
+}
+
+void AAedirPlayerCharacter::UpdateCameraBack(const USkeletalMeshComponent* BodyMesh, float DeltaSeconds)
+{
+	const float Motion = UAedirSettingsSubsystem::GetValues().CameraBodyMotion;
+	const auto Bone = [BodyMesh](const TCHAR* Name) { return BodyMesh->GetBoneIndex(Name) != INDEX_NONE; };
+	if (!BodyMesh || Motion <= 0.f || !Bone(TEXT("spine_05")) || !Bone(TEXT("spine_01")) || !Bone(TEXT("upperarm_l")) || !Bone(TEXT("upperarm_r")) || DeltaSeconds <= KINDA_SMALL_NUMBER)
+	{
+		// Down, riding the head or looking through the free camera the back is not ridden: what it gave eases away.
+		CameraBackOffset = FMath::VInterpTo(CameraBackOffset, FVector::ZeroVector, DeltaSeconds, 6.f);
+		CameraBackTurn = FMath::RInterpTo(CameraBackTurn, FRotator::ZeroRotator, DeltaSeconds, 6.f);
+		bCameraBackReady = false;
+		return;
+	}
+	const FTransform Actor = GetActorTransform();
+	const FVector Back = Actor.InverseTransformPositionNoScale(BodyMesh->GetBoneLocation(TEXT("spine_05")));
+	const FVector Across = Actor.InverseTransformVectorNoScale(BodyMesh->GetBoneLocation(TEXT("upperarm_r")) - BodyMesh->GetBoneLocation(TEXT("upperarm_l")));
+	const FVector Trunk = Actor.InverseTransformVectorNoScale(BodyMesh->GetBoneLocation(TEXT("spine_05")) - BodyMesh->GetBoneLocation(TEXT("spine_01")));
+	// The shoulders' roll (right one down positive) and the trunk's pitch (leaning forward positive), in degrees.
+	const FVector2D Angles(FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(-Across.Z), static_cast<float>(FMath::Max(FMath::Abs(Across.Y), 1.0)))),
+		FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(Trunk.X), static_cast<float>(FMath::Max(Trunk.Z, 1.0)))));
+	if (!bCameraBackReady)
+	{
+		CameraBackBaseline = Back;
+		CameraBackAngleBaseline = Angles;
+		bCameraBackReady = true;
+	}
+	const float Settle = FMath::Clamp(UE_TWO_PI * CameraBackBaselineHz * DeltaSeconds, 0.f, 1.f);
+	CameraBackBaseline += (Back - CameraBackBaseline) * Settle;
+	CameraBackAngleBaseline += (Angles - CameraBackAngleBaseline) * Settle;
+	// The pelvis already gives the pivot its share of the motion; the back adds what it moves beyond that.
+	const FVector Moved = Back - CameraBackBaseline;
+	const FVector Wanted = FVector(Moved.X * CameraBackForwardShare, Moved.Y * CameraBackSideShare, Moved.Z * CameraBackUpShare) * Motion;
+	CameraBackOffset = FMath::VInterpTo(CameraBackOffset, Wanted.GetClampedToMaxSize(25.f), DeltaSeconds, CameraBackFollowSpeed);
+	const FVector2D Turned = (Angles - CameraBackAngleBaseline) * Motion;
+	// The back's own roll and pitch, and the sway and the bob of it as well: a step to the side tips the view a little that
+	// way, and each footfall nods it.
+	const FRotator WantedTurn(FMath::Clamp(-Turned.Y * CameraBackPitchShare - static_cast<float>(Moved.Z) * CameraBackBobPitchPerCm * Motion, -4.f, 4.f), 0.f,
+		FMath::Clamp(Turned.X * CameraBackRollShare + static_cast<float>(Moved.Y) * CameraBackSwayRollPerCm * Motion, -5.f, 5.f));
+	CameraBackTurn = FMath::RInterpTo(CameraBackTurn, WantedTurn, DeltaSeconds, CameraBackFollowSpeed);
+	if (CameraWatchLeft > 0.f)
+	{
+		CameraWatchLeft -= DeltaSeconds;
+		CameraWatchMin = CameraWatchMin.ComponentMin(CameraBackOffset + CameraRelative);
+		CameraWatchMax = CameraWatchMax.ComponentMax(CameraBackOffset + CameraRelative);
+		CameraWatchPelvisMin = CameraWatchPelvisMin.ComponentMin(CameraRelative);
+		CameraWatchPelvisMax = CameraWatchPelvisMax.ComponentMax(CameraRelative);
+		CameraWatchTurnMax = FVector2D(FMath::Max(CameraWatchTurnMax.X, FMath::Abs(static_cast<float>(CameraBackTurn.Roll))), FMath::Max(CameraWatchTurnMax.Y, FMath::Abs(static_cast<float>(CameraBackTurn.Pitch))));
+		UE_CLOG(CameraWatchLeft <= 0.f, LogAedir, Display, TEXT("[CameraWatch] the pivot went %.1f cm up and down, %.1f side to side, %.1f fore and aft (from the pelvis alone %.1f, %.1f, %.1f); the view rolled up to %.1f deg and pitched up to %.1f deg (speed %.0f cm/s)"),
+			CameraWatchMax.Z - CameraWatchMin.Z, CameraWatchMax.Y - CameraWatchMin.Y, CameraWatchMax.X - CameraWatchMin.X,
+			CameraWatchPelvisMax.Z - CameraWatchPelvisMin.Z, CameraWatchPelvisMax.Y - CameraWatchPelvisMin.Y, CameraWatchPelvisMax.X - CameraWatchPelvisMin.X, CameraWatchTurnMax.X, CameraWatchTurnMax.Y, GetVelocity().Size2D());
+	}
+}
+
 float AAedirPlayerCharacter::GetHeartPulse() const
 {
 	const double Since = FPlatformTime::Seconds() - LastHeartBeatSeconds;
@@ -1207,6 +1315,7 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 		const float CapsuleDrop = bIsCrouched ? Drop : 0.f;
 		FVector TargetRelative(0.f, 0.f, CameraBoomBaseZ + CapsuleDrop - Drop * Gait->GetCrouchAlpha());
 		float FollowSpeed = CameraBodyFollowSpeed;
+		bool bRideBack = false;
 
 		if (USkeletalMeshComponent* BodyMesh = GetMesh())
 		{
@@ -1243,9 +1352,11 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 				const FVector PelvisLocal = GetActorTransform().InverseTransformPositionNoScale(PelvisWorld);
 				CameraPelvisBaseline = bCameraStateInitialized ? FMath::VInterpTo(CameraPelvisBaseline, PelvisLocal, DeltaSeconds, 0.6f) : PelvisLocal;
 				TargetRelative += (PelvisLocal - CameraPelvisBaseline) * CameraPelvisInfluence * UAedirSettingsSubsystem::GetValues().CameraBodyMotion;
+				bRideBack = true;
 			}
 		}
 
+		UpdateCameraBack(bRideBack && !bPhotoCamera ? GetMesh() : nullptr, DeltaSeconds);
 		// The capsule was put somewhere at once: the pivot stays where it was in the world and eases over from there.
 		const FTransform ActorNow = GetActorTransform();
 		if (bCameraStateInitialized && FVector::Dist(ActorNow.GetLocation(), CameraActorLast.GetLocation()) > GetVelocity().Size() * DeltaSeconds + CameraTeleportCm)
@@ -1255,7 +1366,7 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 		CameraActorLast = ActorNow;
 		CameraRelative = bCameraStateInitialized ? FMath::VInterpTo(CameraRelative, TargetRelative, DeltaSeconds, FollowSpeed) : TargetRelative;
 		bCameraStateInitialized = true;
-		CameraBoom->SetRelativeLocation(CameraRelative);
+		CameraBoom->SetRelativeLocation(CameraRelative + CameraBackOffset);
 	}
 
 	if (FollowCamera)
@@ -1286,7 +1397,7 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 		}
 		const FVector Kick = ViewKick * UAedirSettingsSubsystem::GetValues().CameraShake;
 		const FRotator Shake(Kick.X, Kick.Y, Kick.Z);
-		FollowCamera->SetRelativeRotation(FightCameraSway + Shake);
+		FollowCamera->SetRelativeRotation(FightCameraSway + Shake + CameraBackTurn);
 	}
 
 	if (FistArms && FistArms->IsSteering())

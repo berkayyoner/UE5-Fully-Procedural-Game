@@ -5100,6 +5100,7 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 			Creature->AddMovementInput(Creature->GetActorRightVector(), AICircleInput * AICircleSide);
 		}
 	}
+	KeepFromFriends(Reach, bArmed);
 	// Resting it keeps its guard up and lays hold of no one; it strikes only a foe who has come within reach, and only once
 	// it has the breath for it.
 	if (bAIResting)
@@ -5126,6 +5127,48 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 	{
 		UpdateAIFistStrike(Distance, Reach, DeltaTime);
 	}
+}
+
+void UAedirCombatComponent::KeepFromFriends(float Reach, bool bArmed)
+{
+	bAIFriendInWay = false;
+	UWorld* World = GetWorld();
+	if (!World || !Creature)
+	{
+		return;
+	}
+	const float Scale = static_cast<float>(Creature->GetActorScale3D().X);
+	const FVector Self = Creature->GetActorLocation();
+	const FVector Facing = Creature->GetActorForwardVector().GetSafeNormal2D();
+	const float Room = (AIFriendRoomCm + Reach * AIFriendRoomReachShare) * Scale;
+	const float ArcCos = FMath::Cos(FMath::DegreesToRadians(bArmed ? AIWeaponArcDegrees : AIFistArcDegrees));
+	FVector Away = FVector::ZeroVector;
+	const AAedirCreature* InWay = nullptr;
+	for (TActorIterator<AAedirCreature> It(World); It; ++It)
+	{
+		const AAedirCreature* Friend = *It;
+		if (!Creature->IsFriendOf(Friend) || (Friend->Stats && (Friend->Stats->IsDead() || Friend->Stats->IsDying())) || (Friend->Balance && Friend->Balance->IsRagdoll()))
+		{
+			continue;
+		}
+		const FVector To = (Friend->GetActorLocation() - Self) * FVector(1.0, 1.0, 0.0);
+		const float Apart = static_cast<float>(To.Size());
+		const float Bodies = Friend->GetCapsuleComponent() ? Friend->GetCapsuleComponent()->GetScaledCapsuleRadius() : 0.f;
+		if (Apart < Room && Apart > KINDA_SMALL_NUMBER)
+		{
+			Away -= To / Apart * (1.f - Apart / Room);
+		}
+		if (!InWay && Apart < Reach + Bodies + AIFriendSwingSlackCm * Scale && Apart > KINDA_SMALL_NUMBER && FVector::DotProduct(To / Apart, Facing) > ArcCos)
+		{
+			InWay = Friend;
+		}
+	}
+	if (!Away.IsNearlyZero())
+	{
+		Creature->AddMovementInput(Away.GetClampedToMaxSize(1.0), AIFriendRoomInput);
+	}
+	bAIFriendInWay = InWay != nullptr;
+	UE_CLOG(bAIFriendInWay && CVarAedirHitLog.GetValueOnGameThread() != 0 && GFrameCounter % 20 == 0, LogAedir, Log, TEXT("[NpcFriend] %s holds its blow: %s stands where it would go"), *Creature->GetName(), *InWay->GetName());
 }
 
 float UAedirCombatComponent::GetAIAggression() const
@@ -5427,10 +5470,10 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 	case 0:
 	{
 		MoveTo(FVector2D(0.f, GuardHeight), AedirAIMouseGuardSpeed);
-		const bool bTired = (Creature->Stats && Creature->Stats->GetStamina() < Creature->Stats->GetMaxStamina() * AedirAIRestStaminaShare) || (bAIResting && !CanAIStrikeWhileResting());
+		const bool bTired = (Creature->Stats && Creature->Stats->GetStamina() < Creature->Stats->GetMaxStamina() * AedirAIRestStaminaShare) || (bAIResting && !CanAIStrikeWhileResting()) || bAIFriendInWay;
 		if (CVarAedirHitLog.GetValueOnGameThread() != 0 && AIMouseTimer >= Wait && GFrameCounter % 20 == 0)
 		{
-			UE_LOG(LogAedir, Log, TEXT("[NpcWait] %s is ready but holds: tired %d, %.0f cm off"), *Creature->GetName(), bTired ? 1 : 0, Distance);
+			UE_LOG(LogAedir, Log, TEXT("[NpcWait] %s is ready but holds: tired %d, a friend in the way %d, %.0f cm off"), *Creature->GetName(), bTired ? 1 : 0, bAIFriendInWay ? 1 : 0, Distance);
 		}
 		const float StrikeFrom = bArmed ? Reach + AedirAIContactRange * 0.25f : (AIFistStrikeInCm + AedirAIFistStrikeSlackCm) * static_cast<float>(Creature->GetActorScale3D().X);
 		// A foe running in is met as it comes: the fist thrown so it lands as the foe arrives, not after it has struck first.
@@ -5499,18 +5542,29 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 		break;
 	}
 	case 1:
+	case 2:
+		// A friend come into the way while it draws back: the blow is not thrown, the arm goes back to its guard.
+		if (bAIFriendInWay)
+		{
+			UE_LOG(LogAedir, Log, TEXT("[NpcFriend] %s takes back its blow: a friend has come into its way"), *Creature->GetName());
+			AIMousePhase = 0;
+			AIMouseTimer = 0.f;
+			break;
+		}
+		if (AIMousePhase == 2)
+		{
+			// A moment's pause at the end of the draw, then thrown.
+			if (AIMouseTimer >= AedirAIMouseHoldSeconds)
+			{
+				AIMousePhase = 3;
+				AIMouseTimer = 0.f;
+			}
+			break;
+		}
 		// Drawn back, not so fast as to throw it yet.
 		if (MoveTo(AIMouseWindup, AedirAIMouseWindupSpeed) || AIMouseTimer > AedirAIMouseWindupMaxSeconds)
 		{
 			AIMousePhase = 2;
-			AIMouseTimer = 0.f;
-		}
-		break;
-	case 2:
-		// A moment's pause at the end of the draw, then thrown.
-		if (AIMouseTimer >= AedirAIMouseHoldSeconds)
-		{
-			AIMousePhase = 3;
 			AIMouseTimer = 0.f;
 		}
 		break;
@@ -5632,7 +5686,7 @@ void UAedirCombatComponent::UpdateAIFistStrike(float Distance, float Reach, floa
 			Guard.AimOffsetDeg = ComputeFistAimAt(Hand, GetAITargetPoint(0)) * FVector2D(0.5f, 1.f) + FVector2D(0.f, -10.f);
 		}
 		const bool bTired = (Creature->Stats && Creature->Stats->GetStamina() < Creature->Stats->GetMaxStamina() * AedirAIRestStaminaShare) || (bAIResting && !CanAIStrikeWhileResting());
-		if (!bTired && Distance <= Reach + AedirAIContactRange * 0.25f && AIStrikeTimer >= AIAttackInterval)
+		if (!bTired && !bAIFriendInWay && Distance <= Reach + AedirAIContactRange * 0.25f && AIStrikeTimer >= AIAttackInterval)
 		{
 			// At grips a headbutt or a kick now and then.
 			if (Distance <= AedirAIContactRange)
@@ -5720,7 +5774,7 @@ bool UAedirCombatComponent::UpdateAIWeaponStrike(EAedirHand Hand, float Distance
 				Creature->AddMovementInput(Creature->GetActorForwardVector(), -0.5f);
 			}
 		}
-		else if (Distance <= Reach && AIStrikeTimer >= AIAttackInterval)
+		else if (Distance <= Reach && AIStrikeTimer >= AIAttackInterval && !bAIFriendInWay)
 		{
 			// Blows come from every side and height: across at the body or low at the legs, down on a slant, rising from below,
 			// straight down from overhead. One lying on the ground is struck down at from over it.
@@ -5779,6 +5833,16 @@ bool UAedirCombatComponent::UpdateAIWeaponStrike(EAedirHand Hand, float Distance
 		break;
 
 	case 1:
+		// A friend come into the way while it draws back: the blow is not swung.
+		if (bAIFriendInWay)
+		{
+			UE_LOG(LogAedir, Log, TEXT("[NpcFriend] %s takes back its swing: a friend has come into its way"), *Creature->GetName());
+			Arm.AimOffsetDeg = FVector2D(0.f, 10.f);
+			Arm.PunchBlend = 0.f;
+			AIStrikePhase = 3;
+			AIStrikeTimer = 0.f;
+			break;
+		}
 		if (AIStrikeTimer >= AedirAIWindupSeconds)
 		{
 			Arm.AimOffsetDeg = AIStrikeEnd;

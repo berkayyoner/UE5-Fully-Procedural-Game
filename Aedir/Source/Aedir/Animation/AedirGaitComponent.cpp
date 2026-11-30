@@ -971,6 +971,29 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	// The spine gives with a vertical blow: it bends into one that goes down and arches under one raised overhead.
 	SmoothedSwingBend = FMath::FInterpTo(SmoothedSwingBend, Combat ? Combat->GetSwingBendDegrees() : 0.f, DeltaTime, AedirSwingTwistInterpSpeed);
 	GaitState.SpineLeanPitch -= SmoothedSwingBend;
+	// A bad wound still bleeding in the chest, the belly or the hips bends the waist forward over it.
+	{
+		float TrunkHurt = 0.f;
+		const UWorld* WoundWorld = GetWorld();
+		if (Wounds && WoundWorld && !(BalanceComponent && BalanceComponent->IsRagdoll()))
+		{
+			const AGameStateBase* GameState = WoundWorld->GetGameState();
+			const double ServerNow = GameState ? GameState->GetServerWorldTimeSeconds() : WoundWorld->GetTimeSeconds();
+			for (const FAedirWound& Wound : Wounds->ActiveWounds)
+			{
+				const FString Bone = Wound.Bone.ToString();
+				const float Severity = Wound.GetSeverity();
+				if ((Bone.StartsWith(TEXT("spine")) || Bone == TEXT("pelvis")) && Severity >= TrunkWoundBendFromSeverity
+					&& UAedirWoundComponent::ComputeBleedRate(Wound.Type, Severity, static_cast<float>(ServerNow - Wound.StartServerTime)) > 0.f)
+				{
+					TrunkHurt = FMath::Max(TrunkHurt, (Severity - TrunkWoundBendFromSeverity) / FMath::Max(1.f - TrunkWoundBendFromSeverity, 0.05f));
+				}
+			}
+		}
+		SmoothedWoundBend = FMath::FInterpTo(SmoothedWoundBend, FMath::SmoothStep(0.f, 1.f, FMath::Clamp(TrunkHurt * 1.5f, 0.f, 1.f)) * (CreatureOwner->Stats && CreatureOwner->Stats->IsDead() ? 0.f : 1.f), DeltaTime, TrunkWoundBendInSpeed);
+		GaitState.SpineLeanPitch -= SmoothedWoundBend * TrunkWoundBendDegrees;
+		GaitState.HipForwardOffset -= SmoothedWoundBend * TrunkWoundHipBackCm * ActorScale;
+	}
 	const float TwistTarget = FMath::Clamp(LookYaw * SpineTwistScale, -SpineTwistLimitDegrees, SpineTwistLimitDegrees);
 	SmoothedSpineTwist = FMath::FInterpTo(SmoothedSpineTwist, TwistTarget, DeltaTime, LookInterpSpeed);
 	SmoothedSwingTwist = FMath::FInterpTo(SmoothedSwingTwist, Combat ? Combat->GetSwingTwistDegrees() : 0.f, DeltaTime, AedirSwingTwistInterpSpeed);
@@ -2830,6 +2853,67 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			{
 				HeldWoundId = Slot != INDEX_NONE ? WoundId : INDEX_NONE;
 				HeldWoundSlot = Slot != INDEX_NONE && WoundId != INDEX_NONE ? Slot : INDEX_NONE;
+			}
+		}
+	}
+	// A deep cut in the throat: whatever is held is let go and both hands are pressed to it, fighting or not.
+	if (WoundComponent && !bDown)
+	{
+		const AGameStateBase* GameState = World->GetGameState();
+		const double Now = GameState ? GameState->GetServerWorldTimeSeconds() : World->GetTimeSeconds();
+		const FAedirWound* Throat = nullptr;
+		for (const FAedirWound& Wound : WoundComponent->ActiveWounds)
+		{
+			int32 PartSide = 0;
+			const float Severity = Wound.GetSeverity();
+			if (Wound.Type != EAedirWoundType::Bruise && Severity >= ThroatBothHandsSeverity && AedirClutchPartOf(Wound.Bone, PartSide) == EAedirClutchPart::Neck
+				&& Body->GetBoneIndex(Wound.Bone) != INDEX_NONE && UAedirWoundComponent::ComputeBleedRate(Wound.Type, Severity, static_cast<float>(Now - Wound.StartServerTime)) > 0.f
+				&& (!Throat || Severity > Throat->GetSeverity()))
+			{
+				Throat = &Wound;
+			}
+		}
+		if (Throat)
+		{
+			AAedirCreature* Owner = CreatureOwner.Get();
+			if (ThroatDroppedFor != Throat->Id && Owner && Owner->HasAuthority() && Owner->Interaction)
+			{
+				ThroatDroppedFor = Throat->Id;
+				UE_LOG(LogAedir, Log, TEXT("[Clutch] %s is cut deep in the throat (%.2f on %s): it lets go of what it holds and presses both hands to it"), *GetNameSafe(Owner), Throat->GetSeverity(), *Throat->Bone.ToString());
+				Owner->Interaction->DropHeld(EAedirHand::Right);
+				Owner->Interaction->DropHeld(EAedirHand::Left);
+			}
+			const FTransform Frame = Body->GetBoneTransform(Throat->Bone);
+			const FVector At = Frame.TransformPosition(Throat->Offset);
+			const FVector Out = Frame.TransformVectorNoScale(Throat->Normal).GetSafeNormal();
+			const int32 First = PickHand(Throat->Bone, At, Always, Always);
+			const float Scale = static_cast<float>(ActorTransform.GetScale3D().X);
+			for (int32 Order = 0; Order < 2 && First != INDEX_NONE; ++Order)
+			{
+				const int32 Hand = Order == 0 ? First : 1 - First;
+				const FVector Side = ActorTransform.TransformVectorNoScale(FVector(0.f, Hand == 0 ? -1.f : 1.f, 0.f));
+				const FVector Place = Order == 0 ? At : At + (Out + Side * 0.5f).GetSafeNormal() * (ThroatSecondHandCm * Scale);
+				FVector HoldAt, Outward, Wrist;
+				if (!Free(Hand) || !HoldOf(Hand, Throat->Bone, Place, HoldAt, Outward, Wrist))
+				{
+					continue;
+				}
+				Wanted[Hand] = 1.f;
+				Goal[Hand] = Wrist;
+				PlaceNow[Hand] = HoldAt;
+				OutNow[Hand] = Outward;
+				bFlinchHand[Hand] = true;
+				// The hand is out of the fight while it presses there.
+				SetFlinch(Hand, 0.25f);
+			}
+			static const IConsoleVariable* ThroatLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+			if (ThroatLog && ThroatLog->GetInt() != 0 && World->GetTimeSeconds() >= NextClutchLogTime)
+			{
+				NextClutchLogTime = World->GetTimeSeconds() + 0.5;
+				UE_LOG(LogAedir, Log, TEXT("[Clutch] %s holds its throat: the left hand %.0f cm from the wound (alpha %.2f), the right %.0f cm (alpha %.2f); holding %s and %s"), *GetNameSafe(CreatureOwner),
+					FVector::Dist(Body->GetBoneLocation(TEXT("hand_l")), At), ClutchAlpha[0], FVector::Dist(Body->GetBoneLocation(TEXT("hand_r")), At), ClutchAlpha[1],
+					Interaction && Interaction->GetHeldItem(EAedirHand::Left) ? *GetNameSafe(Interaction->GetHeldItem(EAedirHand::Left)) : TEXT("nothing"),
+					Interaction && Interaction->GetHeldItem(EAedirHand::Right) ? *GetNameSafe(Interaction->GetHeldItem(EAedirHand::Right)) : TEXT("nothing"));
 			}
 		}
 	}

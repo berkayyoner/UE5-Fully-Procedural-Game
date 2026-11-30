@@ -46,6 +46,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface")
 	TSoftObjectPtr<UMaterialInterface> FootprintDecalMaterial;
 
+	// How far a foot presses into this ground, 1 soft earth, 0 none (stone, wood); below 0 it is told from the ground's kind.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface", meta=(ClampMin=-1, ClampMax=2))
+	float FootprintDepth = -1.f;
+
 	// False for surfaces that never become wet, such as absorbing grass.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface")
 	bool bAllowsWetness = true;

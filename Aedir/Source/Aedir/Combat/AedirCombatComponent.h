@@ -398,6 +398,29 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
 	float AISenselessFoeExtraCm = 5000.f;
 
+	// In a fight of several, a friend nearer than AIFriendRoomCm (more by the weapon's reach, AIFriendRoomReachShare of it)
+	// is stepped away from, harder the nearer (AIFriendRoomInput at touching), so friends do not crowd and get in each
+	// other's swings.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AIFriendRoomCm = 160.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", ClampMax="2"))
+	float AIFriendRoomReachShare = 0.9f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", ClampMax="1"))
+	float AIFriendRoomInput = 0.8f;
+
+	// No blow is thrown while a friend stands where it would go: within the reach and AIFriendSwingSlackCm more, inside
+	// AIFistArcDegrees of the way it faces bare-handed, AIWeaponArcDegrees with a weapon swung wide.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AIFriendSwingSlackCm = 60.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", ClampMax="180", Units="deg"))
+	float AIFistArcDegrees = 45.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", ClampMax="180", Units="deg"))
+	float AIWeaponArcDegrees = 110.f;
+
 	// Close in, now and then a hand takes hold of the one fought by an arm and holds on for a while, the other hand striking:
 	// tried every AIGrabEverySeconds, taken AIGrabChance of the time, held AIGrabHoldSeconds. Bare-handed either hand; with a
 	// blade no longer than AIGrabMaxWeaponCm the free one; with anything bigger never.
@@ -1317,6 +1340,10 @@ private:
 	bool CanAIStrikeWhileResting() const;
 	bool bAIStandAside = false;
 	bool bAIResting = false;
+	// A friend stands where a blow would go this frame: none is thrown.
+	bool bAIFriendInWay = false;
+	// Steps away from friends too near, and finds whether one stands in the way of a blow of this reach.
+	void KeepFromFriends(float Reach, bool bArmed);
 	// The fight as a run of blows: pressed in for a few, then drawn back out of reach, then circled round the foe a while
 	// before it goes in again.
 	enum class EAedirAITactic : uint8 { Press, Withdraw, Circle };

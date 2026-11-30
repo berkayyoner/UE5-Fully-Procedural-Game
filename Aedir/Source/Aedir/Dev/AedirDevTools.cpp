@@ -1035,14 +1035,21 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	}
 	else if (!DevToolsIsToken(TypeToken, TEXT("Cut")))
 	{
-		DevToolsReport(TEXT("Usage: Wound <Bruise|Cut|Puncture> [bone=upperarm_l]"));
+		DevToolsReport(TEXT("Usage: Wound <Bruise|Cut|Puncture> [bone=upperarm_l] [joules=60]"));
 		return;
 	}
 
 	FName Bone(TEXT("upperarm_l"));
+	float Energy = DevToolsWoundEnergyJoules;
 	for (int32 Index = 1; Index < Tokens.Num(); ++Index)
 	{
 		FString BoneName = Tokens[Index];
+		// joules=<n>: as hard a blow as that, for a deeper or a lighter wound.
+		if (BoneName.StartsWith(TEXT("joules=")))
+		{
+			Energy = FMath::Max(FCString::Atof(*BoneName.RightChop(7)), 1.f);
+			continue;
+		}
 		if (BoneName.StartsWith(TEXT("bone=")))
 		{
 			BoneName.RightChopInline(5);
@@ -1067,7 +1074,7 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 		Location = Skin.ImpactPoint;
 	}
 	// A bruise needs its place worn first: enough at once to bring it up.
-	const float Joules = DamageType == EAedirDamageType::Blunt ? FMath::Max(DevToolsWoundEnergyJoules, Player->Wounds->BluntBruiseJoules + 1.f) : DevToolsWoundEnergyJoules;
+	const float Joules = DamageType == EAedirDamageType::Blunt ? FMath::Max(Energy, Player->Wounds->BluntBruiseJoules + 1.f) : Energy;
 	const bool bOpened = Player->Wounds->AddWound(Bone, Location, Normal, DamageType, Joules, 0.f, Normal);
 	DevToolsReport(bOpened ? FString::Printf(TEXT("%s wound on %s"), *TypeToken, *Bone.ToString()) : TEXT("The wound was not created"));
 }

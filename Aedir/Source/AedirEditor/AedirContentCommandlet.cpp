@@ -34,6 +34,7 @@
 #include "RenderingThread.h"
 #include "Misc/PackageName.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionComponentMask.h"
@@ -43,7 +44,9 @@
 #include "Materials/MaterialExpressionLength.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionMax.h"
 #include "Materials/MaterialExpressionNoise.h"
+#include "Materials/MaterialExpressionNormalize.h"
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
@@ -122,7 +125,7 @@ namespace
 	// A sole pressed in the ground, whose colour and strength the game sets: dust, mud, blood or water.
 	// The sole of a left boot seen from above, toes at the top: a broad forefoot with chevron lugs inside a pressed rim, the
 	// shank under the arch barely touching, and a separate heel block with cross bars. The game mirrors it for the right foot.
-	UTexture2D* ContentBuildFootprintTexture(TArray<UPackage*>& ToSave)
+	UTexture2D* ContentBuildFootprintTexture(TArray<UPackage*>& ToSave, TArray<float>& OutPress)
 	{
 		constexpr int32 Width = 128;
 		constexpr int32 Height = 256;
@@ -148,6 +151,7 @@ namespace
 
 		TArray<uint8> Pixels;
 		Pixels.SetNumZeroed(Width * Height);
+		OutPress.SetNumZeroed(Width * Height);
 		FRandomStream Random(7);
 		const int32 Count = UE_ARRAY_COUNT(Outline);
 		for (int32 Y = 0; Y < Height; ++Y)
@@ -180,6 +184,7 @@ namespace
 				const float Press = Edge * (0.7f + 0.3f * FMath::Max(Ball, Heel));
 				const float Grain = Random.FRandRange(0.88f, 1.f);
 				Pixels[Y * Width + X] = static_cast<uint8>(FMath::Clamp(Press * Grain, 0.f, 1.f) * 255.f);
+				OutPress[Y * Width + X] = FMath::Clamp(Press * Grain, 0.f, 1.f);
 			}
 		}
 
@@ -197,9 +202,89 @@ namespace
 		return Texture;
 	}
 
+	// How the ground lies where the sole pressed into it, as a normal map: the print sunk FootprintDentCm deep, its walls
+	// softened over FootprintWallCm, so the light catches the far wall and the near one lies in shadow. Same size and
+	// layout as the sole's own texture, toes at the top.
+	UTexture2D* ContentBuildFootprintNormal(TArray<UPackage*>& ToSave, const TArray<float>& Press)
+	{
+		constexpr int32 Width = 128;
+		constexpr int32 Height = 256;
+		constexpr float PrintWidthCm = 12.f;
+		constexpr float PrintLengthCm = 28.f;
+		constexpr float FootprintDentCm = 1.2f;
+		constexpr float FootprintWallCm = 0.6f;
+		const float TexelX = PrintWidthCm / Width;
+		const float TexelY = PrintLengthCm / Height;
+		// The pressed share blurred out over the wall, twice each way, then sunk: deeper where it pressed harder.
+		TArray<float> Depth = Press;
+		TArray<float> Pass;
+		Pass.SetNumZeroed(Width * Height);
+		const int32 RadiusX = FMath::Max(FMath::RoundToInt(FootprintWallCm / TexelX), 1);
+		const int32 RadiusY = FMath::Max(FMath::RoundToInt(FootprintWallCm / TexelY), 1);
+		for (int32 Round = 0; Round < 2; ++Round)
+		{
+			for (int32 Y = 0; Y < Height; ++Y)
+			{
+				for (int32 X = 0; X < Width; ++X)
+				{
+					float Sum = 0.f;
+					for (int32 D = -RadiusX; D <= RadiusX; ++D)
+					{
+						Sum += Depth[Y * Width + FMath::Clamp(X + D, 0, Width - 1)];
+					}
+					Pass[Y * Width + X] = Sum / (2 * RadiusX + 1);
+				}
+			}
+			for (int32 Y = 0; Y < Height; ++Y)
+			{
+				for (int32 X = 0; X < Width; ++X)
+				{
+					float Sum = 0.f;
+					for (int32 D = -RadiusY; D <= RadiusY; ++D)
+					{
+						Sum += Pass[FMath::Clamp(Y + D, 0, Height - 1) * Width + X];
+					}
+					Depth[Y * Width + X] = Sum / (2 * RadiusY + 1);
+				}
+			}
+		}
+		TArray<uint8> Pixels;
+		Pixels.SetNumZeroed(Width * Height * 4);
+		for (int32 Y = 0; Y < Height; ++Y)
+		{
+			for (int32 X = 0; X < Width; ++X)
+			{
+				// The ground's height, down into the print, and how it slopes along U (across) and V (down from the toes).
+				const auto HeightAt = [&](int32 AtX, int32 AtY) { return -Depth[FMath::Clamp(AtY, 0, Height - 1) * Width + FMath::Clamp(AtX, 0, Width - 1)] * FootprintDentCm; };
+				const float SlopeU = (HeightAt(X + 1, Y) - HeightAt(X - 1, Y)) / (2.f * TexelX);
+				const float SlopeV = (HeightAt(X, Y + 1) - HeightAt(X, Y - 1)) / (2.f * TexelY);
+				const FVector3f Normal = FVector3f(-SlopeU, -SlopeV, 1.f).GetSafeNormal();
+				uint8* Texel = &Pixels[(Y * Width + X) * 4];
+				Texel[0] = static_cast<uint8>(FMath::Clamp(Normal.Z * 0.5f + 0.5f, 0.f, 1.f) * 255.f);
+				Texel[1] = static_cast<uint8>(FMath::Clamp(Normal.Y * 0.5f + 0.5f, 0.f, 1.f) * 255.f);
+				Texel[2] = static_cast<uint8>(FMath::Clamp(Normal.X * 0.5f + 0.5f, 0.f, 1.f) * 255.f);
+				Texel[3] = 255;
+			}
+		}
+		const FString PackageName = FString(ContentFolder) + TEXT("T_FootprintNormal");
+		UPackage* Package = ContentFreshPackage(PackageName);
+		UTexture2D* Texture = NewObject<UTexture2D>(Package, TEXT("T_FootprintNormal"), RF_Public | RF_Standalone | RF_Transactional);
+		Texture->Source.Init(Width, Height, 1, 1, TSF_BGRA8, Pixels.GetData());
+		Texture->SRGB = false;
+		Texture->CompressionSettings = TC_Normalmap;
+		Texture->AddressX = TA_Clamp;
+		Texture->AddressY = TA_Clamp;
+		Texture->PostEditChange();
+		Texture->MarkPackageDirty();
+		ToSave.Add(Package);
+		return Texture;
+	}
+
 	void ContentBuildFootprint(TArray<UPackage*>& ToSave)
 	{
-		UTexture2D* Sole = ContentBuildFootprintTexture(ToSave);
+		TArray<float> Press;
+		UTexture2D* Sole = ContentBuildFootprintTexture(ToSave, Press);
+		UTexture2D* Dent = ContentBuildFootprintNormal(ToSave, Press);
 		UMaterial* Material = ContentNewMaterial(TEXT("M_Footprint"), ToSave);
 		Material->MaterialDomain = MD_DeferredDecal;
 		Material->BlendMode = BLEND_Translucent;
@@ -238,10 +323,55 @@ namespace
 		UMaterialExpressionScalarParameter* Strength = ContentNode<UMaterialExpressionScalarParameter>(Material, -200, 200);
 		Strength->ParameterName = TEXT("Strength");
 		Strength->DefaultValue = 0.6f;
+		// Depth 1 is a print pressed fully into soft ground, 0 none (stone); the game sets it for the ground. A dent shows
+		// however faint the colour is: the print is laid on as strongly as its depth asks (DentShare of it), at the least.
+		UMaterialExpressionScalarParameter* Depth = ContentNode<UMaterialExpressionScalarParameter>(Material, -400, 400);
+		Depth->ParameterName = TEXT("Depth");
+		Depth->DefaultValue = 1.f;
+		UMaterialExpressionConstant* DentShare = ContentNode<UMaterialExpressionConstant>(Material, -400, 500);
+		DentShare->R = 0.55f;
+		UMaterialExpressionMultiply* DentOpacity = ContentNode<UMaterialExpressionMultiply>(Material, -250, 450);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Depth, TEXT(""), DentOpacity, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(DentShare, TEXT(""), DentOpacity, TEXT("B"));
+		UMaterialExpressionMax* Laid = ContentNode<UMaterialExpressionMax>(Material, -100, 300);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Strength, TEXT(""), Laid, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(DentOpacity, TEXT(""), Laid, TEXT("B"));
 		UMaterialExpressionMultiply* Opacity = ContentNode<UMaterialExpressionMultiply>(Material, 0, 100);
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Sample, TEXT("R"), Opacity, TEXT("A"));
-		UMaterialEditingLibrary::ConnectMaterialExpressions(Strength, TEXT(""), Opacity, TEXT("B"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Laid, TEXT(""), Opacity, TEXT("B"));
 		UMaterialEditingLibrary::ConnectMaterialProperty(Opacity, TEXT(""), MP_Opacity);
+
+		// The dent: the normal map read at the same place, its slope across turned the other way for a mirrored print, both
+		// slopes as steep as the depth has them.
+		UMaterialExpressionTextureSample* DentSample = ContentNode<UMaterialExpressionTextureSample>(Material, -400, 650);
+		DentSample->Texture = Dent;
+		DentSample->SamplerType = SAMPLERTYPE_Normal;
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Uv, TEXT(""), DentSample, TEXT("UVs"));
+		UMaterialExpressionConstant* MinusTwo = ContentNode<UMaterialExpressionConstant>(Material, -550, 800);
+		MinusTwo->R = -2.f;
+		UMaterialExpressionMultiply* MirrorTwice = ContentNode<UMaterialExpressionMultiply>(Material, -400, 850);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Mirror, TEXT(""), MirrorTwice, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(MinusTwo, TEXT(""), MirrorTwice, TEXT("B"));
+		UMaterialExpressionConstant* One = ContentNode<UMaterialExpressionConstant>(Material, -400, 950);
+		One->R = 1.f;
+		UMaterialExpressionAdd* MirrorSign = ContentNode<UMaterialExpressionAdd>(Material, -250, 900);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(MirrorTwice, TEXT(""), MirrorSign, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(One, TEXT(""), MirrorSign, TEXT("B"));
+		UMaterialExpressionMultiply* SlopeU = ContentNode<UMaterialExpressionMultiply>(Material, -100, 650);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(DentSample, TEXT("R"), SlopeU, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(MirrorSign, TEXT(""), SlopeU, TEXT("B"));
+		UMaterialExpressionAppendVector* Slopes = ContentNode<UMaterialExpressionAppendVector>(Material, 50, 700);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(SlopeU, TEXT(""), Slopes, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(DentSample, TEXT("G"), Slopes, TEXT("B"));
+		UMaterialExpressionMultiply* Steep = ContentNode<UMaterialExpressionMultiply>(Material, 200, 700);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Slopes, TEXT(""), Steep, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Depth, TEXT(""), Steep, TEXT("B"));
+		UMaterialExpressionAppendVector* Whole = ContentNode<UMaterialExpressionAppendVector>(Material, 350, 700);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Steep, TEXT(""), Whole, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(DentSample, TEXT("B"), Whole, TEXT("B"));
+		UMaterialExpressionNormalize* DentNormal = ContentNode<UMaterialExpressionNormalize>(Material, 500, 700);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Whole, TEXT(""), DentNormal, TEXT(""));
+		UMaterialEditingLibrary::ConnectMaterialProperty(DentNormal, TEXT(""), MP_Normal);
 
 		UMaterialExpressionVectorParameter* Color = ContentNode<UMaterialExpressionVectorParameter>(Material, 250, 0);
 		Color->ParameterName = TEXT("Color");
