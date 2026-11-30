@@ -655,6 +655,8 @@ public:
 	float GetPunch() const { return Punch; }
 	// The arm the punch now goes out with (0 left, 1 right).
 	int32 GetPunchSlot() const { return PunchSlot; }
+	// The punch is being driven out: going out, or waiting out there for the hand.
+	bool IsPunchDriving() const { return bPunchRising || bPunchWaiting || PunchArrivedLeft > 0.f; }
 	// The furthest the punch went out since this was last asked, and where the mouse stood then.
 	float TakePeakPunch(FVector2D& OutAimThen) { const float Peak = PeakPunch; OutAimThen = PeakAim; PeakPunch = 0.f; return Peak; }
 	// How straight an arm got since this was last asked: shoulder to wrist over the length of the arm (1 = straight).
@@ -729,6 +731,7 @@ private:
 	float PunchWaitFor = 0.f;
 	float PunchHandLastCm = 0.f;
 	int32 PunchStalledFrames = 0;
+	bool bPunchRising = false;
 	float PunchArrivedLeft = 0.f;
 	FVector2D PeakAim = FVector2D::ZeroVector;
 	bool bDevFrozen = false;

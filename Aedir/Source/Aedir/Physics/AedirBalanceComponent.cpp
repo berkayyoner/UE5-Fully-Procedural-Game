@@ -875,6 +875,22 @@ void UAedirBalanceComponent::UpdateDownMuscles(float DeltaTime)
 	const float Senses = Breath * (1.f - 0.6f * GetDazeFactor()) * GetWakeStrength() * GetBloodStrength();
 	BodyControl->SetDownAwake(bSenseless ? 0.f : Share * Senses, bSenseless ? 0.f : FMath::Lerp(DownAwakeArmShare, 1.f, Tense) * Senses);
 	BodyControl->SetHoistFreeArm(bHoisting ? HoistFreeHand : -1);
+	// Just gone out on its feet the muscles let go over a moment, the way the faint has them.
+	if (FaintToneFor >= 0.f)
+	{
+		FaintToneFor += DeltaTime;
+		const float Body = 1.f - FMath::SmoothStep(0.f, 1.f, FaintToneFor / FMath::Max(bFaintBloodless ? BloodFaintBodySeconds : KnockoutSlackSeconds, 0.05f));
+		const float Legs = 1.f - FMath::SmoothStep(0.f, 1.f, FaintToneFor / FMath::Max(bFaintBloodless ? BloodFaintLegSeconds : KnockoutSlackSeconds, 0.05f));
+		BodyControl->SetFaint(Body, Legs, FaintTone);
+		if (Body <= 0.f && Legs <= 0.f)
+		{
+			FaintToneFor = -1.f;
+		}
+	}
+	else
+	{
+		BodyControl->SetFaint(0.f, 0.f, 0.f);
+	}
 	const bool bAwakeNow = bIsRagdoll && !bSenseless;
 	const float Wake = GetWakeStrength();
 	if (bAwakeNow != bDownArmsAwake || (bAwakeNow && (FMath::Abs(Wake - JointsWake) > AedirJointWakeStep || (Wake >= 1.f && JointsWake < 1.f))))
@@ -928,6 +944,7 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 	BodyControl->SetArmLoads(LoadShare(EAedirHand::Left), LoadShare(EAedirHand::Right));
 	const UAedirFistArms* FistArms = CharacterOwner->FindComponentByClass<UAedirFistArms>();
 	BodyControl->SetTwoHandGrip(FistArms ? FistArms->GetGripAlpha() : 0.f);
+	BodyControl->SetPunchArm(FistArms && FistArms->IsPunchDriving() ? FistArms->GetPunchSlot() : -1);
 	// Held slack as long as the blow lasts, then the muscles take hold again quickly.
 	if (!GetWorld() || GetWorld()->GetTimeSeconds() >= BlowSoftUntil)
 	{
@@ -2310,11 +2327,15 @@ void UAedirBalanceComponent::UpdateServerState(float DeltaTime)
 		// Fainting where it stands, it sinks down onto its seat before it goes over.
 		if (bFaintOntoSeat && (bSenseless || (StatsComponent && StatsComponent->IsDying() && !StatsComponent->IsDead())) && !bLegGivesWay && !bTipsOver && CharacterOwner && BodyCapsule)
 		{
-			FaintLeft = FaintSeconds;
+			bFaintBloodless = StatsComponent && ((StatsComponent->IsDying() && !StatsComponent->IsDead()) || StatsComponent->GetBloodFraction() < BloodFaintBelowShare);
+			FaintToneFor = 0.f;
+			// Bled out the knees give and it sinks onto its seat; knocked out it only lets go slowly.
+			FaintLeft = bFaintBloodless ? FaintSeconds : 0.f;
 			FaintFor = 0.f;
 			bFaintSeated = false;
 			FaintGroundZ = static_cast<float>(CharacterOwner->GetActorLocation().Z - BodyCapsule->GetScaledCapsuleHalfHeight());
-			UE_LOG(LogAedir, Log, TEXT("[Fall] %s faints on its feet: the knees give and it sinks onto its seat."), *GetNameSafe(GetOwner()));
+			UE_LOG(LogAedir, Log, TEXT("[Fall] %s %s"), *GetNameSafe(GetOwner()), bFaintBloodless ? TEXT("faints from loss of blood: the knees give first and it sinks onto its seat.")
+				: TEXT("is knocked out on its feet: its muscles let go slowly as it goes down."));
 		}
 		// Sunk down, it goes over the way it was going.
 		const FVector Over = CharacterOwner ? CharacterOwner->GetActorTransform().TransformVectorNoScale(FVector(LeanDirection.X, LeanDirection.Y, 0.f)).GetSafeNormal2D() : FVector::ZeroVector;

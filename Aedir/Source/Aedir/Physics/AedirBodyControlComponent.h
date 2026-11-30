@@ -203,6 +203,9 @@ public:
 	// pose and can turn, guard and strike from the ground. 0 leaves it as limp as LimpShare.
 	// ArmShare is the same for the arms, which guard and strike from the ground as standing while the rest lies looser.
 	void SetDownAwake(float Share, float ArmShare);
+	// Just gone out on its feet: the muscles of the trunk and arms (BodyWeight) and of the legs (LegWeight) still hold this
+	// much of Tone over what a slack body keeps, 0 to 1 each, fading as the body goes down.
+	void SetFaint(float BodyWeight, float LegWeight, float Tone);
 	// Down and being hauled up by the hips: how far, 0 to 1, the muscles have come back to HoistMuscleShare.
 	void SetHoist(float Share);
 	// How much of their hold the hips on the capsule and the feet on the ground have, 0 to 1, and how far the muscles have come
@@ -223,6 +226,14 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body")
 	float ArmFreeBoost = 3.f;
+
+	// A punch being thrown is driven out by its arm this many times as hard as the arm holds its guard, so the hand keeps up
+	// with the pose and reaches as far as it does with the physics off.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="1", ClampMax="5"))
+	float PunchArmBoost = 1.8f;
+
+	// The arm throwing a punch now (0 left, 1 right, -1 none).
+	void SetPunchArm(int32 Side);
 
 	// An arm (from the upper arm down) shown as the pose has it, its bodies simulating under it, or shown where its bodies are.
 	void SetArmsPosed(bool bLeft, bool bRight);
@@ -329,6 +340,10 @@ private:
 	bool bPassableNow = false;
 	float DownAwake = 0.f;
 	float DownAwakeArms = 0.f;
+	float FaintBodyWeight = 0.f;
+	float FaintLegWeight = 0.f;
+	float FaintTone = 0.f;
+	int32 PunchArm = -1;
 	float HoldEase = 1.f;
 	bool bAirborne = false;
 	bool bRising = false;

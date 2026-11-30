@@ -326,6 +326,20 @@ void UAedirBodyControlComponent::SetDownAwake(float Share, float ArmShare)
 	}
 }
 
+void UAedirBodyControlComponent::SetFaint(float BodyWeight, float LegWeight, float Tone)
+{
+	const float Body = FMath::Clamp(BodyWeight, 0.f, 1.f);
+	const float Legs = FMath::Clamp(LegWeight, 0.f, 1.f);
+	if (!FMath::IsNearlyEqual(FaintBodyWeight, Body, 0.02f) || !FMath::IsNearlyEqual(FaintLegWeight, Legs, 0.02f) || (Body <= 0.f && Legs <= 0.f && (FaintBodyWeight > 0.f || FaintLegWeight > 0.f)))
+	{
+		FaintBodyWeight = Body;
+		FaintLegWeight = Legs;
+		FaintTone = FMath::Clamp(Tone, 0.f, 1.f);
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
 void UAedirBodyControlComponent::SetHoist(float Share)
 {
 	Hoist = FMath::Clamp(Share, 0.f, 1.f);
@@ -565,6 +579,16 @@ void UAedirBodyControlComponent::HangBelowBreak(int32 Side)
 	{
 		Control->SetBodyModifierMovementType(Modifier, EPhysicsMovementType::Simulated);
 		Control->SetBodyModifierPhysicsBlendWeight(Modifier, 1.f);
+	}
+}
+
+void UAedirBodyControlComponent::SetPunchArm(int32 Side)
+{
+	if (PunchArm != Side)
+	{
+		PunchArm = Side;
+		AppliedKey = -1.f;
+		ApplyMultipliers();
 	}
 }
 
@@ -854,7 +878,10 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	// A dead body keeps less of its muscles than a living one that is down.
 	// Down but awake, the muscles keep what they have standing; only the senseless are slack.
 	const float Awake = bLimp && !bDead ? DownAwake : 0.f;
-	const float Limp = bDead ? DeadNow : FMath::Lerp(LimpShare, 1.f, Awake);
+	const float LimpBase = bDead ? DeadNow : FMath::Lerp(LimpShare, 1.f, Awake);
+	// Just gone out on its feet the muscles let go over a moment, the legs as fast as the faint has them.
+	const float Limp = bLimp ? FMath::Lerp(LimpBase, FMath::Max(FaintTone, LimpBase), FaintBodyWeight) : LimpBase;
+	const float LegLimp = bLimp ? FMath::Lerp(LimpBase, FMath::Max(FaintTone, LimpBase), FaintLegWeight) : LimpBase;
 	const float Hauled = bLimp && !bDead ? Hoist : 0.f;
 	// Just hauled up, the muscles come from the strength they lifted with to all of it (HoldEase), taking the body into the
 	// standing pose over a moment rather than straightening the legs from kneeling in a step or two.
@@ -862,7 +889,7 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	const float Body = bLimp ? FMath::Lerp(Limp, HoistMuscleShare, Hauled) : FMath::Lerp(HoistMuscleShare, Standing, HoldEase);
 	// Just hauled up, the legs come from a little of their strength to all of it: started at what lifted the body, they
 	// straightened from the crouch it ended in at once and threw the hips up a fifth of a metre in two frames.
-	const float LegBody = bLimp ? FMath::Lerp(Limp, HoistLegShare, Hauled) : FMath::Lerp(SettleLegStartShare, Standing, HoldEase);
+	const float LegBody = bLimp ? FMath::Lerp(LegLimp, HoistLegShare, Hauled) : FMath::Lerp(SettleLegStartShare, Standing, HoldEase);
 	const auto Apply = [this](const TArray<FName>& Names, float AngularHz, float LinearHz)
 	{
 		FPhysicsControlMultiplier Multiplier;
@@ -891,10 +918,10 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	// A broken arm hangs as a limp body's arm does, the muscle in it still there (LimpShare, its forearm and wrist slacker
 	// as a limp one's); a hurt one keeps at least some of its strength.
 	const float ArmAwake = bLimp && !bDead ? DownAwakeArms : 0.f;
-	const auto LimpArmOf = [&](int32 Side) { return FMath::Lerp(bDead ? Limp : FMath::Lerp(LimpShare, 1.f, ArmAwake), Side == HoistFreeArm || HoistFreeArm == AedirBothHands ? HoistFreeArmShare : HoistArmShare, Hauled); };
+	const auto LimpArmOf = [&](int32 Side) { return FMath::Lerp(FMath::Lerp(bDead ? LimpBase : FMath::Lerp(LimpShare, 1.f, ArmAwake), FMath::Max(FaintTone, LimpBase), FaintBodyWeight), Side == HoistFreeArm || HoistFreeArm == AedirBothHands ? HoistFreeArmShare : HoistArmShare, Hauled); };
 	const float LimpArm[2] = { LimpArmOf(0), LimpArmOf(1) };
-	const float LeftArmHz = ArmHz * (bLimp ? LimpArm[0] : bBroken[0] ? LimpShare : FMath::Lerp(0.3f, 1.f, LeftArmShare) * LeftLoadShare) * (bArmBoost[0] ? ArmFreeBoost : 1.f);
-	const float RightArmHz = ArmHz * (bLimp ? LimpArm[1] : bBroken[1] ? LimpShare : FMath::Lerp(0.3f, 1.f, RightArmShare) * RightLoadShare) * (bArmBoost[1] ? ArmFreeBoost : 1.f);
+	const float LeftArmHz = ArmHz * (bLimp ? LimpArm[0] : bBroken[0] ? LimpShare : FMath::Lerp(0.3f, 1.f, LeftArmShare) * LeftLoadShare) * (bArmBoost[0] ? ArmFreeBoost : 1.f) * (PunchArm == 0 && !bLimp ? PunchArmBoost : 1.f);
+	const float RightArmHz = ArmHz * (bLimp ? LimpArm[1] : bBroken[1] ? LimpShare : FMath::Lerp(0.3f, 1.f, RightArmShare) * RightLoadShare) * (bArmBoost[1] ? ArmFreeBoost : 1.f) * (PunchArm == 1 && !bLimp ? PunchArmBoost : 1.f);
 	// The arms keep most of their muscle through a blow.
 	const float ArmSoft = (bRising && !bLimp ? RisingMuscleShare : 1.f) * (bLimp ? 1.f : 1.f - BlowSoftness * FMath::Clamp(BlowArmSlackShare, 0.f, 1.f));
 	Apply(LeftArmControls, LeftArmHz * ArmSoft, 0.f);

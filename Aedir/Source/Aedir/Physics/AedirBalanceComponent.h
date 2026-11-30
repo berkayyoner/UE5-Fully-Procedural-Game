@@ -254,6 +254,25 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down")
 	bool bFaintOntoSeat = true;
 
+	// How a body going out on its feet lets go depends on why. Knocked senseless by blows (or choked) the muscles do not go
+	// slack at once: they keep FaintTone of their hold and let go of it, eased, over KnockoutSlackSeconds, all of them alike,
+	// so the body is slack by the time it is down. Bled out (below BloodFaintBelowShare of its blood, or dying) the legs go
+	// first, over BloodFaintLegSeconds, and the rest over BloodFaintBodySeconds as it sinks onto its seat (above).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
+	float FaintTone = 0.7f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0.05", Units="s"))
+	float KnockoutSlackSeconds = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
+	float BloodFaintBelowShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0.05", Units="s"))
+	float BloodFaintLegSeconds = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0.05", Units="s"))
+	float BloodFaintBodySeconds = 1.2f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0.1", Units="s"))
 	float FaintSeconds = 1.4f;
 
@@ -1642,6 +1661,9 @@ private:
 	float FaintFor = 0.f;
 	float FaintGroundZ = 0.f;
 	bool bFaintSeated = false;
+	// Gone out on its feet: whether it bled out (the legs first) or was knocked out (all at once, slowly), and how long ago.
+	bool bFaintBloodless = false;
+	float FaintToneFor = -1.f;
 	float HoistDoneFor = 0.f;
 	float HoistRestFor = 0.f;
 	float HoistHeldSeconds = 0.f;

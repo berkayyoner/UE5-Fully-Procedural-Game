@@ -325,6 +325,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			}
 			SpendStamina((Next - Before) * Cost);
 		}
+		bPunchRising = Next > Before + KINDA_SMALL_NUMBER;
 		Punch = Next;
 	}
 	if (Punch > PeakPunch)
