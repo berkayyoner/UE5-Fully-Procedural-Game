@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Audio/AedirSfxSubsystem.h"
@@ -1013,6 +1013,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
 	float HoistAcrossSpringPerSecondSq = 10.f;
 
+	// Finding its feet, the hips are held over where it stands that much harder: the trunk leant forward over the feet
+	// otherwise carried them on past the feet as the legs straightened, and the body stood up over feet left behind.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="2000"))
+	float HoistAcrossFeetSpringPerSecondSq = 80.f;
+
 	// The chest is drawn out from the hips the way the step has the trunk by a spring of HoistChestSpringPerSecondSq, carrying HoistChestCarryShare of the
 	// weight above the belly (the hips carry the rest).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
@@ -1128,8 +1133,28 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.05", ClampMax="1"))
 	float HoistFeetEaseSteps = 0.2f;
 
+	// Kneeling on one knee, the forward foot is carried over the ground until it is within HoistLeadArrivedCm of its spot,
+	// its knee drawn up over that spot at HoistLeadKneeShare of the hold on the foot. Standing up off it (a foot set down
+	// more than HoistLeadPlantedAheadCm before the hips), it stays where it is and the other foot is brought in beside it,
+	// while the hips are carried forward over the two in the first HoistOverFeetSteps of the last step, before they rise.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="40"))
+	float HoistLeadArrivedCm = 8.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="3"))
+	float HoistLeadKneeShare = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="-50", ClampMax="80"))
+	float HoistLeadPlantedAheadCm = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.05", ClampMax="1"))
+	float HoistOverFeetSteps = 0.5f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0"))
-	float HoistFootSpringPerSecondSq = 260.f;
+	float HoistFootSpringPerSecondSq = 1200.f;
+
+	// And how hard it is held up and down (1/s²): softly, as pressed down hard it throws the hips up through the leg.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0"))
+	float HoistFootLiftSpringPerSecondSq = 260.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0"))
 	float HoistFootHz = 4.f;
@@ -1631,6 +1656,9 @@ private:
 	// Holds and steps the feet on the last of the way up; whether both are found.
 	bool UpdateHoistFeet(float Share, const FVector& Hips, const FVector& Right, double GroundZ, float Size, float Strength, float DeltaTime);
 	bool bHoistFeetSet = false;
+	// Where the body is to stand once its feet are found, and whether it stands up off a foot put forward.
+	FVector HoistStandAt = FVector::ZeroVector;
+	bool bHoistStandKnown = false;
 	bool bHoistFootStepping[2] = { false, false };
 	FVector HoistFootSpot[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	FVector HoistFootFrom[2] = { FVector::ZeroVector, FVector::ZeroVector };

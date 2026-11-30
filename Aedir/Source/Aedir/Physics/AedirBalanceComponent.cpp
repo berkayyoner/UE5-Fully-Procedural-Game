@@ -270,24 +270,20 @@ UAedirBalanceComponent::UAedirBalanceComponent()
 		Stage.Seconds = Seconds;
 		return Stage;
 	};
-	// Face down: lying; on the hands and knees, the back flat; sat back on the heels with the trunk upright; one foot put
-	// forward, kneeling on the other knee, the hips over that knee; up off the forward foot. The hips are where the legs
-	// can have them: the knees held 22 cm back, a thigh 45 cm long. Sat on the heels 33 cm up they are 36 cm behind the
-	// knees (asked for over the knees, as they were, the hips stayed 25 cm forward of it and the trunk leant forward on
-	// them); kneeling on one knee they stand over it, the forward foot set down under its knee, a thigh ahead.
+	// Face down: lying; on the hands and knees, the back flat; sat back on the heels with the trunk upright; crouched up
+	// off the knees onto the feet, the trunk leant forward to keep the weight over them; up over the feet. The hips are
+	// where the legs can have them: the knees held 22 cm back, a thigh 45 cm long. Sat on the heels 33 cm up they are 36 cm
+	// behind the knees (asked for over the knees, as they were, the hips stayed 25 cm forward of it and the trunk leant
+	// forward on them), and the feet are then under them: from there the body stands up where its feet are, the hips never
+	// carried on over ground the feet are not under (put down a thigh ahead from one knee, the forward foot could not be
+	// brought out from under the seat, and the body was hauled up over feet left 40 cm behind it).
 	FrontGetUpStages = {
 		Step(13.f, 0.f, 0.f, 10.f, 10.f, 0.f, 20.f, 40.f, 1.f, 0.f, 0.f),
 		Step(50.f, 0.f, 0.f, 90.f, 90.f, 0.f, 80.f, 5.f, 1.f, 1.f, 1.1f),
 		Step(33.f, 58.f, 95.f, 85.f, 150.f, -5.f, 10.f, 30.f, 0.f, 1.f, 1.2f),
-		Step(50.f, 24.f, 92.f, 10.f, 95.f, 0.f, 10.f, 30.f, 0.f, 1.f, 1.f),
-		Step(88.f, 5.f, 90.f, 10.f, 10.f, 0.f, 0.f, 10.f, 0.f, 0.f, 1.3f),
+		Step(46.f, 62.f, 60.f, 110.f, 125.f, 10.f, 10.f, 30.f, 0.f, 0.f, 1.f),
+		Step(88.f, 60.f, 90.f, 10.f, 10.f, 0.f, 0.f, 10.f, 0.f, 0.f, 1.3f),
 	};
-	FrontGetUpStages[3].Lead = 1.f;
-	FrontGetUpStages[3].LeadHipBend = 95.f;
-	FrontGetUpStages[3].LeadKneeBend = 95.f;
-	FrontGetUpStages[3].LeadFootAheadCm = 42.f;
-	FrontGetUpStages[4].LeadHipBend = 10.f;
-	FrontGetUpStages[4].LeadKneeBend = 10.f;
 	// On the back: lying; the belly tightened, back and head a little up on the hands, the feet drawn in; sat up on the
 	// ground, the hips still down, the feet in; leant forward over the feet, the hips only now off the ground and right over
 	// the feet (held 34 cm back: 4 cm short of them the step waited on the hips, crouched, for up to 0.6 s); up.
@@ -3472,6 +3468,7 @@ void UAedirBalanceComponent::StartHoist()
 	HoistLeadSide = FMath::RandBool() ? 1 : 0;
 	HoistProgress = 0.f;
 	bHoistFeetSet = false;
+	bHoistStandKnown = false;
 	HoistStyle = LyingStyle;
 	HoistHeadward = (BodyMesh->GetBoneLocation(ChestBoneName) - HoistAnchor).GetSafeNormal2D();
 	if (HoistHeadward.IsNearlyZero())
@@ -3849,9 +3846,13 @@ void UAedirBalanceComponent::UpdateHoist(float FrameSeconds)
 		HipsMostCm = FMath::Min(HipsMostCm, static_cast<float>(HoistFootSpot[Side].Z - Ground.Z) + HoistAnkleCm + Down + static_cast<float>(Hips.Z - Thigh.Z));
 	}
 	// Where the step has the hips, and how far behind it they are.
+	// Standing up off the feet, the hips are first carried forward over where the feet stand (the forward foot, and the other
+	// brought in beside it), and only then up: over the first half of the last step.
+	const float OverFeet = bHoistStandKnown ? FMath::SmoothStep(0.f, 1.f, FMath::Clamp((HoistProgress - (Last - 1.f)) / FMath::Max(HoistOverFeetSteps, 0.05f), 0.f, 1.f)) * FindFeet : 0.f;
 	const auto HipsAt = [&](const FAedirGetUpStage& Stage)
 	{
-		const FVector Flat = FVector(HoistAnchor.X, HoistAnchor.Y, 0.f) - Headward * (Stage.HipBackCm * Size);
+		FVector Flat = FVector(HoistAnchor.X, HoistAnchor.Y, 0.f) - Headward * (Stage.HipBackCm * Size);
+		Flat = FMath::Lerp(Flat, FVector(HoistStandAt.X, HoistStandAt.Y, 0.f), OverFeet);
 		const float HeightCm = Stage.HipHeightCm * Size;
 		return FVector(Flat.X, Flat.Y, Ground.Z + FMath::Lerp(HeightCm, FMath::Min(HeightCm, HipsMostCm), FindFeet));
 	};
@@ -3921,7 +3922,7 @@ void UAedirBalanceComponent::UpdateHoist(float FrameSeconds)
 	// Too high, the hips are drawn down into the step as well, as the legs fold under them (sitting back on the heels).
 	const float UpAccel = FMath::Clamp(Pull * (Carry + HoistSpringPerSecondSq * Strength * (WantedHeight - Height)) - Pull * HoistDampingPerSecond * Strength * static_cast<float>(HipsSpeed.Z), -HoistMaxExtraAccel, Carry + HoistMaxExtraAccel);
 	const FVector Over = HipsWanted - Hips;
-	const float AcrossK = HoistAcrossSpringPerSecondSq * Strength;
+	const float AcrossK = FMath::Lerp(HoistAcrossSpringPerSecondSq, HoistAcrossFeetSpringPerSecondSq, FindFeet) * Strength;
 	const FVector AcrossAccel = (FVector(Over.X, Over.Y, 0.f) * AcrossK - FVector(HipsSpeed.X, HipsSpeed.Y, 0.f) * (2.f * FMath::Sqrt(AcrossK))) * Pull;
 
 	// The way the step has the trunk: flat towards where the head lay, up, and on over the feet.
@@ -4209,8 +4210,15 @@ void UAedirBalanceComponent::UpdateHoist(float FrameSeconds)
 		// The foot coming forward is carried over the ground, not dragged along it, and set down flat where it goes.
 		const FVector FootNow = BodyMesh->GetBoneLocation(FName(FString(TEXT("foot")) + Suffix));
 		const float StillToGo = static_cast<float>(FVector::Dist2D(FootNow, Ahead));
-		const float StepLift = Forward > 0.f && Forward < 0.98f ? FMath::Min(StillToGo * HoistStepLiftShare, HoistStepLiftMaxCm * Size) : 0.f;
+		const float StepLift = Forward > 0.f && StillToGo > HoistLeadArrivedCm * Size ? FMath::Min(StillToGo * HoistStepLiftShare, HoistStepLiftMaxCm * Size) : 0.f;
 		Hold(TEXT("foot"), Ahead + FVector(0.f, 0.f, 5.f * Size + StepLift), Stage.Legs * Forward * Kept);
+		// A foot is not brought out from under the seat along the ground: the knee comes up and forward first, to over where
+		// the foot goes (the shin upright over it), and the foot swings through under it.
+		if (Forward > 0.f)
+		{
+			const float Shin = static_cast<float>(FVector::Dist(BodyMesh->GetBoneLocation(FName(FString(TEXT("calf")) + Suffix)), FootNow));
+			Hold(TEXT("calf"), Ahead + FVector(0.f, 0.f, Shin + HoistAnkleCm), Stage.Legs * Forward * Kept * HoistLeadKneeShare);
+		}
 	}
 	const bool bFeetFound = UpdateHoistFeet(FindFeet, Hips, Right, Ground.Z, Size, Strength, DeltaTime);
 
@@ -4236,9 +4244,11 @@ void UAedirBalanceComponent::UpdateHoist(float FrameSeconds)
 		const FConstraintInstance* LeftKnee = BodyMesh->FindConstraintInstance(TEXT("calf_l"));
 		UE_LOG(LogAedir, Log, TEXT("[Hoist] %s knees bent %.0f and %.0f deg (the step %.0f), the left knee's twist range %.0f, its twist now %.0f"), *GetNameSafe(GetOwner()), KneeBent(TEXT("_l")), KneeBent(TEXT("_r")), Stage.KneeBend,
 			LeftKnee ? LeftKnee->GetAngularTwistLimit() : -1.f, LeftKnee ? FMath::RadiansToDegrees(LeftKnee->GetCurrentTwist()) : 0.f);
-		UE_LOG(LogAedir, Log, TEXT("[Hoist] %s %.2f s held: step %.2f, hips %.0f cm up (wanted %.0f), %.0f cm off the step, rising %.0f cm/s, pull %.2f (lift %.2f, keys %d), chest up %.2f, trunk %.0f deg, hands %.2f (the furthest %.0f cm off), palms down %.2f, %s %.2f (the furthest %.0f cm off)"),
+		UE_LOG(LogAedir, Log, TEXT("[Hoist] %s %.2f s held: step %.2f, hips %.0f cm up (wanted %.0f), %.0f cm off the step, rising %.0f cm/s, pull %.2f (lift %.2f, keys %d), chest up %.2f, trunk %.0f deg, hands %.2f (the furthest %.0f cm off), palms down %.2f, %s %.2f (the furthest %.0f cm off); the feet %.0f and %.0f cm ahead of the hips, %.0f and %.0f aside, the %s leading"),
 			*GetNameSafe(GetOwner()), HoistHeldSeconds, HoistProgress, Height, WantedHeight, HoistTrailLogged, HipsSpeed.Z, Pull, GetUpLift, bHeld ? 1 : 0, ChestUp, Stage.TrunkDegrees,
-			Stage.Hands, HandOff, HoistPalmDownLogged, bFront ? TEXT("knees") : TEXT("feet"), Stage.Legs, LegOff);
+			Stage.Hands, HandOff, HoistPalmDownLogged, bFront ? TEXT("knees") : TEXT("feet"), Stage.Legs, LegOff,
+			FVector::DotProduct(BodyMesh->GetBoneLocation(FootLeftBone) - Hips, StandFacing), FVector::DotProduct(BodyMesh->GetBoneLocation(FootRightBone) - Hips, StandFacing),
+			FVector::DotProduct(BodyMesh->GetBoneLocation(FootLeftBone) - Hips, Right), FVector::DotProduct(BodyMesh->GetBoneLocation(FootRightBone) - Hips, Right), HoistLeadSide == 0 ? TEXT("left") : TEXT("right"));
 	}
 
 	// Into the last step, up far enough, upright and steady for a moment: on its feet, standing and stepping take it over.
@@ -4283,6 +4293,7 @@ bool UAedirBalanceComponent::UpdateHoistFeet(float Share, const FVector& Hips, c
 	if (Share <= 0.f || !BodyMesh)
 	{
 		bHoistFeetSet = false;
+		bHoistStandKnown = false;
 		return false;
 	}
 	const FVector Facing = HoistStyle == EAedirGetUpStyle::FromFront ? HoistHeadward : -HoistHeadward;
@@ -4293,11 +4304,12 @@ bool UAedirBalanceComponent::UpdateHoistFeet(float Share, const FVector& Hips, c
 	};
 	FVector Home[2];
 	FVector Ankle[2];
+	float Outward[2] = { -1.f, 1.f };
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		const TCHAR* Suffix = Side == 0 ? TEXT("_l") : TEXT("_r");
-		const float Outward = FVector::DotProduct(BodyMesh->GetBoneLocation(FName(FString(TEXT("thigh")) + Suffix)) - Hips, Right) >= 0.0 ? 1.f : -1.f;
-		Home[Side] = GroundAt(Hips + Right * (Outward * GetUpLegOutCm * Size) + Facing * (HoistFootAheadCm * Size));
+		Outward[Side] = FVector::DotProduct(BodyMesh->GetBoneLocation(FName(FString(TEXT("thigh")) + Suffix)) - Hips, Right) >= 0.0 ? 1.f : -1.f;
+		Home[Side] = GroundAt(Hips + Right * (Outward[Side] * GetUpLegOutCm * Size) + Facing * (HoistFootAheadCm * Size));
 		Ankle[Side] = BodyMesh->GetBoneLocation(Side == 0 ? FootLeftBone : FootRightBone);
 		if (!bHoistFeetSet)
 		{
@@ -4306,6 +4318,23 @@ bool UAedirBalanceComponent::UpdateHoistFeet(float Share, const FVector& Hips, c
 			bHoistFootStepping[Side] = false;
 		}
 	}
+	// Up off a foot put forward, that foot stays where it was set down and bears the body; the other is brought in beside it,
+	// and the hips come over the two. Without one put forward, the feet are brought in under the hips.
+	const bool bLunged = HoistStyle == EAedirGetUpStyle::FromFront && HoistLeadSide >= 0 && HoistLeadSide <= 1
+		&& FVector::DotProduct(HoistFootSpot[HoistLeadSide] - Hips, Facing) > HoistLeadPlantedAheadCm * Size;
+	if (bLunged)
+	{
+		const int32 Lead = HoistLeadSide;
+		const int32 Rear = 1 - Lead;
+		if (!bHoistFootStepping[Lead])
+		{
+			Home[Lead] = HoistFootSpot[Lead];
+		}
+		Home[Rear] = GroundAt(HoistFootSpot[Lead] + Right * ((Outward[Rear] - Outward[Lead]) * GetUpLegOutCm * Size));
+	}
+	// Where it stands: between the feet as they will be.
+	HoistStandAt = bLunged ? (Home[0] + Home[1]) * 0.5 : (HoistFootSpot[0] + HoistFootSpot[1]) * 0.5;
+	bHoistStandKnown = true;
 	bHoistFeetSet = true;
 	// The one further from under its hip is stepped in first, the other bearing the body meanwhile.
 	if (!bHoistFootStepping[0] && !bHoistFootStepping[1])
@@ -4357,9 +4386,15 @@ bool UAedirBalanceComponent::UpdateHoistFeet(float Share, const FVector& Hips, c
 				LegMass += Piece->GetBodyMass();
 			}
 		}
+		// Held hard where it stands along the ground, so the legs straightening do not push it out behind the body; up and down
+		// only softly, or pressed into the ground through a straight leg it throws the hips up.
 		const float K = HoistFootSpringPerSecondSq * Strength;
+		const float Kv = HoistFootLiftSpringPerSecondSq * Strength;
 		const float Pull = Share * HoistDrive;
-		FVector Accel = ((Wanted - At) * K + (SpotSpeed - Foot->GetUnrealWorldVelocity()) * (2.f * FMath::Sqrt(K))) * (Pull * AedirStableSpring(FMath::Sqrt(K), DeltaTime));
+		const FVector Off = Wanted - At;
+		const FVector Slip = SpotSpeed - Foot->GetUnrealWorldVelocity();
+		FVector Accel = FVector(Off.X * K + Slip.X * 2.f * FMath::Sqrt(K), Off.Y * K + Slip.Y * 2.f * FMath::Sqrt(K), 0.f) * (Pull * AedirStableSpring(FMath::Sqrt(K), DeltaTime))
+			+ FVector(0.f, 0.f, Off.Z * Kv + Slip.Z * 2.f * FMath::Sqrt(Kv)) * (Pull * AedirStableSpring(FMath::Sqrt(Kv), DeltaTime));
 		// A foot standing on its toes is not pushed down any further: through the straight leg that pulled the hips down.
 		const float ToesOff = static_cast<float>(BodyMesh->GetBoneLocation(Side == 0 ? BallLeftBone : BallRightBone).Z - HoistBallCm - HoistFootSpot[Side].Z);
 		if (!bHoistFootStepping[Side] && ToesOff < HoistToesDownCm * Size)
