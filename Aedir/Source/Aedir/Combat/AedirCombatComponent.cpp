@@ -4277,6 +4277,10 @@ void UAedirCombatComponent::StrikeFixedThing(EAedirHand Hand, FAedirArmDynamics&
 		const FName HandBone = Hand == EAedirHand::Left ? FName(TEXT("hand_l")) : FName(TEXT("hand_r"));
 		const float Harm = Creature->Balance->KnockFist(HandBone, FMath::Min(static_cast<float>(Came), AedirImpactCountedMaxSpeed), Knock);
 		ApplyLimbInjury(GetArmLimb(Hand), Harm * AedirImpactInjuryPerDamage);
+		if (!GetHeldItem(Hand))
+		{
+			KnockDust(Knock.ImpactPoint, -Into, ComputeImpactEnergy(GetArmTotalMass(Hand), FMath::Min(static_cast<float>(Came), AedirImpactCountedMaxSpeed)), TEXT("fist on something fixed"));
+		}
 		if (UAedirFistArms* Fists = Creature->FindComponentByClass<UAedirFistArms>())
 		{
 			Fists->KnockBack(Hand, -Into * (static_cast<float>(Came) * Fists->KnockOffCmPerSpeed));
@@ -4669,9 +4673,9 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		Victim->Balance->ApplyHitReaction(Impact);
 	}
 	// A solid fist knocks a little dust off the body, back the way it came.
-	if (!HeldItem && Energy >= FistDustFromJoules && IsAuthoritative())
+	if (!HeldItem)
 	{
-		MulticastFistDust(Hit.ImpactPoint, -TipVelocity.GetSafeNormal(), FMath::Clamp((Energy - FistDustFromJoules) / FMath::Max(FistDustFullJoules - FistDustFromJoules, 1.f), 0.f, 1.f));
+		KnockDust(Hit.ImpactPoint, -TipVelocity.GetSafeNormal(), Energy, TEXT("fist on a body"));
 	}
 	if (AAedirNpc* VictimNpc = Cast<AAedirNpc>(Victim))
 	{
@@ -5843,6 +5847,21 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 	TArray<FOverlapResult> Overlaps;
 	World->OverlapMultiByObjectType(Overlaps, OwnerLocation, FQuat::Identity, ObjectParams, FCollisionShape::MakeSphere(AISightRange), Params);
 
+	// Which foes friends of its own already fight, and by how many.
+	TMap<const AAedirCreature*, int32> FoughtByFriends;
+	for (TActorIterator<AAedirCreature> It(World); It; ++It)
+	{
+		const AAedirCreature* Friend = *It;
+		if (Friend == Creature || !Friend->Combat || (Friend->Stats && Friend->Stats->IsDead()) || (Friend->GroupId != Creature->GroupId && Groups->GetRelation(Creature->GroupId, Friend->GroupId) != EAedirRelation::Ally))
+		{
+			continue;
+		}
+		if (const AAedirCreature* Fought = Friend->Combat->GetAITarget())
+		{
+			FoughtByFriends.FindOrAdd(Fought)++;
+		}
+	}
+
 	// The nearest, one on its feet before one down; of several near it, the last to strike it.
 	AAedirCreature* BestTarget = nullptr;
 	double BestDistance = 0.0;
@@ -5867,7 +5886,17 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 		}
 
 		const bool bDown = Candidate->Balance && (Candidate->Balance->IsRagdoll() || Candidate->Balance->IsGettingUp());
-		const double Distance = FVector::Dist(OwnerLocation, Candidate->GetActorLocation()) + (bDown ? AITargetDownExtraCm : 0.f);
+		const bool bOut = Candidate->Stats && (Candidate->Stats->IsKnockedOut() || Candidate->Stats->IsDying());
+		double Distance = FVector::Dist(OwnerLocation, Candidate->GetActorLocation()) + (bDown ? AITargetDownExtraCm : 0.f) + (bOut ? AISenselessFoeExtraCm : 0.f);
+		// Each pairs off with a foe of its own and keeps to it; one striking it is not set aside for that.
+		if (!bGrudge)
+		{
+			Distance += FoughtByFriends.FindRef(Candidate) * AIPairUpExtraCm;
+		}
+		if (Candidate == AITarget && !bOut)
+		{
+			Distance -= AIFocusKeepCm;
+		}
 		if (!BestTarget || Distance < BestDistance)
 		{
 			BestTarget = Candidate;
@@ -5886,6 +5915,7 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 
 	if (BestTarget)
 	{
+		UE_CLOG(BestTarget != AITarget, LogAedir, Log, TEXT("[NpcFoe] %s turns to %s (%d of its friends on it)%s"), *Creature->GetName(), *BestTarget->GetName(), FoughtByFriends.FindRef(BestTarget), BestTarget == Striker ? TEXT(", struck by it") : TEXT(""));
 		AITarget = BestTarget;
 		AILastSeenTime = Now;
 		return;
@@ -6500,6 +6530,7 @@ bool UAedirCombatComponent::KickFixedThing(const FVector& From, const FVector& T
 		Knock.ImpactNormal = -Into;
 		Knock.ImpactPoint = Hit.bStartPenetrating ? To + Along * KickFixedReachCm : FVector(Hit.ImpactPoint);
 		const float Harm = Creature->Balance->KnockFoot(KickNet.bLeftLeg ? AedirKickFootLeftBone : AedirKickFootRightBone, Came, Knock);
+		KnockDust(Knock.ImpactPoint, -Into, ComputeImpactEnergy(KickBlowMassKg * GetStrengthBlowScale(), Came), TEXT("kick on something fixed"));
 		ApplyLimbInjury(KickNet.bLeftLeg ? EAedirLimb::LeftLeg : EAedirLimb::RightLeg, Harm * AedirImpactInjuryPerDamage);
 		Creature->Balance->ApplyBalanceImpact(-Into, KickFixedRecoilBalance);
 		return true;
@@ -6542,6 +6573,8 @@ void UAedirCombatComponent::ApplyBodyPartBlow(AAedirCreature* Victim, const FHit
 		UE_LOG(LogAedir, Log, TEXT("[%s] %s touched %s on %s at %.0f cm/s: too slow to count"), Label, *Creature->GetName(), *Victim->GetName(), *Bone.ToString(), RelativeSpeed);
 		return;
 	}
+	// A hard kick or headbutt knocks a little dust off the body, as a fist does.
+	KnockDust(Hit.ImpactPoint, -FootMotion.GetSafeNormal(), Energy, Label);
 	const float ArmorFactor = 1.f - (Victim->Interaction ? Victim->Interaction->GetArmorAt(Bone, Hit.ImpactPoint, EAedirDamageType::Blunt).Protection : 0.f);
 	if (Zone == EAedirBodyZone::Head && Victim->Stats)
 	{
@@ -6668,6 +6701,16 @@ void UAedirCombatComponent::ServerUpdateArmAim_Implementation(EAedirHand Hand, F
 		FMath::Clamp(Aim.X, -AedirArmAimYawLimit, AedirArmAimYawLimit),
 		FMath::Clamp(Aim.Y, AedirArmAimPitchMin, AedirArmAimPitchMax));
 	Arm.Extension = FMath::Clamp(Extension, 0.f, 1.f);
+}
+
+void UAedirCombatComponent::KnockDust(const FVector& Point, const FVector& Normal, float EnergyJoules, const TCHAR* What)
+{
+	if (!IsAuthoritative() || EnergyJoules < FistDustFromJoules)
+	{
+		return;
+	}
+	UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Dust] %s's %s knocks dust off at %.0f J"), *Creature->GetName(), What, EnergyJoules);
+	MulticastFistDust(Point, Normal.GetSafeNormal(), FMath::Clamp((EnergyJoules - FistDustFromJoules) / FMath::Max(FistDustFullJoules - FistDustFromJoules, 1.f), 0.f, 1.f));
 }
 
 void UAedirCombatComponent::MulticastFistDust_Implementation(FVector_NetQuantize Point, FVector_NetQuantizeNormal Normal, float Strength)

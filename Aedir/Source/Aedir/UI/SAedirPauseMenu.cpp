@@ -1,4 +1,5 @@
 #include "UI/SAedirPauseMenu.h"
+#include "Aedir.h"
 
 #include "Net/AedirSessionSubsystem.h"
 
@@ -96,6 +97,7 @@ namespace
 		SettingsGraphics,
 		SettingsAudio,
 		SettingsGameplay,
+		SettingsInterface,
 		Back,
 		NewSave,
 		NoSaves,
@@ -108,7 +110,13 @@ namespace
 
 	EAedirSettingsPage PauseGetSettingsPage(EAedirPausePage Page)
 	{
-		return Page == EAedirPausePage::SettingsAudio ? EAedirSettingsPage::Audio : (Page == EAedirPausePage::SettingsGameplay ? EAedirSettingsPage::Gameplay : EAedirSettingsPage::Graphics);
+		switch (Page)
+		{
+		case EAedirPausePage::SettingsAudio: return EAedirSettingsPage::Audio;
+		case EAedirPausePage::SettingsGameplay: return EAedirSettingsPage::Gameplay;
+		case EAedirPausePage::SettingsInterface: return EAedirSettingsPage::Interface;
+		default: return EAedirSettingsPage::Graphics;
+		}
 	}
 
 	void PauseAddLine(TArray<FAedirMenuLine>& Lines, EAedirMenuLineKind Kind, const FString& Content)
@@ -369,7 +377,7 @@ void SAedirPauseMenu::GoToPage(EAedirPausePage NewPage)
 {
 	// Coming back to the main page, the cursor returns to the row that opened the page.
 	const int32 ReturnRow = Page == EAedirPausePage::SaveList ? 2 : (Page == EAedirPausePage::LoadList ? 3 : (Page == EAedirPausePage::Settings ? 4 : 0));
-	const int32 ReturnSettingsRow = Page == EAedirPausePage::SettingsAudio ? 1 : (Page == EAedirPausePage::SettingsGameplay ? 2 : 0);
+	const int32 ReturnSettingsRow = Page == EAedirPausePage::SettingsAudio ? 1 : (Page == EAedirPausePage::SettingsGameplay ? 2 : (Page == EAedirPausePage::SettingsInterface ? 3 : 0));
 	CurrentTab = static_cast<int32>(EAedirPauseTab::Options);
 	Page = NewPage;
 	OpenDropDown = INDEX_NONE;
@@ -383,7 +391,7 @@ void SAedirPauseMenu::GoToPage(EAedirPausePage NewPage)
 
 bool SAedirPauseMenu::IsOptionPage() const
 {
-	return Page == EAedirPausePage::SettingsGraphics || Page == EAedirPausePage::SettingsAudio || Page == EAedirPausePage::SettingsGameplay;
+	return Page == EAedirPausePage::SettingsGraphics || Page == EAedirPausePage::SettingsAudio || Page == EAedirPausePage::SettingsGameplay || Page == EAedirPausePage::SettingsInterface;
 }
 
 void SAedirPauseMenu::GoBack()
@@ -803,11 +811,13 @@ TArray<FAedirMenuRow> SAedirPauseMenu::BuildRows() const
 		Result.Add(PauseMakeRow(TEXT("Graphics"), EPauseAction::SettingsGraphics));
 		Result.Add(PauseMakeRow(TEXT("Audio"), EPauseAction::SettingsAudio));
 		Result.Add(PauseMakeRow(TEXT("Gameplay"), EPauseAction::SettingsGameplay));
+		Result.Add(PauseMakeRow(TEXT("Interface"), EPauseAction::SettingsInterface));
 		Result.Add(PauseMakeRow(TEXT("Back"), EPauseAction::Back));
 		break;
 	case EAedirPausePage::SettingsGraphics:
 	case EAedirPausePage::SettingsAudio:
 	case EAedirPausePage::SettingsGameplay:
+	case EAedirPausePage::SettingsInterface:
 		if (const UAedirSettingsSubsystem* Settings = PauseGetSettings(World.Get()))
 		{
 			for (const int32 OptionIndex : Settings->GetPageOptions(PauseGetSettingsPage(Page)))
@@ -933,7 +943,7 @@ TArray<FAedirMenuLine> SAedirPauseMenu::BuildDetailLines(const TArray<FAedirMenu
 		break;
 	case EPauseAction::Settings:
 		PauseAddHeader(Result, Selected->Name);
-		PauseAddLine(Result, EAedirMenuLineKind::Body, TEXT("Graphics, audio and gameplay options."));
+		PauseAddLine(Result, EAedirMenuLineKind::Body, TEXT("Graphics, audio, gameplay and interface options."));
 		break;
 	case EPauseAction::SettingsGraphics:
 		PauseAddHeader(Result, Selected->Name);
@@ -945,7 +955,11 @@ TArray<FAedirMenuLine> SAedirPauseMenu::BuildDetailLines(const TArray<FAedirMenu
 		break;
 	case EPauseAction::SettingsGameplay:
 		PauseAddHeader(Result, Selected->Name);
-		PauseAddLine(Result, EAedirMenuLineKind::Body, TEXT("Mouse, camera and what the screen shows."));
+		PauseAddLine(Result, EAedirMenuLineKind::Body, TEXT("Mouse and camera."));
+		break;
+	case EPauseAction::SettingsInterface:
+		PauseAddHeader(Result, Selected->Name);
+		PauseAddLine(Result, EAedirMenuLineKind::Body, TEXT("What the screen shows: the compass, the status bars and subtitles."));
 		break;
 	case EPauseAction::Quit:
 		PauseAddHeader(Result, Selected->Name);
@@ -1104,15 +1118,35 @@ void SAedirPauseMenu::MoveSelection(int32 Delta)
 
 void SAedirPauseMenu::ChooseRowNamed(const FString& Name)
 {
+	// With a setting's list open, the name is one of its values, picked as a click on it picks it.
+	if (OpenDropDown != INDEX_NONE)
+	{
+		const UAedirSettingsSubsystem* Settings = PauseGetSettings(World.Get());
+		const FAedirSettingOption* Option = Settings ? Settings->GetOption(OpenDropDown) : nullptr;
+		const int32 ValueIndex = Option ? Option->Values.IndexOfByPredicate([&Name](const FString& Value) { return Value.StartsWith(Name); }) : INDEX_NONE;
+		if (ValueIndex != INDEX_NONE)
+		{
+			UE_LOG(LogAedir, Display, TEXT("[Menu] %s picked from the list of %s"), *Name, Option ? *Option->Name : TEXT("?"));
+			PickDropDownValue(ValueIndex);
+			return;
+		}
+	}
 	for (int32 Index = 0; Index < Rows.Num(); ++Index)
 	{
 		if (Rows[Index].Name.StartsWith(Name))
 		{
+			UE_LOG(LogAedir, Display, TEXT("[Menu] %s chosen"), *Rows[Index].Name);
 			SelectedRow = Index;
 			ActivateSelected();
 			return;
 		}
 	}
+	FString Names;
+	for (const auto& Row : Rows)
+	{
+		Names += TEXT(" ") + Row.Name;
+	}
+	UE_LOG(LogAedir, Display, TEXT("[Menu] no row %s here, the rows:%s (a list open %d)"), *Name, *Names, OpenDropDown);
 }
 
 void SAedirPauseMenu::ActivateSelected()
@@ -1206,6 +1240,9 @@ void SAedirPauseMenu::Activate(int32 Action)
 		break;
 	case EPauseAction::SettingsGameplay:
 		GoToPage(EAedirPausePage::SettingsGameplay);
+		break;
+	case EPauseAction::SettingsInterface:
+		GoToPage(EAedirPausePage::SettingsInterface);
 		break;
 	case EPauseAction::Back:
 		GoBack();
@@ -1353,6 +1390,7 @@ FText SAedirPauseMenu::GetTitleText() const
 	case EAedirPausePage::SettingsGraphics: return FText::FromString(TEXT("GRAPHICS"));
 	case EAedirPausePage::SettingsAudio: return FText::FromString(TEXT("AUDIO"));
 	case EAedirPausePage::SettingsGameplay: return FText::FromString(TEXT("GAMEPLAY"));
+	case EAedirPausePage::SettingsInterface: return FText::FromString(TEXT("INTERFACE"));
 	case EAedirPausePage::SaveList: return FText::FromString(TEXT("SAVE"));
 	case EAedirPausePage::LoadList: return FText::FromString(TEXT("LOAD"));
 	default: break;

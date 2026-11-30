@@ -26,7 +26,8 @@ enum class EAedirPausePage : uint8
 	Exit,
 	SettingsGraphics,
 	SettingsAudio,
-	SettingsGameplay
+	SettingsGameplay,
+	SettingsInterface
 };
 
 // Esc menu: an Options tab with save, load, settings and quit, and a Journal tab with the quest list.

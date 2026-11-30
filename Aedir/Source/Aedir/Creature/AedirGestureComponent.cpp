@@ -79,6 +79,14 @@ void UAedirGestureComponent::SetSurrendering(bool bOn)
 			}
 		}
 	}
+	// Giving up, an NPC says so aloud.
+	if (bOn && GetOwner() && GetOwner()->HasAuthority())
+	{
+		if (AAedirNpc* Npc = Cast<AAedirNpc>(GetOwner()))
+		{
+			Npc->SaySurrender();
+		}
+	}
 	if (GetOwner() && !GetOwner()->HasAuthority())
 	{
 		ServerSetSurrendering(bOn);

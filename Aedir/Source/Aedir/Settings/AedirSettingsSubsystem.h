@@ -8,7 +8,17 @@ enum class EAedirSettingsPage : uint8
 {
 	Graphics,
 	Audio,
-	Gameplay
+	Gameplay,
+	Interface
+};
+
+// Which lines said aloud are shown written low on the screen: all of them, only those of a conversation with the player,
+// or none.
+enum class EAedirSubtitleMode : uint8
+{
+	All,
+	Dialogue,
+	Off
 };
 
 // One line of the settings menu: a fixed list of values to step through, applied at once.
@@ -40,6 +50,7 @@ struct FAedirGameplaySettings
 	float CameraShake = 1.f;
 	bool bShowCompass = true;
 	bool bShowBars = true;
+	EAedirSubtitleMode Subtitles = EAedirSubtitleMode::All;
 	float FootstepVolume = 1.f;
 	float WeatherVolume = 1.f;
 	float EffectsVolume = 1.f;

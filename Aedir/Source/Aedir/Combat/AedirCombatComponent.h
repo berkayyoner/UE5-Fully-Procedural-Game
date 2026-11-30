@@ -384,6 +384,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat")
 	float AITargetNearSlackCm = 200.f;
 
+	// In a fight of several on each side, each pairs off with a foe of its own: a foe already fought by this many friends
+	// counts as this much further off for each (cm), and the foe it fights now this much nearer, so it stays on it until
+	// that one is down, out or has given up. One that strikes it is turned to all the same (AITargetNearSlackCm).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AIPairUpExtraCm = 800.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AIFocusKeepCm = 300.f;
+
+	// A foe lying senseless or dying counts as this much further off still: every foe still fighting comes first, and only
+	// with none left does it go back to the one it laid out.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AISenselessFoeExtraCm = 5000.f;
+
 	// Close in, now and then a hand takes hold of the one fought by an arm and holds on for a while, the other hand striking:
 	// tried every AIGrabEverySeconds, taken AIGrabChance of the time, held AIGrabHoldSeconds. Bare-handed either hand; with a
 	// blade no longer than AIGrabMaxWeaponCm the free one; with anything bigger never.
@@ -1045,6 +1059,10 @@ public:
 
 	// Pure helpers used by the impact model and by tests.
 	static float ComputeImpactEnergy(float MassKg, float SpeedCmPerSec);
+
+	// A body's own blow or knock landing this hard (a fist, a foot, a head, a fall, a body thrown against something) knocks
+	// a little dust off where it lands, back along Normal: none below FistDustFromJoules, the most at FistDustFullJoules.
+	void KnockDust(const FVector& Point, const FVector& Normal, float EnergyJoules, const TCHAR* What = TEXT("blow"));
 	static EAedirBodyZone ClassifyBodyZone(FName BoneName);
 	static float GetZoneDamageMultiplier(EAedirBodyZone Zone);
 	static float ComputeDamageTypeFactor(EAedirDamageType Type, float AxialAlignment);

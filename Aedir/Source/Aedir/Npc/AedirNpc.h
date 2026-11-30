@@ -201,7 +201,9 @@ public:
 	bool IsInConversation() const { return TalkPartner.IsValid(); }
 
 	// Says a line aloud: it shows as a subtitle to anyone within earshot and the head moves with it.
-	void SayLine(const FText& Line);
+	void SayLine(const FText& Line, bool bToPlayer = false);
+	// Given up: says so aloud, begging or yielding as fits the moment.
+	void SaySurrender();
 	bool IsAlive() const;
 
 	void SetHome(const FVector& Location, float Yaw);

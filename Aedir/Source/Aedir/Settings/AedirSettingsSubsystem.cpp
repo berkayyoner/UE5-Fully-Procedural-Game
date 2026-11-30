@@ -586,8 +586,12 @@ void UAedirSettingsSubsystem::BuildGameplayOptions()
 	AddFloat(EAedirSettingsPage::Gameplay, TEXT("CameraShake"), TEXT("Camera shake"), TEXT("How much the view jolts when you are struck."), { TEXT("Off"), TEXT("Low"), TEXT("Normal"), TEXT("Strong") }, { 0.f, 0.5f, 1.f, 1.6f }, &Values.CameraShake);
 	AddFloat(EAedirSettingsPage::Gameplay, TEXT("FieldOfView"), TEXT("Field of view"), TEXT("How wide the third person camera sees."), { TEXT("70"), TEXT("80"), TEXT("90"), TEXT("100"), TEXT("110") }, { 70.f, 80.f, 90.f, 100.f, 110.f }, &Values.FieldOfView);
 	AddFloat(EAedirSettingsPage::Gameplay, TEXT("CameraBodyMotion"), TEXT("Camera body motion"), TEXT("How much the camera moves with steps, jumps and landings."), { TEXT("Off"), TEXT("50%"), TEXT("100%") }, { 0.f, 0.5f, 1.f }, &Values.CameraBodyMotion);
-	AddBool(EAedirSettingsPage::Gameplay, TEXT("ShowCompass"), TEXT("Compass"), TEXT("Shows the compass at the top of the screen."), &Values.bShowCompass);
-	AddBool(EAedirSettingsPage::Gameplay, TEXT("ShowBars"), TEXT("Status bars"), TEXT("Shows the health, stamina and mana bars."), &Values.bShowBars);
+	AddBool(EAedirSettingsPage::Interface, TEXT("ShowCompass"), TEXT("Compass"), TEXT("Shows the compass at the top of the screen."), &Values.bShowCompass);
+	AddBool(EAedirSettingsPage::Interface, TEXT("ShowBars"), TEXT("Status bars"), TEXT("Shows the health, stamina and mana bars."), &Values.bShowBars);
+	AddChoice(EAedirSettingsPage::Interface, TEXT("Subtitles"), TEXT("Subtitles"), TEXT("Shows what is said aloud written low on the screen: everything said near you, only conversations with you, or nothing."),
+		{ TEXT("All"), TEXT("Dialogue"), TEXT("Off") },
+		[&Values]() { return static_cast<int32>(Values.Subtitles); },
+		[&Values](int32 Index) { Values.Subtitles = static_cast<EAedirSubtitleMode>(FMath::Clamp(Index, 0, 2)); });
 }
 
 void UAedirSettingsSubsystem::LoadSaved()

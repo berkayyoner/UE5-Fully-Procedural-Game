@@ -582,20 +582,23 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	}
 	else if (Command == TEXT("NpcGroup"))
 	{
-		// NpcGroup <group>: the living person nearest the player joins it.
+		// NpcGroup <group> [count]: the living person nearest the player joins it, or the count of them nearest.
 		const TArray<FString> Tokens = DevToolsTokens(Args);
-		AAedirNpc* Nearest = nullptr;
+		TArray<AAedirNpc*> Living;
 		for (TActorIterator<AAedirNpc> It(Player->GetWorld()); It; ++It)
 		{
-			if (It->Stats && !It->Stats->IsDead() && (!Nearest || FVector::DistSquared(It->GetActorLocation(), Player->GetActorLocation()) < FVector::DistSquared(Nearest->GetActorLocation(), Player->GetActorLocation())))
+			if (It->Stats && !It->Stats->IsDead())
 			{
-				Nearest = *It;
+				Living.Add(*It);
 			}
 		}
-		if (Nearest && Tokens.IsValidIndex(0))
+		const FVector From = Player->GetActorLocation();
+		Living.Sort([&From](const AAedirNpc& A, const AAedirNpc& B) { return FVector::DistSquared(A.GetActorLocation(), From) < FVector::DistSquared(B.GetActorLocation(), From); });
+		const int32 Count = Tokens.IsValidIndex(1) ? FMath::Max(FCString::Atoi(*Tokens[1]), 1) : 1;
+		for (int32 Index = 0; Tokens.IsValidIndex(0) && Index < FMath::Min(Count, Living.Num()); ++Index)
 		{
-			Nearest->SetGroupId(FName(*Tokens[0]));
-			DevToolsReport(FString::Printf(TEXT("%s is one of the %s now"), *Nearest->GetName(), *Tokens[0]));
+			Living[Index]->SetGroupId(FName(*Tokens[0]));
+			DevToolsReport(FString::Printf(TEXT("%s is one of the %s now"), *Living[Index]->GetName(), *Tokens[0]));
 		}
 	}
 	else if (Command == TEXT("NpcAggression"))

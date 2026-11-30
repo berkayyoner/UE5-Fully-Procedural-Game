@@ -2487,10 +2487,12 @@ void AAedirPlayerCharacter::MenuRow(const FString& RowName)
 	}
 	if (RowName == TEXT("dump"))
 	{
-		// Every graphics line, its value and whether it can be changed now.
+		// Every graphics and interface line, its value and whether it can be changed now.
 		if (const UAedirSettingsSubsystem* Settings = GetGameInstance() ? GetGameInstance()->GetSubsystem<UAedirSettingsSubsystem>() : nullptr)
 		{
-			for (const int32 Index : Settings->GetPageOptions(EAedirSettingsPage::Graphics))
+			TArray<int32> Every = Settings->GetPageOptions(EAedirSettingsPage::Graphics);
+			Every.Append(Settings->GetPageOptions(EAedirSettingsPage::Interface));
+			for (const int32 Index : Every)
 			{
 				const FAedirSettingOption* Option = Settings->GetOption(Index);
 				UE_LOG(LogAedir, Display, TEXT("[Settings] %s = %s%s"), *Option->Name, *Settings->GetValueText(Index), Option->Enabled && !Option->Enabled() ? TEXT(" (locked)") : TEXT(""));

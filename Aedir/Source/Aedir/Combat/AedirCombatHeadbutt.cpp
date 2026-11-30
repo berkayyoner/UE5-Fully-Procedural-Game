@@ -278,6 +278,7 @@ void UAedirCombatComponent::ResolveHeadbuttSweep(const FVector& From, const FVec
 			Creature->Balance->KnockHead(Came, Knock, HeadbuttSoundTake, GetForeheadWorld(HeadbuttMarkUpCm));
 			Creature->Balance->ApplyBalanceImpact(-Into, HeadbuttFixedRecoilBalance);
 		}
+		KnockDust(Knock.ImpactPoint, -Into, ComputeImpactEnergy(HeadbuttMassKg * GetStrengthBlowScale(), Came), TEXT("head on something fixed"));
 		if (Creature->Stats)
 		{
 			Creature->Stats->LoseConsciousness(FMath::Max(Came - HeadbuttFixedMinSpeed, 0.f) * HeadbuttFixedSensesPerSpeed);

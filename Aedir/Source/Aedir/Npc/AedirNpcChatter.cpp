@@ -67,6 +67,28 @@ namespace
 		TEXT("Cali's teeth, you're white as the moon! A healer, right away!"),
 	};
 
+	// Hands going up: yielding, begging, or bargaining for its life.
+	const TCHAR* const ChatterSurrenderLines[] =
+	{
+		TEXT("Enough! I yield!"),
+		TEXT("Mercy! I give up!"),
+		TEXT("Stop, stop! I'm done!"),
+		TEXT("Don't kill me, please!"),
+		TEXT("I yield! Take what you want!"),
+		TEXT("Spare me! I won't fight!"),
+		TEXT("Alright, alright! You win!"),
+		TEXT("No more! I surrender!"),
+	};
+
+	// Bleeding badly as it gives up: weaker, pleading.
+	const TCHAR* const ChatterSurrenderBleedingLines[] =
+	{
+		TEXT("Please... I'm bleeding out..."),
+		TEXT("Mercy... no more..."),
+		TEXT("I yield... just let me live..."),
+		TEXT("Enough... I can't..."),
+	};
+
 	const TCHAR* const ChatterEnemyTaunts[] =
 	{
 		TEXT("Come on then! Come on!"),
@@ -136,7 +158,7 @@ bool AAedirNpc::IsFreeToChat() const
 		&& Order == EAedirNpcOrder::Routine && !FetchItem && Role_Npc != EAedirNpcRole::Enemy;
 }
 
-void AAedirNpc::SayLine(const FText& Line)
+void AAedirNpc::SayLine(const FText& Line, bool bToPlayer)
 {
 	UAedirSubtitleSubsystem* Subtitles = GetWorld() ? GetWorld()->GetSubsystem<UAedirSubtitleSubsystem>() : nullptr;
 	if (!Subtitles)
@@ -144,10 +166,18 @@ void AAedirNpc::SayLine(const FText& Line)
 		return;
 	}
 	const float Seconds = UAedirSubtitleSubsystem::GetSpeakSeconds(Line);
-	Subtitles->Say(NpcName, Line, GetActorLocation(), Seconds);
+	Subtitles->Say(NpcName, Line, GetActorLocation(), Seconds, bToPlayer);
 	UE_LOG(LogAedir, Log, TEXT("%s says: %s"), *NpcName.ToString(), *Line.ToString());
 	Speak(Line);
 	LineSeconds = Seconds;
+}
+
+void AAedirNpc::SaySurrender()
+{
+	// What it says ends whatever it was still saying, a taunt included.
+	const float Blood = Stats ? Stats->GetBloodFraction() : 1.f;
+	SayLine(Blood <= ChatterHurtBlood ? ChatterPick(ChatterSurrenderBleedingLines) : ChatterPick(ChatterSurrenderLines));
+	RemarkTimer = FMath::Max(RemarkTimer, ChatterTauntMinSeconds);
 }
 
 void AAedirNpc::UpdateChatter(float DeltaSeconds)
@@ -234,7 +264,7 @@ void AAedirNpc::UpdateChatter(float DeltaSeconds)
 		{
 			LastHurtRemarked = Hurt;
 			LastHurtRemarkTime = World->GetTimeSeconds();
-			SayLine(Worst == 3 ? ChatterPick(ChatterDyingRemarks) : Worst == 2 ? ChatterPick(ChatterHurtRemarks) : ChatterPick(ChatterWornRemarks));
+			SayLine(Worst == 3 ? ChatterPick(ChatterDyingRemarks) : Worst == 2 ? ChatterPick(ChatterHurtRemarks) : ChatterPick(ChatterWornRemarks), Hurt->IsPlayerControlled());
 			return;
 		}
 	}
@@ -253,7 +283,7 @@ void AAedirNpc::UpdateChatter(float DeltaSeconds)
 		if (Player && FVector::Dist(Player->GetActorLocation(), GetActorLocation()) <= ChatterRemarkRangeCm
 			&& FVector::DotProduct((Player->GetActorLocation() - GetActorLocation()).GetSafeNormal2D(), GetActorForwardVector()) > ChatterSeeDot)
 		{
-			SayLine(Role_Npc == EAedirNpcRole::Follower ? ChatterPick(ChatterFollowerRemarks) : ChatterPick(ChatterVillagerRemarks));
+			SayLine(Role_Npc == EAedirNpcRole::Follower ? ChatterPick(ChatterFollowerRemarks) : ChatterPick(ChatterVillagerRemarks), true);
 			return;
 		}
 	}

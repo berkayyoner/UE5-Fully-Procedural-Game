@@ -4780,6 +4780,11 @@ void UAedirBalanceComponent::HurtPartOnImpact(FName Bone, const FVector& NormalI
 		StatsComponent->ApplyDamage((Speed - Harmless) * ImpactDamagePerSpeed, Speed >= ImpactBreakSpeed ? EAedirHarm::Blow : EAedirHarm::Knock);
 	}
 	UAedirSfxSubsystem::Play(this, EAedirSfx::BodyImpact, Hit.ImpactPoint, FMath::Clamp((Speed - Harmless) / ImpactHarmlessSpeed, 0.2f, 1.f));
+	// Struck hard against the ground or something fixed, from a fall or thrown against it, it knocks dust off where it met.
+	if (Creature && Creature->Combat)
+	{
+		Creature->Combat->KnockDust(Hit.ImpactPoint, Hit.ImpactNormal, 0.5f * Mass * FMath::Square(Speed / 100.f), TEXT("body against the ground"));
+	}
 	UE_LOG(LogAedir, Log, TEXT("[Impact] %s %s hits %s at %.0f cm/s, %.0f J, %.1f damage"), *GetNameSafe(GetOwner()), *Bone.ToString(), *GetNameSafe(Hit.GetActor()), Speed, Joules, (Speed - Harmless) * ImpactDamagePerSpeed);
 }
 
