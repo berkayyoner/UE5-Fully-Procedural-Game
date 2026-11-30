@@ -124,6 +124,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0"))
 	float PunchHoldSeconds = 0.12f;
 
+	// Thrown, a punch waits out there for the real hand: from PunchArriveFromShare of the way out it is kept out until the
+	// hand (its physics lagging behind the pose) has come within PunchArriveCm of where the fist goes, or stops getting any
+	// nearer, or PunchArriveMaxSeconds have gone by; then it stays out PunchArrivedHoldSeconds more before it comes back.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0", ClampMax="1"))
+	float PunchArriveFromShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0", Units="cm"))
+	float PunchArriveCm = 6.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0", Units="s"))
+	float PunchArriveMaxSeconds = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0", Units="s"))
+	float PunchArrivedHoldSeconds = 0.08f;
+
 	// The mouse all the way up or down takes the whole guard round an arc about the chest this many degrees up or down, the
 	// fists keeping their shape and distance, and bends the waist back or forward this much.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
@@ -709,6 +724,12 @@ private:
 	float PeakStraight[2] = { 0.f, 0.f };
 	float PeakAhead[2] = { 0.f, 0.f };
 	float PunchHoldLeft = 0.f;
+	// Waiting out there for the real hand to arrive: how long so far, how near it came, whether it has, the hold left after.
+	bool bPunchWaiting = false;
+	float PunchWaitFor = 0.f;
+	float PunchHandLastCm = 0.f;
+	int32 PunchStalledFrames = 0;
+	float PunchArrivedLeft = 0.f;
 	FVector2D PeakAim = FVector2D::ZeroVector;
 	bool bDevFrozen = false;
 	float HipDrop = 0.f;

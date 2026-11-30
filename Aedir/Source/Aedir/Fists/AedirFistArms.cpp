@@ -262,6 +262,50 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 	{
 		PunchWanted = FMath::Max(PunchWanted, Punch);
 	}
+	// Thrown out, the punch waits there for the real hand to get to it, and a moment longer.
+	{
+		const USkeletalMeshComponent* HandMesh = Owner->GetMesh();
+		const FName HandBone = PunchSlot == 1 ? FName(TEXT("hand_r")) : FName(TEXT("hand_l"));
+		if (!bSteering || Punch < 0.2f || !HandMesh || HandMesh->GetBoneIndex(HandBone) == INDEX_NONE)
+		{
+			bPunchWaiting = false;
+			PunchArrivedLeft = 0.f;
+		}
+		else if (!bPunchWaiting && PunchArrivedLeft <= 0.f && Punch >= PunchArriveFromShare && PunchWanted >= Punch)
+		{
+			bPunchWaiting = true;
+			PunchWaitFor = 0.f;
+			PunchHandLastCm = static_cast<float>(FVector::Dist(HandMesh->GetBoneLocation(HandBone), FistWorld[PunchSlot]));
+			PunchStalledFrames = 0;
+		}
+		else if (bPunchWaiting)
+		{
+			PunchWaitFor += DeltaTime;
+			const float HandCm = static_cast<float>(FVector::Dist(HandMesh->GetBoneLocation(HandBone), FistWorld[PunchSlot]));
+			const float Scale = static_cast<float>(Owner->GetActorScale3D().X);
+			const bool bThere = HandCm <= PunchArriveCm * Scale;
+			// Not a centimetre nearer for a tenth of a second: the arm is as far out as it goes.
+			PunchStalledFrames = HandCm >= PunchHandLastCm - 0.1f ? PunchStalledFrames + 1 : 0;
+			const bool bStalled = PunchWaitFor > 0.1f && PunchStalledFrames * DeltaTime >= 0.1f;
+			if (bThere || bStalled || PunchWaitFor >= PunchArriveMaxSeconds)
+			{
+				bPunchWaiting = false;
+				PunchArrivedLeft = PunchArrivedHoldSeconds;
+				static const IConsoleVariable* PunchLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+				UE_CLOG(PunchLog && PunchLog->GetInt() != 0, LogAedir, Log, TEXT("[Fists] %s's punch waited %.2f s out for the hand, %.1f cm off it (%s)"), *GetNameSafe(Owner), PunchWaitFor, HandCm,
+					bThere ? TEXT("there") : bStalled ? TEXT("no nearer") : TEXT("out of time"));
+			}
+			PunchHandLastCm = HandCm;
+		}
+		else
+		{
+			PunchArrivedLeft = FMath::Max(PunchArrivedLeft - DeltaTime, 0.f);
+		}
+		if (bPunchWaiting || PunchArrivedLeft > 0.f)
+		{
+			PunchWanted = FMath::Max(PunchWanted, Punch);
+		}
+	}
 	if (!bDevFrozen)
 	{
 		const float Before = Punch;
