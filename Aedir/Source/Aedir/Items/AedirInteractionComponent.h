@@ -218,10 +218,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Interaction|Bodies|Lift", meta=(ClampMin="0", ClampMax="89"))
 	float LiftDownDegrees = 72.f;
 
-	// At the end of its way across, the mouse turns the holder round on, with what is held (degrees of view for each unit).
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Interaction|Bodies|Lift", meta=(ClampMin="0"))
-	float LiftEdgeTurnShare = 0.6f;
-
 	// How far up the mouse's way it starts at the least (-1 the lowest, 1 the highest), and how fast what is held is taken to
 	// where the mouse has it (cm/s).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Interaction|Bodies|Lift", meta=(ClampMin="-1", ClampMax="1"))

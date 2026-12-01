@@ -1220,6 +1220,8 @@ private:
 
 
 
+	// The share of the mouse that turns the view while what is held is steered, as with a fist or a blade in one hand.
+	float GetSteeringCameraShare() const;
 	void HandleMouseX(float Value);
 	void HandleMouseY(float Value);
 	void HandleMouseWheel(float Value);

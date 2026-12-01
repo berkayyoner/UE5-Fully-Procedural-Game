@@ -303,7 +303,9 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 			}
 			else
 			{
-				const FVector At = Player->GetActorLocation() + Player->GetActorForwardVector() * 80.f - FVector(0.f, 0.f, 90.f);
+				// The fifth word, after the mirror, is how far ahead it is laid (cm).
+				const float Ahead = Tokens.IsValidIndex(4) ? FMath::Max(FCString::Atof(*Tokens[4]), 0.f) : 80.f;
+				const FVector At = Player->GetActorLocation() + Player->GetActorForwardVector() * Ahead - FVector(0.f, 0.f, 90.f);
 				UGameplayStatics::SpawnDecalAtLocation(Player, Material, FVector(30.f, 15.f, 40.f), At, FRotationMatrix::MakeFromXZ(-FVector::UpVector, Player->GetActorForwardVector()).Rotator(), 60.f);
 			}
 			DevToolsReport(FString::Printf(TEXT("Decal %s laid in front"), *Path));

@@ -1224,6 +1224,11 @@ void AAedirPlayerCharacter::ApplyViewPitchLimits()
 	PlayerController->PlayerCameraManager->ViewPitchMax = MaxViewPitch;
 }
 
+float AAedirPlayerCharacter::GetSteeringCameraShare() const
+{
+	return FistArms ? FistArms->CameraShare : 0.f;
+}
+
 void AAedirPlayerCharacter::HandleMouseX(float Value)
 {
 	// While a guard is held the mouse mostly moves the arm; the camera still follows a few percent of it.
@@ -1250,10 +1255,12 @@ void AAedirPlayerCharacter::HandleMouseX(float Value)
 		AddControllerYawInput(CameraValue * FistArms->CameraShare);
 		return;
 	}
-	// Steering a weapon the view is locked as in Half Sword: the mouse moves the weapon alone, and turns the view only once
-	// the weapon is at the end of its travel that way.
+	// Steering a weapon in both hands, or a thing held in them, the view goes as with one in a single hand: the mouse moves
+	// what is held, and the view, with the body after it, follows a small share of it all the time. Turned only once the
+	// weapon was at the end of its travel, the view stood still and then swung round at the mouse's whole speed, faster
+	// than the body could turn after it.
 	const bool bSteering = Combat && Combat->IsSteeringWeapon();
-	AddControllerYawInput(bSteering ? (Combat->IsWeaponAimAtEdge(Value) ? CameraValue : 0.f) : (bFighting ? CameraValue * FightCameraMouseScale : CameraValue));
+	AddControllerYawInput(bSteering ? CameraValue * GetSteeringCameraShare() : (bFighting ? CameraValue * FightCameraMouseScale : CameraValue));
 	if (!FMath::IsNearlyZero(Value))
 	{
 		LastLookInputSeconds = 0.f;
@@ -1285,7 +1292,7 @@ void AAedirPlayerCharacter::HandleMouseY(float Value)
 		AddControllerPitchInput(CameraValue * FistArms->CameraShare);
 		return;
 	}
-	AddControllerPitchInput(Combat && Combat->IsSteeringWeapon() ? 0.f : (bFighting ? CameraValue * FightCameraMouseScale : CameraValue));
+	AddControllerPitchInput(Combat && Combat->IsSteeringWeapon() ? CameraValue * GetSteeringCameraShare() : (bFighting ? CameraValue * FightCameraMouseScale : CameraValue));
 	if (!FMath::IsNearlyZero(Value))
 	{
 		LastLookInputSeconds = 0.f;

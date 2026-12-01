@@ -123,31 +123,37 @@ namespace
 	}
 
 	// A sole pressed in the ground, whose colour and strength the game sets: dust, mud, blood or water.
-	// The sole of a left boot seen from above, toes at the top: a broad forefoot with chevron lugs inside a pressed rim, the
-	// shank under the arch barely touching, and a separate heel block with cross bars. The game mirrors it for the right foot.
+	// The game mirrors it for the left foot.
 	UTexture2D* ContentBuildFootprintTexture(TArray<UPackage*>& ToSave, TArray<float>& OutPress)
 	{
 		constexpr int32 Width = 128;
 		constexpr int32 Height = 256;
 		// A bare right foot's print, toes at the top and the inner side on the left, across from its middle and down from the
-		// toe end in shares of its length (26 of the 28 cm the print covers, 12 across): the heel, the outer edge of the foot
-		// running up from it, the ball across the front, and the five toes on their own before it. The arch on the inner side
-		// does not touch the ground. Each part is a shape whose distance from its edge is known; the sole is them run softly
-		// into each other, and it presses in deepest under the heel, the ball and the big toe, softly at its edge.
+		// toe end in shares of its length (26 of the 28 cm the print covers, 12 across): a round heel, the outer edge of the
+		// foot running up from it, the ball broad across the front (wider than the heel, by half again, its inner side
+		// further forward), and the five toes on their own just before it, the big one large and the four others in a row of
+		// small pads close together, each further back. The arch on the inner side does not touch the ground. Each part is a
+		// shape whose distance from its edge is known; the sole is them run softly into each other, and it presses in
+		// deepest under the heel, the ball and the toes, softly at its edge.
+		// A heel as narrow as the ball was round, and a ball laid straight across, made a fan and read as a duck's foot.
 		constexpr float FootLengthCm = 26.f;
 		constexpr float PrintWidthCm = 12.f;
 		constexpr float PrintLengthCm = 28.f;
-		constexpr float EdgeSoftCm = 0.9f;
-		const auto Ellipse = [](const FVector2f& At, const FVector2f& Middle, const FVector2f& Radius)
+		constexpr float EdgeSoftCm = 0.7f;
+		const auto Ellipse = [](const FVector2f& At, const FVector2f& Middle, const FVector2f& Radius, float Turn)
 		{
-			const FVector2f Scaled((At.X - Middle.X) / Radius.X, (At.Y - Middle.Y) / Radius.Y);
+			const FVector2f Off = At - Middle;
+			const float Cos = FMath::Cos(Turn);
+			const float Sin = FMath::Sin(Turn);
+			const FVector2f Scaled((Off.X * Cos + Off.Y * Sin) / Radius.X, (-Off.X * Sin + Off.Y * Cos) / Radius.Y);
 			return (Scaled.Size() - 1.f) * FMath::Min(Radius.X, Radius.Y);
 		};
-		const auto Capsule = [](const FVector2f& At, const FVector2f& From, const FVector2f& To, float Radius)
+		// Round at both ends, as wide as RadiusFrom at From and RadiusTo at To.
+		const auto Capsule = [](const FVector2f& At, const FVector2f& From, const FVector2f& To, float RadiusFrom, float RadiusTo)
 		{
 			const FVector2f Along = To - From;
 			const float Share = FMath::Clamp(FVector2f::DotProduct(At - From, Along) / FMath::Max(Along.SizeSquared(), KINDA_SMALL_NUMBER), 0.f, 1.f);
-			return (At - (From + Along * Share)).Size() - Radius;
+			return (At - (From + Along * Share)).Size() - FMath::Lerp(RadiusFrom, RadiusTo, Share);
 		};
 		const auto SoftMin = [](float A, float B, float Soft)
 		{
@@ -158,13 +164,15 @@ namespace
 		{
 			FVector2f Middle;
 			FVector2f Radius;
+			float Turn;
+			float Press;
 		};
 		static const FToe Toes[] = {
-			{ { -0.108f, 0.128f }, { 0.060f, 0.076f } },
-			{ { -0.026f, 0.128f }, { 0.036f, 0.044f } },
-			{ { 0.034f, 0.150f }, { 0.033f, 0.040f } },
-			{ { 0.085f, 0.180f }, { 0.030f, 0.036f } },
-			{ { 0.128f, 0.218f }, { 0.027f, 0.032f } },
+			{ { -0.080f, 0.098f }, { 0.060f, 0.078f }, -0.12f, 1.f },
+			{ { -0.003f, 0.118f }, { 0.037f, 0.047f }, -0.05f, 0.8f },
+			{ { 0.054f, 0.140f }, { 0.035f, 0.043f }, 0.05f, 0.75f },
+			{ { 0.103f, 0.170f }, { 0.033f, 0.040f }, 0.18f, 0.7f },
+			{ { 0.144f, 0.209f }, { 0.030f, 0.036f }, 0.3f, 0.65f },
 		};
 
 		TArray<uint8> Pixels;
@@ -177,23 +185,28 @@ namespace
 			{
 				// Where this texel is on the foot, in shares of its length.
 				const FVector2f At(((X + 0.5f) / Width - 0.5f) * PrintWidthCm / FootLengthCm, ((Y + 0.5f) / Height * PrintLengthCm - (PrintLengthCm - FootLengthCm) * 0.5f) / FootLengthCm);
-				const float HeelEdge = Ellipse(At, { 0.005f, 0.855f }, { 0.108f, 0.125f });
-				const float OuterEdge = Capsule(At, { 0.06f, 0.8f }, { 0.095f, 0.42f }, 0.072f);
-				const float BallEdge = Capsule(At, { -0.1f, 0.305f }, { 0.115f, 0.35f }, 0.088f);
-				float Nearest = SoftMin(SoftMin(HeelEdge, OuterEdge, 0.12f), BallEdge, 0.14f);
+				const float HeelEdge = Ellipse(At, { 0.018f, 0.85f }, { 0.12f, 0.142f }, 0.f);
+				const float OuterEdge = Capsule(At, { 0.068f, 0.74f }, { 0.105f, 0.42f }, 0.08f, 0.07f);
+				const float BallEdge = Capsule(At, { -0.088f, 0.282f }, { 0.112f, 0.33f }, 0.098f, 0.074f);
+				float Nearest = SoftMin(SoftMin(HeelEdge, OuterEdge, 0.12f), BallEdge, 0.16f);
+				float ToePress = 0.f;
 				for (const FToe& Toe : Toes)
 				{
-					Nearest = FMath::Min(Nearest, Ellipse(At, Toe.Middle, Toe.Radius));
+					const float ToeEdge = Ellipse(At, Toe.Middle, Toe.Radius, Toe.Turn);
+					if (ToeEdge < Nearest)
+					{
+						Nearest = ToeEdge;
+						ToePress = Toe.Press;
+					}
 				}
 				if (Nearest >= 0.f)
 				{
 					continue;
 				}
 				const float Edge = FMath::SmoothStep(0.f, EdgeSoftCm / FootLengthCm, -Nearest);
-				const float Heel = FMath::Clamp(1.f - FMath::Abs(At.Y - 0.86f) / 0.12f, 0.f, 1.f);
-				const float Ball = FMath::Clamp(1.f - FVector2f((At.X + 0.03f) / 0.2f, (At.Y - 0.31f) / 0.1f).Size(), 0.f, 1.f);
-				const float Toe = At.Y < 0.22f ? 0.8f : 0.f;
-				const float Press = Edge * (0.62f + 0.38f * FMath::Max3(Heel, Ball, Toe));
+				const float Heel = FMath::Max(1.f - FVector2f((At.X - 0.02f) / 0.11f, (At.Y - 0.87f) / 0.11f).Size(), 0.f);
+				const float Ball = FMath::Max(1.f - FVector2f((At.X + 0.07f) / 0.11f, (At.Y - 0.29f) / 0.08f).Size(), 0.f);
+				const float Press = Edge * (0.55f + 0.45f * FMath::Max3(Heel, Ball, ToePress));
 				const float Grain = Random.FRandRange(0.88f, 1.f);
 				Pixels[Y * Width + X] = static_cast<uint8>(FMath::Clamp(Press * Grain, 0.f, 1.f) * 255.f);
 				OutPress[Y * Width + X] = FMath::Clamp(Press * Grain, 0.f, 1.f);
@@ -301,6 +314,10 @@ namespace
 		Material->MaterialDomain = MD_DeferredDecal;
 		Material->BlendMode = BLEND_Translucent;
 
+		// A decal's own U runs along its length (here the way the foot points, from the heel to the toes) and its V across (to
+		// the walker's right), the other way round from the drawing of the sole: its U across and its V down from the toes.
+		// Read straight, the sole was laid on its side, its length squeezed into the print's width and its width drawn out
+		// along it, a hoof's or a duck's shape. It is read turned: across from the decal's V, down it from the decal's U.
 		// Mirror 1 turns the right foot's print into a left one.
 		UMaterialExpressionTextureCoordinate* Coord = ContentNode<UMaterialExpressionTextureCoordinate>(Material, -1200, 0);
 		UMaterialExpressionComponentMask* U = ContentNode<UMaterialExpressionComponentMask>(Material, -1000, -60);
@@ -319,14 +336,16 @@ namespace
 		Mirror->ParameterName = TEXT("Mirror");
 		Mirror->DefaultValue = 0.f;
 		UMaterialExpressionOneMinus* Flipped = ContentNode<UMaterialExpressionOneMinus>(Material, -850, -120);
-		UMaterialEditingLibrary::ConnectMaterialExpressions(U, TEXT(""), Flipped, TEXT(""));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(V, TEXT(""), Flipped, TEXT(""));
 		UMaterialExpressionLinearInterpolate* Across = ContentNode<UMaterialExpressionLinearInterpolate>(Material, -700, -100);
-		UMaterialEditingLibrary::ConnectMaterialExpressions(U, TEXT(""), Across, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(V, TEXT(""), Across, TEXT("A"));
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Flipped, TEXT(""), Across, TEXT("B"));
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Mirror, TEXT(""), Across, TEXT("Alpha"));
+		UMaterialExpressionOneMinus* Down = ContentNode<UMaterialExpressionOneMinus>(Material, -850, 60);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(U, TEXT(""), Down, TEXT(""));
 		UMaterialExpressionAppendVector* Uv = ContentNode<UMaterialExpressionAppendVector>(Material, -550, 0);
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Across, TEXT(""), Uv, TEXT("A"));
-		UMaterialEditingLibrary::ConnectMaterialExpressions(V, TEXT(""), Uv, TEXT("B"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Down, TEXT(""), Uv, TEXT("B"));
 		UMaterialExpressionTextureSample* Sample = ContentNode<UMaterialExpressionTextureSample>(Material, -400, 0);
 		Sample->Texture = Sole;
 		Sample->SamplerType = SAMPLERTYPE_LinearGrayscale;
@@ -353,8 +372,9 @@ namespace
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Laid, TEXT(""), Opacity, TEXT("B"));
 		UMaterialEditingLibrary::ConnectMaterialProperty(Opacity, TEXT(""), MP_Opacity);
 
-		// The dent: the normal map read at the same place, its slope across turned the other way for a mirrored print, both
-		// slopes as steep as the depth has them.
+		// The dent: the normal map read at the same place and turned as the sole is: the decal's first slope is along it
+		// towards the toes (the map's slope down from them, turned round), its second across to the right (the map's slope
+		// across, the other way for a mirrored print), both as steep as the depth has them.
 		UMaterialExpressionTextureSample* DentSample = ContentNode<UMaterialExpressionTextureSample>(Material, -400, 650);
 		DentSample->Texture = Dent;
 		DentSample->SamplerType = SAMPLERTYPE_Normal;
@@ -369,12 +389,17 @@ namespace
 		UMaterialExpressionAdd* MirrorSign = ContentNode<UMaterialExpressionAdd>(Material, -250, 900);
 		UMaterialEditingLibrary::ConnectMaterialExpressions(MirrorTwice, TEXT(""), MirrorSign, TEXT("A"));
 		UMaterialEditingLibrary::ConnectMaterialExpressions(One, TEXT(""), MirrorSign, TEXT("B"));
-		UMaterialExpressionMultiply* SlopeU = ContentNode<UMaterialExpressionMultiply>(Material, -100, 650);
-		UMaterialEditingLibrary::ConnectMaterialExpressions(DentSample, TEXT("R"), SlopeU, TEXT("A"));
-		UMaterialEditingLibrary::ConnectMaterialExpressions(MirrorSign, TEXT(""), SlopeU, TEXT("B"));
+		UMaterialExpressionMultiply* SlopeAcross = ContentNode<UMaterialExpressionMultiply>(Material, -100, 650);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(DentSample, TEXT("R"), SlopeAcross, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(MirrorSign, TEXT(""), SlopeAcross, TEXT("B"));
+		UMaterialExpressionConstant* MinusOne = ContentNode<UMaterialExpressionConstant>(Material, -250, 600);
+		MinusOne->R = -1.f;
+		UMaterialExpressionMultiply* SlopeAlong = ContentNode<UMaterialExpressionMultiply>(Material, -100, 560);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(DentSample, TEXT("G"), SlopeAlong, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(MinusOne, TEXT(""), SlopeAlong, TEXT("B"));
 		UMaterialExpressionAppendVector* Slopes = ContentNode<UMaterialExpressionAppendVector>(Material, 50, 700);
-		UMaterialEditingLibrary::ConnectMaterialExpressions(SlopeU, TEXT(""), Slopes, TEXT("A"));
-		UMaterialEditingLibrary::ConnectMaterialExpressions(DentSample, TEXT("G"), Slopes, TEXT("B"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(SlopeAlong, TEXT(""), Slopes, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(SlopeAcross, TEXT(""), Slopes, TEXT("B"));
 		// Laid over the ground's own normal by a translucent decal, a slope shows only as steep as half of it: it is made the
 		// steeper for that, so the walls of the print catch the light and its floor lies in their shadow.
 		UMaterialExpressionConstant* Steepen = ContentNode<UMaterialExpressionConstant>(Material, 50, 850);

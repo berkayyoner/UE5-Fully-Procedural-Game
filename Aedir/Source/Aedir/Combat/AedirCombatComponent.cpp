@@ -219,8 +219,6 @@ namespace
 	constexpr float AedirFistAimPitchMax = 85.f;
 	// Weapon stance. The hand stays in front of the chest and moves little; the blade sweeps much further around it.
 	constexpr float AedirWeaponYawLimit = 100.f;
-	// Within this much of the end of its travel a weapon counts as at the end, and the mouse turns the view.
-	constexpr float AedirWeaponEdgeDegrees = 1.f;
 	constexpr float AedirWeaponPitchMin = -95.f;
 	// All the way down the point goes to the ground in front of the feet, for a blow at someone lying there.
 	constexpr float AedirWeaponDownPitch = -82.f;
@@ -3089,22 +3087,6 @@ bool UAedirCombatComponent::IsSteeringWeapon() const
 {
 	// Only a held button steers the weapon; carried in both hands with no button down, the mouse turns the view as ever.
 	return (IsGuardActive(EAedirHand::Left) && GetHeldItem(EAedirHand::Left)) || (IsGuardActive(EAedirHand::Right) && GetHeldItem(EAedirHand::Right));
-}
-
-bool UAedirCombatComponent::IsWeaponAimAtEdge(float MouseAcross) const
-{
-	for (const EAedirHand Hand : { EAedirHand::Left, EAedirHand::Right })
-	{
-		if (IsWeaponStance(Hand) && !IsSecondaryGripHand(Hand))
-		{
-			const double X = GetArm(Hand).AimOffsetDeg.X;
-			if ((MouseAcross > 0.f && X >= AedirWeaponYawLimit - AedirWeaponEdgeDegrees) || (MouseAcross < 0.f && X <= -AedirWeaponYawLimit + AedirWeaponEdgeDegrees))
-			{
-				return true;
-			}
-		}
-	}
-	return false;
 }
 
 float UAedirCombatComponent::GetHeldOutShare(EAedirHand Hand) const

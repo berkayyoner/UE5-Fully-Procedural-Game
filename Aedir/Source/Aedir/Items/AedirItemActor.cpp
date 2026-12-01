@@ -29,6 +29,8 @@ namespace
 	TAutoConsoleVariable<int32> CVarAedirHeldPassesOwnBody(TEXT("aedir.HeldPassesOwnBody"), 0, TEXT("A held weapon passes through its holder's own body (1) or stops against it (0): stopping, a blade caught on the own head or hip turned over the wrong way round and stuck there."));
 	// A piece worn on the arm that is this thin for its width is a shield.
 	constexpr float ItemShieldThinShare = 0.3f;
+	// A held item is welded into the hand's body only while that body's physics and the hand's bone lie this near each other.
+	constexpr float ItemWeldAgreeCm = 4.f;
 	constexpr float ItemPommelBeyondGripShare = 0.6f;
 	// Where armour leaves a body bare, in cm from the bone the blow landed on: the face in front of the head below the brow,
 	// under the arm where it meets the trunk, and high on the sides under the arms.
@@ -1222,7 +1224,25 @@ void AAedirItemActor::WeldToHand()
 	{
 		return;
 	}
-	Mesh->WeldTo(Parent, Mesh->GetAttachSocketName());
+	// The weld lays the item into the hand's body where it is now against where that body is in the physics. Just after the
+	// body was made again (grown to its size on coming into the world) its physics can lie elsewhere than the bone the item
+	// hangs from: welded then, the weight and the steel were put metres off the hand and the arm was flung about by them
+	// until the whole body went down and bled out. It is welded only where the two agree, and undone if the weight still
+	// came out away from the hand, to be tried again the next frame.
+	const UPrimitiveComponent* Body = Cast<UPrimitiveComponent>(Parent);
+	const FName Socket = Mesh->GetAttachSocketName();
+	const FBodyInstance* Hand = Body ? Body->GetBodyInstance(Socket) : nullptr;
+	if (Hand && Hand->IsValidBodyInstance() && FVector::Dist(Hand->GetUnrealWorldTransform().GetLocation(), Parent->GetSocketLocation(Socket)) > ItemWeldAgreeCm)
+	{
+		return;
+	}
+	Mesh->WeldTo(Parent, Socket);
+	Hand = Body ? Body->GetBodyInstance(Socket) : nullptr;
+	if (Hand && Mesh->IsWelded() && Hand->GetMassSpaceLocal().GetLocation().Size() > FMath::Max(GripLocalCm + GetWeaponLength(), static_cast<float>(Mesh->Bounds.SphereRadius) * 2.f) + ItemWeldAgreeCm)
+	{
+		UE_LOG(LogAedir, Warning, TEXT("[Weld] %s came out %.0f cm off %s's hand and is let go of the hand's body until it fits"), *GetName(), Hand->GetMassSpaceLocal().GetLocation().Size(), *GetNameSafe(Parent->GetOwner()));
+		Mesh->UnWeldFromParent();
+	}
 }
 
 void AAedirItemActor::KeepWeldedToHand()

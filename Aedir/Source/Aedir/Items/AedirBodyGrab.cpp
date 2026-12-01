@@ -756,15 +756,10 @@ void UAedirInteractionComponent::AddLiftMouse(const FVector2D& Delta)
 	{
 		return;
 	}
-	const double Across = LiftAim.X + Delta.X / FMath::Max(LiftMouseAcross, 1.f);
-	LiftAim.X = FMath::Clamp(Across, -1.0, 1.0);
+	// The view turns as it does with a blade in one hand, by a small share of the mouse all the way, and the body after it:
+	// it is not swung round once the arms are at the end of their way.
+	LiftAim.X = FMath::Clamp(LiftAim.X + Delta.X / FMath::Max(LiftMouseAcross, 1.f), -1.0, 1.0);
 	LiftAim.Y = FMath::Clamp(LiftAim.Y + Delta.Y / FMath::Max(LiftMouseUpDown, 1.f), -1.0, 1.0);
-	// Past the end of the arms' way the whole body is turned round with what it holds.
-	const double Over = (Across - LiftAim.X) * LiftMouseAcross;
-	if (AAedirCreature* Creature = GetCreature(); Creature && !FMath::IsNearlyZero(Over))
-	{
-		Creature->AddControllerYawInput(static_cast<float>(Over) * LiftEdgeTurnShare);
-	}
 }
 
 FVector UAedirInteractionComponent::UpdateBodyCarryPlace(EAedirHand Hand, const FVector& Point, float DeltaTime)
