@@ -95,4 +95,8 @@ struct AEDIR_API FAedirImpactInfo
 	// throw a body through the air.
 	UPROPERTY(BlueprintReadWrite, Category="Aedir|Combat")
 	float ThrowShare = 1.f;
+
+	// A bare fist in the trunk: it can drive the body back and stagger it, but nobody is felled by one.
+	UPROPERTY(BlueprintReadWrite, Category="Aedir|Combat")
+	bool bCannotFell = false;
 };

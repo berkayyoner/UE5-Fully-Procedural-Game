@@ -74,7 +74,10 @@ public:
 	static void MouseDrive(AAedirPlayerCharacter* Player, const FString& Args);
 
 	// Spawns hostile bandits in a row centred on Center, facing FacePoint. Works in every build, fast travel ambushes use it too. Returns the number spawned.
-	static int32 SpawnBandits(UWorld* World, const FVector& Center, const FVector& FacePoint, int32 Count, bool bArmed);
+	// Armed ones carry WeaponId from the item catalog, or one of the bandits' weapons at random when it is none.
+	static int32 SpawnBandits(UWorld* World, const FVector& Center, const FVector& FacePoint, int32 Count, bool bArmed, FName WeaponId = NAME_None);
+	// SpawnArmedEnemy [count] [weapon]: armed bandits facing the player, with the catalog weapon named, or each a random one.
+	static void SpawnArmedEnemy(AAedirPlayerCharacter* Player, const FString& Args);
 
 	// Every dev command report is also sent here, so the in-game console can show it.
 	static FAedirDevReported& OnReported();

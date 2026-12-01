@@ -21,17 +21,17 @@ public:
 
 	// How long the light lasts, how bright it is at full strength (candelas) and how far it reaches.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0.01", Units="s"))
-	float LightSeconds = 0.09f;
+	float LightSeconds = 0.06f;
 
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0"))
-	float LightCandelas = 40.f;
+	float LightCandelas = 6.f;
 
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="1", Units="cm"))
-	float LightRadiusCm = 180.f;
+	float LightRadiusCm = 70.f;
 
 	// How big the spray of sparks is at full strength, and at the least.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0"))
-	FVector2D SparkScaleMinMax = FVector2D(0.15f, 0.35f);
+	FVector2D SparkScaleMinMax = FVector2D(0.03f, 0.08f);
 
 private:
 	UPROPERTY(Transient)

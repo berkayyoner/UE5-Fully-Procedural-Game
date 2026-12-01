@@ -222,11 +222,13 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		const bool bBladeHeld = (HeldNow(0) && bArmed[0]) || (HeldNow(1) && bArmed[1]);
 		float Hz = FistAimHz;
 		float Damping = FistAimDamping;
+		float MostSpeed = 0.f;
 		if (bBladeHeld && Blade)
 		{
 			const float Heavier = FMath::Sqrt(BladeAimRefKg / FMath::Max(Blade->Weight, 0.1f));
 			Hz = BladeAimHz * FMath::Clamp(Heavier, BladeAimMinShare, BladeAimMaxShare) * (bTwoHand ? TwoHandAimShare : 1.f);
 			Damping = BladeAimDamping;
+			MostSpeed = BladeAimMaxSpeed * FMath::Clamp(Heavier, BladeAimMinShare, BladeAimMaxShare) * (bTwoHand ? TwoHandAimShare : 1.f);
 		}
 		// Out of breath, slower.
 		const UAedirStatsComponent* Breath = Owner->FindComponentByClass<UAedirStatsComponent>();
@@ -238,6 +240,10 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		for (int32 Index = 0; Index < Steps; ++Index)
 		{
 			AimSpeed += ((MouseAim - Aim) * (W * W) - AimSpeed * (2.f * Damping * W)) * Step;
+			if (MostSpeed > 0.f)
+			{
+				AimSpeed = AimSpeed.GetClampedToMaxSize(MostSpeed * FMath::Lerp(1.f, TiredSpeedShare, Tired));
+			}
 			Aim += AimSpeed * Step;
 		}
 		Aim.X = FMath::Clamp(Aim.X, -1.0, 1.0);

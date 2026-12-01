@@ -24,7 +24,7 @@ FAedirDevReported& UAedirDevTools::OnReported()
 	return Delegate;
 }
 
-int32 UAedirDevTools::SpawnBandits(UWorld* World, const FVector& Center, const FVector& FacePoint, int32 Count, bool bArmed)
+int32 UAedirDevTools::SpawnBandits(UWorld* World, const FVector& Center, const FVector& FacePoint, int32 Count, bool bArmed, FName ChosenWeapon)
 {
 	constexpr float BanditSpacingCm = 120.f;
 	static const TCHAR* const BanditNames[] = { TEXT("Bandit"), TEXT("Bandit Cutthroat"), TEXT("Bandit Marauder"), TEXT("Road Thief") };
@@ -60,7 +60,7 @@ int32 UAedirDevTools::SpawnBandits(UWorld* World, const FVector& Center, const F
 		const FTransform HandTransform(Facing, Location + FVector(0.f, 0.f, 100.f));
 		if (bArmed && Enemy->Interaction)
 		{
-			const FName WeaponId(BanditWeaponIds[FMath::RandRange(0, UE_ARRAY_COUNT(BanditWeaponIds) - 1)]);
+			const FName WeaponId = ChosenWeapon.IsNone() ? FName(BanditWeaponIds[FMath::RandRange(0, UE_ARRAY_COUNT(BanditWeaponIds) - 1)]) : ChosenWeapon;
 			if (AAedirCatalogItem* Weapon = AAedirCatalogItem::SpawnCatalogItem(World, WeaponId, HandTransform))
 			{
 				Enemy->Interaction->EquipImmediate(EAedirHand::Right, Weapon);
@@ -635,6 +635,10 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		SetHealthOrBlood(Player, Args, true);
 	}
+	else if (Command == TEXT("SpawnArmedEnemy"))
+	{
+		SpawnArmedEnemy(Player, Args);
+	}
 	else if (Command == TEXT("AI"))
 	{
 		ToggleAI(Player, Args);
@@ -865,6 +869,47 @@ void UAedirDevTools::SpawnEnemy(AAedirPlayerCharacter* Player, const FString& Ar
 	const int32 Spawned = SpawnBandits(World, PlayerLocation + Yaw.Vector() * Distance, PlayerLocation, Count, bArmed);
 
 	DevToolsReport(FString::Printf(TEXT("Spawned %d enemies (%s)"), Spawned, bArmed ? TEXT("armed") : TEXT("unarmed")));
+}
+
+void UAedirDevTools::SpawnArmedEnemy(AAedirPlayerCharacter* Player, const FString& Args)
+{
+	const TArray<FString> Tokens = DevToolsTokens(Args);
+	const int32 Count = FMath::Clamp(Tokens.IsValidIndex(0) ? FCString::Atoi(*Tokens[0]) : 1, 1, 6);
+	FName WeaponId = NAME_None;
+	if (Tokens.IsValidIndex(1))
+	{
+		// The weapon is named as in the catalog, in any case.
+		for (const FAedirItemDef& Def : UAedirItemCatalog::GetAll())
+		{
+			if (Def.Id.ToString().Equals(Tokens[1], ESearchCase::IgnoreCase) || Def.DisplayName.ToString().Equals(Tokens[1], ESearchCase::IgnoreCase))
+			{
+				WeaponId = Def.Id;
+				break;
+			}
+		}
+		if (WeaponId.IsNone())
+		{
+			FString Weapons;
+			for (const FAedirItemDef& Def : UAedirItemCatalog::GetAll())
+			{
+				if (Def.ItemClass == EAedirItemClass::Weapon)
+				{
+					Weapons += (Weapons.IsEmpty() ? TEXT("") : TEXT(", ")) + Def.Id.ToString();
+				}
+			}
+			DevToolsReport(FString::Printf(TEXT("Unknown weapon %s. Weapons: %s"), *Tokens[1], *Weapons));
+			return;
+		}
+	}
+	UWorld* World = Player->GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const FRotator Yaw = DevToolsFlatYaw(Player);
+	const FVector PlayerLocation = Player->GetActorLocation();
+	const int32 Spawned = SpawnBandits(World, PlayerLocation + Yaw.Vector() * DevToolsEnemyDistanceCm, PlayerLocation, Count, true, WeaponId);
+	DevToolsReport(FString::Printf(TEXT("Spawned %d enemies armed with %s"), Spawned, WeaponId.IsNone() ? TEXT("random weapons") : *WeaponId.ToString()));
 }
 
 void UAedirDevTools::KillAll(AAedirPlayerCharacter* Player, const FString& Args)
@@ -1133,7 +1178,7 @@ void UAedirDevTools::Help(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(TEXT("Dev commands:"));
 	DevToolsReport(TEXT("  SpawnItem <Id> [hold]: spawn a catalog item in front, or hold it in the right hand"));
 	DevToolsReport(TEXT("  ListItems: print the catalog ids"));
-	DevToolsReport(TEXT("  SpawnEnemy <count 1-6> <armed 0|1>: bandits facing the player; SpawnArmedEnemy [count]: armed ones"));
+	DevToolsReport(TEXT("  SpawnEnemy <count 1-6> <armed 0|1>: bandits facing the player; SpawnArmedEnemy [count] [weapon]: armed ones, with that catalog weapon or random ones"));
 	DevToolsReport(TEXT("  AI [0|1]: the others wait where they are (0) or move and fight (1); toggles without a value"));
 	DevToolsReport(TEXT("  Freeze: hold the body or thing clicked in the console still where it is; again to let it go"));
 	DevToolsReport(TEXT("  SetHealth <value>, SetBlood <value>: of the one clicked in the console, or else the player's"));

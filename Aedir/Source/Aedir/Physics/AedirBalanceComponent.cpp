@@ -1395,7 +1395,15 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 	// Worn down, the same blow throws the body further and costs it more of its balance.
 	const float Weak = FMath::Lerp(HealthyHitShare, 1.f + LowHealthHitGain, GetHurtShare()) + TiredHitGain * GetTiredShare();
 	const bool bHead = Impact.Zone == EAedirBodyZone::Head;
-	const float Loss = FMath::Min(ComputeBalanceLoss(Impact.Zone, Impact.EnergyJoules, Athletism, StaminaFraction) * Weak * (bHead ? HeadBalanceLossShare : 1.f) * HitBalanceLossShare, 1.f);
+	float Loss = FMath::Min(ComputeBalanceLoss(Impact.Zone, Impact.EnergyJoules, Athletism, StaminaFraction) * Weak * (bHead ? HeadBalanceLossShare : 1.f) * HitBalanceLossShare, 1.f);
+	if (Impact.bCannotFell)
+	{
+		Loss = FMath::Min(Loss, FMath::Max(Balance - UnfelledLeastBalance, 0.f));
+		if (const UWorld* HitWorld = GetWorld())
+		{
+			UnfelledUntil = HitWorld->GetTimeSeconds() + UnfelledSeconds;
+		}
+	}
 	ApplyBalanceImpact(Impact.Direction, Loss);
 	if (const UWorld* WatchWorld = GetWorld())
 	{
@@ -1409,7 +1417,7 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 	if (Impact.Bone != NAME_None && BodyMesh)
 	{
 		const float ImpulseSize = FMath::Min(Impact.MassKg * Impact.RelativeSpeed * HitReactionBoneImpulseScale, HitReactionBoneImpulseMax) * Weak
-			* (bIsRagdoll && !bHoisting ? DownBlowPushShare : 1.f);
+			* (bIsRagdoll && !bHoisting ? DownBlowPushShare : 1.f) * (Impact.bCannotFell && !bIsRagdoll ? UnfelledBoneImpulseShare : 1.f);
 		// A shoulder or an upper arm struck: the trunk takes most of it, so the arm is not flung up beside the head.
 		const FString StruckName = Impact.Bone.ToString();
 		const bool bShoulder = StruckName.StartsWith(TEXT("clavicle")) || StruckName.StartsWith(TEXT("upperarm"));
@@ -1448,7 +1456,7 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 
 	const UWorld* World = GetWorld();
 	const double Now = World ? World->GetTimeSeconds() : 0.0;
-	const bool bKnockedDown = Impact.EnergyJoules >= GetKnockdownEnergy(Impact.Zone) * FMath::Lerp(HealthyKnockdownShare, LowHealthKnockdownShare, GetHurtShare()) * FMath::Lerp(1.f, TiredKnockdownShare, GetTiredShare());
+	const bool bKnockedDown = !Impact.bCannotFell && Impact.EnergyJoules >= GetKnockdownEnergy(Impact.Zone) * FMath::Lerp(HealthyKnockdownShare, LowHealthKnockdownShare, GetHurtShare()) * FMath::Lerp(1.f, TiredKnockdownShare, GetTiredShare());
 	bool bStaggered = false;
 
 	// Struck while being hauled up by the hips, the pull weakens and the body sinks under its weight; a blow that would fell
@@ -2129,7 +2137,10 @@ void UAedirBalanceComponent::ApplyCenterOfMassLoss(float DeltaTime)
 	// The body falls towards the side the centre of mass has left the support polygon on, or has gone off to.
 	const FVector DriftWorld = CharacterOwner ? CharacterOwner->GetActorTransform().TransformVectorNoScale(FVector(ComDriftLocal, 0.0)) : FVector::ZeroVector;
 	AddLeanDirection(SupportMargin < 0.f || DriftWorld.IsNearlyZero() ? ComOffsetDirection : DriftWorld.GetSafeNormal2D(), Loss);
-	SetBalance(Balance - Loss);
+	// Driven back by a blow that cannot fell, the body staggers after its weight and catches it: for a moment the weight
+	// thrown off the feet takes no more of the balance than the blow leaves it.
+	const bool bUnfelled = GetWorld() && GetWorld()->GetTimeSeconds() < UnfelledUntil;
+	SetBalance(bUnfelled ? FMath::Max(Balance - Loss, FMath::Min(Balance, UnfelledLeastBalance)) : Balance - Loss);
 	// Going over, the feet hurry after it.
 	if (const UWorld* LossWorld = GetWorld())
 	{

@@ -1,6 +1,7 @@
 #include "AedirItemActor.h"
 
 #include "Aedir.h"
+#include "Audio/AedirSfxSubsystem.h"
 
 #include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -13,6 +14,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
+#include "TimerManager.h"
 
 namespace
 {
@@ -97,6 +99,11 @@ void AAedirItemActor::OnConstruction(const FTransform& Transform)
 	ApplyItemMass();
 }
 
+namespace
+{
+	TAutoConsoleVariable<int32> CVarAedirItemSoundLog(TEXT("aedir.ItemSoundLog"), 0, TEXT("Logs how hard loose items come down on the ground and what they ring with."));
+}
+
 void AAedirItemActor::BeginPlay()
 {
 	Super::BeginPlay();
@@ -136,6 +143,13 @@ void AAedirItemActor::HandleMeshHit(UPrimitiveComponent* HitComponent, AActor* O
 		Mesh->SetPhysicsLinearVelocity(Velocity.GetClampedToMaxSize(Most));
 		Mesh->SetPhysicsAngularVelocityInDegrees(Mesh->GetPhysicsAngularVelocityInDegrees().GetClampedToMaxSize(720.f));
 	}
+}
+
+bool AAedirItemActor::IsSteelWeapon() const
+{
+	// A weapon of steel, not a club, staff, cudgel or stick of wood.
+	const FString Name = ItemName.ToString();
+	return ItemClass == EAedirItemClass::Weapon && !Name.Contains(TEXT("Club")) && !Name.Contains(TEXT("Staff")) && !Name.Contains(TEXT("Cudgel")) && !Name.Contains(TEXT("Stick"));
 }
 
 void AAedirItemActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -788,6 +802,47 @@ void AAedirItemActor::Detach(const FVector& ThrowVelocity)
 		LastReleaseSpeed = static_cast<float>(CarriedVelocity.Size());
 		Mesh->SetPhysicsAngularVelocityInRadians(CarriedSpin);
 	}
+	WatchDropSound();
+}
+
+void AAedirItemActor::WatchDropSound()
+{
+	// Steel let fall rings as it comes down on whatever stops it: watched frame by frame while it falls and tumbles, a sudden
+	// loss of speed is it striking something, heard by how much speed was lost.
+	UWorld* World = GetWorld();
+	if (!World || !Mesh || !IsSteelWeapon())
+	{
+		return;
+	}
+	DropWatchVelocity = Mesh->GetPhysicsLinearVelocity();
+	DropWatchUntil = World->GetTimeSeconds() + DropSoundWatchSeconds;
+	FTimerManagerTimerParameters Params;
+	Params.bLoop = true;
+	Params.bMaxOncePerFrame = true;
+	World->GetTimerManager().SetTimer(DropWatchTimer, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		UWorld* Now = GetWorld();
+		if (!Now || !Mesh || IsHeld() || !Mesh->IsSimulatingPhysics() || Now->GetTimeSeconds() > DropWatchUntil)
+		{
+			if (Now)
+			{
+				Now->GetTimerManager().ClearTimer(DropWatchTimer);
+			}
+			return;
+		}
+		const FVector Velocity = Mesh->GetPhysicsLinearVelocity();
+		// Struck: the speed it had going down, and any way, taken from it at once.
+		const float Lost = static_cast<float>((Velocity - DropWatchVelocity).Size());
+		const bool bStruck = Velocity.SizeSquared() < DropWatchVelocity.SizeSquared();
+		const double Time = Now->GetTimeSeconds();
+		if (bStruck && Lost > DropSoundLeastSpeedCm && Time - LastDropSoundTime > DropSoundEverySeconds)
+		{
+			LastDropSoundTime = Time;
+			UAedirSfxSubsystem::Play(this, EAedirSfx::MetalDrop, Mesh->Bounds.Origin - FVector(0.f, 0.f, Mesh->Bounds.BoxExtent.Z), FMath::Clamp(FMath::GetRangePct(DropSoundLeastSpeedCm, DropSoundFullSpeedCm, Lost), 0.15f, 1.f));
+			UE_CLOG(CVarAedirItemSoundLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[ItemSound] %s comes down, losing %.0f cm/s at once"), *GetName(), Lost);
+		}
+		DropWatchVelocity = Velocity;
+	}), 0.001f, Params);
 }
 
 void AAedirItemActor::SetHighlighted(bool bNewHighlighted)

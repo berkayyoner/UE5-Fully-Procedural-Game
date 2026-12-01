@@ -456,6 +456,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat")
 	float AIStandOffBandCm = 10.f;
 
+	// Within AICautiousRangeCm of the foe it walks in, wary, instead of running onto it; it runs again only after the foe has
+	// kept out of its reach for AIRunAfterOutOfReachSeconds, giving ground a little at a time.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|AI", meta=(ClampMin="0", Units="cm"))
+	float AICautiousRangeCm = 450.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|AI", meta=(ClampMin="0", Units="s"))
+	float AIRunAfterOutOfReachSeconds = 3.f;
+
 	// Out of breath below AIRestBelowStamina of its stamina, it backs off AIRestBackOffCm past where it fights from and
 	// catches its breath with its guard still up until it is back to AIRestUntilStamina; a foe who comes within reach
 	// meanwhile is struck at once it has more than AIRestStrikeAboveStamina.
@@ -552,6 +560,22 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="1"))
 	float AIBladeStrikeSpeed = 19.f;
+
+	// Armed, a blow is drawn back as a man draws back a weapon, this many shares of the field a second, held there this long
+	// before it is swung (so the one it is for can see it coming), and the arm comes back to its guard this long after.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0.5"))
+	float AIBladeWindupSpeed = 2.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0", Units="s"))
+	float AIBladeHoldSeconds = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0", Units="s"))
+	float AIBladeRecoverSeconds = 0.45f;
+
+	// Armed, the next blow is drawn back on the side the blade already is, past this share of the field to one side, so it
+	// swings back the way it came instead of being hurled round to the other side first; nearer the middle either side.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0", ClampMax="1"))
+	float AIBladeKeepSideFrom = 0.25f;
 
 	// Not every punch comes across level: AIFistRisingChance of them are drawn back low and come up across (from low right
 	// to high left, or low left to high right), AIFistFallingChance drawn back high and come down across; each starts
@@ -1395,6 +1419,8 @@ private:
 	void ReleaseAIGrab();
 	int32 AIMousePhase = 0;
 	float AIMouseTimer = 0.f;
+	// How long the foe has kept out of reach.
+	float AIOutOfReachSeconds = 0.f;
 	double NextAIKeepLogTime = 0.0;
 	float AIMouseWait = 0.f;
 	FVector2D AIMouseWindup = FVector2D::ZeroVector;

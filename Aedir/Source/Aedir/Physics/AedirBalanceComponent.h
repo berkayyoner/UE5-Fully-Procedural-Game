@@ -556,6 +556,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))
 	float HitBalanceLossShare = 0.45f;
 
+	// A blow that cannot fell (a fist in the trunk) leaves the body at least this much of its balance (above SinkFromBalance,
+	// so the legs do not give under it), and pushes its bones
+	// with this share of the shove another blow would: it is driven back and staggers, and stays on its feet.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))
+	float UnfelledLeastBalance = 0.62f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))
+	float UnfelledBoneImpulseShare = 0.55f;
+
+	// For this long after such a blow the weight it threw off the feet cannot take the balance below UnfelledLeastBalance.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", Units="s"))
+	float UnfelledSeconds = 2.5f;
+private:
+	double UnfelledUntil = -1.0;
+public:
+
 	// A blow on a shoulder or an upper arm moves the arm only this share of its push; the rest goes into the trunk, so the
 	// arm is not thrown up beside the head.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))

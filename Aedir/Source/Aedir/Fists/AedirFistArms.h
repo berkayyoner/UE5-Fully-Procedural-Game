@@ -258,7 +258,13 @@ public:
 	float BladeAimHz = 6.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeAimDamping = 0.75f;
+	float BladeAimDamping = 0.9f;
+
+	// However fast the mouse goes, a blade of BladeAimRefKg is carried round no faster than this many mouse fields a second
+	// (a field is the travel from the middle out to one side), a heavier one slower by the same share as its spring: its
+	// weight is felt dragging behind the hand, and a foe sees it coming.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.5"))
+	float BladeAimMaxSpeed = 5.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeAimRefKg = 1.2f;

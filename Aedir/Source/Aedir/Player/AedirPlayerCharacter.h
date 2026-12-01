@@ -380,6 +380,11 @@ public:
 	// the nearest and where, every tenth of a second ([LegWatch]).
 	UFUNCTION(Exec)
 	void LegWatch(float Seconds = 3.f);
+
+	// Dev: for this many seconds, how fast the pelvis, the knees and the hands move each frame, every tenth of a second
+	// and the fastest of each with when ([BodyWatch]).
+	UFUNCTION(Exec)
+	void BodyWatch(float Seconds = 3.f);
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
 	// Server only. Applies the chosen race and posts the starter quest.
@@ -410,9 +415,9 @@ public:
 	UFUNCTION(Exec)
 	void SpawnEnemy(int32 Count, int32 Armed, float DistanceCm = 0.f);
 
-	// Armed bandits facing the player, as many as asked (one by default).
+	// Armed bandits facing the player, as many as asked (one by default), with the catalog weapon named or random ones.
 	UFUNCTION(Exec)
-	void SpawnArmedEnemy(int32 Count = 1);
+	void SpawnArmedEnemy(int32 Count = 1, const FString& Weapon = TEXT(""));
 
 	// The others wait where they are and fight nobody (0) or go on (1); without a value, the one it is not.
 	UFUNCTION(Exec)

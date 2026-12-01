@@ -406,6 +406,83 @@ void AAedirPlayerCharacter::BuildHeartbeat()
 	HeartAudio->RegisterComponent();
 }
 
+void AAedirPlayerCharacter::BodyWatch(float Seconds)
+{
+	static const FName Parts[] = { TEXT("pelvis"), TEXT("calf_l"), TEXT("calf_r"), TEXT("hand_l"), TEXT("hand_r") };
+	constexpr int32 PartCount = UE_ARRAY_COUNT(Parts);
+	struct FBodyWatch
+	{
+		FTimerHandle Timer;
+		double Start = 0.0;
+		double Last = 0.0;
+		double NextLog = 0.0;
+		FVector Was[PartCount];
+		float Peak[PartCount] = {};
+		float PeakAt[PartCount] = {};
+		float Window[PartCount] = {};
+		bool bSeen = false;
+	};
+	TSharedRef<FBodyWatch> Watch = MakeShared<FBodyWatch>();
+	Watch->Start = GetWorld()->GetTimeSeconds();
+	const float Total = FMath::Clamp(Seconds, 0.2f, 30.f);
+	FTimerManagerTimerParameters Params;
+	Params.bLoop = true;
+	Params.bMaxOncePerFrame = true;
+	GetWorldTimerManager().SetTimer(Watch->Timer, FTimerDelegate::CreateWeakLambda(this, [this, Watch, Total]()
+	{
+		const USkeletalMeshComponent* Body = GetMesh();
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (!Body)
+		{
+			return;
+		}
+		const float Dt = static_cast<float>(Now - Watch->Last);
+		const float T = static_cast<float>(Now - Watch->Start);
+		for (int32 Index = 0; Index < PartCount; ++Index)
+		{
+			const FVector At = Body->GetBoneLocation(Parts[Index]);
+			if (Watch->bSeen && Dt > KINDA_SMALL_NUMBER)
+			{
+				const float Speed = static_cast<float>(FVector::Dist(At, Watch->Was[Index])) / Dt;
+				Watch->Window[Index] = FMath::Max(Watch->Window[Index], Speed);
+				if (Speed > Watch->Peak[Index])
+				{
+					Watch->Peak[Index] = Speed;
+					Watch->PeakAt[Index] = T;
+				}
+			}
+			Watch->Was[Index] = At;
+		}
+		Watch->bSeen = true;
+		Watch->Last = Now;
+		if (Now >= Watch->NextLog)
+		{
+			Watch->NextLog = Now + 0.05;
+			// What has the right hand: a draw pulling it up, the wrist turned by the belt, or a weapon hanging at the side.
+			FVector PullAt, AimWay;
+			float PullAlpha = 0.f, AimShare = 0.f;
+			const bool bPull = Interaction && Interaction->GetDrawPull(EAedirHand::Right, PullAt, PullAlpha);
+			const bool bAim = Interaction && Interaction->GetHolsterAim(EAedirHand::Right, AimWay, AimShare);
+			const AAedirItemActor* HeldNow = Interaction ? Interaction->GetHeldItem(EAedirHand::Right) : nullptr;
+			const UPrimitiveComponent* HeldMesh = HeldNow ? Cast<UPrimitiveComponent>(HeldNow->GetRootComponent()) : nullptr;
+			UE_LOG(LogAedir, Display, TEXT("[BodyWatch] t=%.2f fastest cm/s: pelvis %.0f, knees %.0f %.0f, hands %.0f %.0f | pull %.2f aim %.2f hanging %d | held welded %d solid to bodies %d"), T, Watch->Window[0], Watch->Window[1], Watch->Window[2], Watch->Window[3], Watch->Window[4],
+				bPull ? PullAlpha : -1.f, bAim ? AimShare : -1.f, Combat && Combat->IsHangingWeapon(EAedirHand::Right) ? 1 : 0, HeldMesh && HeldMesh->IsWelded() ? 1 : 0,
+				HeldMesh && HeldMesh->GetCollisionResponseToChannel(ECC_PhysicsBody) == ECR_Block && HeldMesh->IsCollisionEnabled() ? 1 : 0);
+			FMemory::Memzero(Watch->Window, sizeof(Watch->Window));
+		}
+		if (T >= Total)
+		{
+			FString Peaks;
+			for (int32 Index = 0; Index < PartCount; ++Index)
+			{
+				Peaks += FString::Printf(TEXT(" %s %.0f at %.2f s;"), *Parts[Index].ToString(), Watch->Peak[Index], Watch->PeakAt[Index]);
+			}
+			UE_LOG(LogAedir, Display, TEXT("[BodyWatch] fastest:%s"), *Peaks);
+			GetWorldTimerManager().ClearTimer(Watch->Timer);
+		}
+	}), 0.001f, Params);
+}
+
 void AAedirPlayerCharacter::LegWatch(float Seconds)
 {
 	struct FLegWatch
@@ -2333,9 +2410,9 @@ void AAedirPlayerCharacter::SpawnEnemy(int32 Count, int32 Armed, float DistanceC
 	RunDevCommand(TEXT("SpawnEnemy"), DistanceCm > 0.f ? FString::Printf(TEXT("%d %d %f"), Count, Armed, DistanceCm) : FString::Printf(TEXT("%d %d"), Count, Armed), true);
 }
 
-void AAedirPlayerCharacter::SpawnArmedEnemy(int32 Count)
+void AAedirPlayerCharacter::SpawnArmedEnemy(int32 Count, const FString& Weapon)
 {
-	RunDevCommand(TEXT("SpawnEnemy"), FString::Printf(TEXT("%d 1"), FMath::Max(Count, 1)), true);
+	RunDevCommand(TEXT("SpawnArmedEnemy"), FString::Printf(TEXT("%d %s"), FMath::Max(Count, 1), *Weapon), true);
 }
 
 void AAedirPlayerCharacter::AI(const FString& OnOff)

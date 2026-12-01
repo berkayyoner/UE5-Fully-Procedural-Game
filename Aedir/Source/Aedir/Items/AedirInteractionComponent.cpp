@@ -62,21 +62,21 @@ namespace
 	// The blade goes over the top on its way to and from the belt, with the thumb up: below, the wrist would have to turn all the way round.
 	constexpr float HolsterOverForward = 0.2f;
 	constexpr float HolsterOverSide = 0.35f;
-	constexpr float HolsterDrawSettleSeconds = 0.6f;
+	constexpr float HolsterDrawSettleSeconds = 1.f;
 	// Just drawn, for this share of the settle the blade is pulled straight up out of the belt the way it hung; then its point
 	// goes out from the body (this far forward and down of straight out to the side) before it comes up over the side.
 	constexpr float HolsterDrawPullShare = 0.15f;
 	// Drawn, the blade is made solid to its own body again once it is this far clear of the legs and trunk, at the latest
 	// HolsterDrawClearMostSeconds after the draw has settled.
-	constexpr float HolsterDrawClearCm = 4.f;
+	constexpr float HolsterDrawClearCm = 7.f;
 	constexpr float HolsterDrawClearMostSeconds = 1.5f;
 	// The hand pulls the grip that share of the weapon's length (at most HolsterDrawPullMaxCm) up and out from the body, over the first
 	// HolsterDrawPullEndShare of the settle, and lets go of that over the next HolsterDrawReleaseShare.
 	constexpr float HolsterDrawPullLengthShare = 0.7f;
 	constexpr float HolsterDrawPullMaxCm = 45.f;
 	constexpr float HolsterDrawPullOutShare = 0.4f;
-	constexpr float HolsterDrawPullEndShare = 0.4f;
-	constexpr float HolsterDrawReleaseShare = 0.5f;
+	constexpr float HolsterDrawPullEndShare = 0.3f;
+	constexpr float HolsterDrawReleaseShare = 0.65f;
 	constexpr float HolsterDrawOutForward = 0.35f;
 	constexpr float HolsterDrawOutDown = 0.25f;
 	// How near the grip the wrist has to be to close on it, and how long past the reach it may take to get there.
@@ -1723,15 +1723,15 @@ void UAedirInteractionComponent::DrawFromWaist(EAedirHand Hand, AAedirCreature* 
 	const FVector HangingDir = Item->GetActorForwardVector();
 	HolsterDrawFrom[static_cast<int32>(Hand)] = HangingDir;
 	// Steel drawn out of the belt scrapes along it, one take of the six at random.
-	const FString DrawnName = Item->ItemName.ToString();
-	if (Item->ItemClass == EAedirItemClass::Weapon && !DrawnName.Contains(TEXT("Club")) && !DrawnName.Contains(TEXT("Staff")) && !DrawnName.Contains(TEXT("Cudgel")) && !DrawnName.Contains(TEXT("Stick")))
+	if (Item->IsSteelWeapon())
 	{
 		UAedirSfxSubsystem::Play(this, EAedirSfx::MetalScrape, Item->GetGripWorld(), FMath::FRandRange(0.55f, 0.8f), FMath::RandRange(1, 6) * 0.1f);
 	}
 	HolsterDrawGripLocal[static_cast<int32>(Hand)] = Creature->GetActorTransform().InverseTransformPositionNoScale(Item->GetGripWorld());
 	HolsterDrawPullCm[static_cast<int32>(Hand)] = Item->GetWeaponLength() * static_cast<float>(Creature->GetActorScale3D().X) * HolsterDrawPullLengthShare;
-	Item->SetPassesOwnBody(true);
+	// Passing its own body is set once it is in the hand: taken into it, it is made solid as anything held is.
 	Item->SettleIntoCreatureHand(Creature, Hand);
+	Item->SetPassesOwnBody(true);
 	if (Creature->Combat)
 	{
 		Creature->Combat->SetWeaponDirNow(Hand, HangingDir);

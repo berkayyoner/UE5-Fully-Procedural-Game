@@ -853,6 +853,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
 	float ClutchCradleUpperShare = 0.6f;
 
+	// Running, the feet keep an even beat: a foot steps no sooner than RunBeatEarliestShare of the late gap between steps after
+	// the other set off, and from RunBeatDueShare of it it goes once it is RunBeatDueTriggerShare of the way to its trigger,
+	// so the run does not limp one foot short and one foot long.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run", meta=(ClampMin="0", ClampMax="1"))
+	float RunBeatEarliestShare = 0.88f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run", meta=(ClampMin="1"))
+	float RunBeatDueShare = 1.05f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run", meta=(ClampMin="0", ClampMax="1"))
+	float RunBeatDueTriggerShare = 0.7f;
+
+	// A hurt arm is brought in to be held only for a wound at least this bad (0 to 1) or a broken bone: a scratch or a small
+	// cut on the hand is held where it is, the arm used as before.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
+	float ClutchCradleLeastSeverity = 0.55f;
+
 	// Lying, a place facing down by at least this much (1 straight down) is under the body, and not held.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
 	float ClutchUnderShare = 0.45f;
@@ -1593,6 +1610,10 @@ private:
 	FVector FixedLandingWorld[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	FVector FixedLandingNormal[2] = { FVector::UpVector, FVector::UpVector };
 	int32 NextStepFoot = 0;
+	// When each foot last set off, and the time between one foot's step and the other's as it has gone lately, for the
+	// even beat of a run.
+	double StepStartTime[2] = { -1.0, -1.0 };
+	float StepGapSeconds = 0.f;
 	float PhaseError = 0.f;
 
 	float CrouchAlpha = 0.f;

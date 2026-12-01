@@ -601,7 +601,18 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			RecoveryCooldownRemaining = RecoveryStepCooldownSeconds;
 			BalanceComponent->OnRecoveryStepTaken();
 		}
-		else if (bNextMayStep && FootDistance(NextStepFoot) >= Trigger)
+		else if (bNextMayStep && [&]()
+			{
+				// Running on, held to an even beat with the other foot.
+				const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+				const bool bOnBeat = RunMix > 0.5f && !bRecovering && StepGapSeconds > KINDA_SMALL_NUMBER && StepStartTime[LaterFoot] >= 0.0;
+				const float Since = static_cast<float>(Now - StepStartTime[LaterFoot]);
+				if (bOnBeat && Since < StepGapSeconds * RunBeatEarliestShare)
+				{
+					return false;
+				}
+				return FootDistance(NextStepFoot) >= Trigger || (bOnBeat && Since >= StepGapSeconds * RunBeatDueShare && FootDistance(NextStepFoot) >= Trigger * RunBeatDueTriggerShare);
+			}())
 		{
 			LogStep(NextStepFoot, LandingLocation[NextStepFoot], Trigger);
 			BeginStep(NextStepFoot, StepSeconds);
@@ -1797,6 +1808,16 @@ void UAedirGaitComponent::LogStep(int32 Foot, const FVector& Landing, float Trig
 
 void UAedirGaitComponent::BeginStep(int32 Foot, float Seconds)
 {
+	// The beat: how long after the other foot this one set off, eased in over the last few steps; a pause of more than a
+	// second is a new start.
+	if (const UWorld* BeatWorld = GetWorld())
+	{
+		const double Now = BeatWorld->GetTimeSeconds();
+		const double Other = StepStartTime[1 - FMath::Clamp(Foot, 0, 1)];
+		const float Gap = Other >= 0.0 ? static_cast<float>(Now - Other) : 0.f;
+		StepGapSeconds = Gap > 0.f && Gap < 1.f ? (StepGapSeconds > 0.f ? FMath::Lerp(StepGapSeconds, Gap, 0.35f) : Gap) : 0.f;
+		StepStartTime[FMath::Clamp(Foot, 0, 1)] = Now;
+	}
 	static const IConsoleVariable* StepLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
 	if (StepLog && StepLog->GetInt() != 0 && bSwinging[1 - Foot])
 	{
@@ -2797,7 +2818,11 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			{
 				int32 PartSide = 0;
 				const float Severity = Wound.GetSeverity();
-				if (Severity < ClutchWoundMinSeverity || AedirClutchPartOf(Wound.Bone, PartSide) == EAedirClutchPart::None || Body->GetBoneIndex(Wound.Bone) == INDEX_NONE
+				// A small cut on a hand or a forearm is not taken in the other hand: that is how a crippled hand is held.
+				const FString WoundBone = Wound.Bone.ToString();
+				const bool bOnHand = WoundBone.StartsWith(TEXT("hand")) || WoundBone.StartsWith(TEXT("lowerarm")) || WoundBone.StartsWith(TEXT("thumb")) || WoundBone.StartsWith(TEXT("index"))
+					|| WoundBone.StartsWith(TEXT("middle")) || WoundBone.StartsWith(TEXT("ring")) || WoundBone.StartsWith(TEXT("pinky"));
+				if (Severity < ClutchWoundMinSeverity || (bOnHand && Severity < ClutchCradleLeastSeverity) || AedirClutchPartOf(Wound.Bone, PartSide) == EAedirClutchPart::None || Body->GetBoneIndex(Wound.Bone) == INDEX_NONE
 					|| UAedirWoundComponent::ComputeBleedRate(Wound.Type, Severity, static_cast<float>(Now - Wound.StartServerTime)) <= 0.f)
 				{
 					continue;
@@ -2883,7 +2908,8 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				const FString HurtBone = HurtIndex != INDEX_NONE ? WoundComponent->ActiveWounds[HurtIndex].Bone.ToString() : FString();
 				const FString HurtSide = Hurt == 0 ? TEXT("_l") : TEXT("_r");
 				const int32 HurtBreak = WoundComponent->GetBreakLevel(Hurt == 0 ? EAedirLimb::LeftArm : EAedirLimb::RightArm);
-				const bool bHurtArm = HurtBone.EndsWith(HurtSide) && (HurtBone.StartsWith(TEXT("lowerarm")) || HurtBone.StartsWith(TEXT("upperarm")) || HurtBone.StartsWith(TEXT("hand")));
+				const bool bBadWound = HurtIndex != INDEX_NONE && (WoundComponent->ActiveWounds[HurtIndex].GetSeverity() >= ClutchCradleLeastSeverity || HurtBreak > 0);
+				const bool bHurtArm = bBadWound && HurtBone.EndsWith(HurtSide) && (HurtBone.StartsWith(TEXT("lowerarm")) || HurtBone.StartsWith(TEXT("upperarm")) || HurtBone.StartsWith(TEXT("hand")));
 				const bool bHurtHandBroken = HurtIndex == INDEX_NONE && HurtBreak == 1;
 				const bool bHurtComes = !(Interaction && Interaction->GetHeldItem(Hurt == 0 ? EAedirHand::Left : EAedirHand::Right)) && !WoundComponent->HasLostArm(Hurt == 0)
 					&& HurtBreak < 2 && !(BalanceComponent && BalanceComponent->IsHandGoingDown(Hurt)) && !bHandBusy[Hurt];

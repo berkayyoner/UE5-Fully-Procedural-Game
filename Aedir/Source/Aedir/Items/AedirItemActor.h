@@ -298,6 +298,31 @@ public:
 	// True for a short while after this creature let go of the item, so a dropped item does not count as hitting it.
 	bool WasJustReleasedBy(const AActor* Creature) const;
 
+	// A weapon of steel (not a wooden club, staff, cudgel or stick).
+	bool IsSteelWeapon() const;
+
+	// Loose steel losing more than DropSoundLeastSpeedCm at once as it comes down rings, loudest from DropSoundFullSpeedCm,
+	// at most once every DropSoundEverySeconds.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0", Units="cm/s"))
+	float DropSoundLeastSpeedCm = 80.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="1", Units="cm/s"))
+	float DropSoundFullSpeedCm = 600.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0", Units="s"))
+	float DropSoundEverySeconds = 0.15f;
+
+	// Let fall, it is listened to this long for the knocks of coming down.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0", Units="s"))
+	float DropSoundWatchSeconds = 4.f;
+private:
+	void WatchDropSound();
+	double LastDropSoundTime = -1.0;
+	double DropWatchUntil = 0.0;
+	FVector DropWatchVelocity = FVector::ZeroVector;
+	FTimerHandle DropWatchTimer;
+public:
+
 	// Server only. Hides the item and keeps it with the creature without any bone attachment.
 	void AttachToBackpack(AAedirCreature* Creature);
 
