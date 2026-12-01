@@ -904,3 +904,5 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - A two-handed weapon, a thing held in both hands and a lifted body turn the view as a one-handed weapon does, by a small share of the mouse all the way with the body after it, instead of standing still and then spinning at the mouse's full speed once the arms reached the end of their way.
 - Footprints are laid the right way round: a decal's U runs along its length, so the sole was drawn on its side (its length squeezed into the print's width); the material now reads it turned, the dent's slopes turned with it, and the foot is reshaped with a fuller heel and a ball broad across the front.
 - LayDecal takes a fifth word, how far ahead the decal is laid.
+- Metal sparks fewer (2 to 6) and far thinner (0.1 cm glow, dimmer so the bloom no longer widens them); their speed and life unchanged.
+- Footprints are a plain shoe sole measured off the outline the user gave (broad round front, inner arch drawn in, narrower round heel) instead of a bare foot with toes.

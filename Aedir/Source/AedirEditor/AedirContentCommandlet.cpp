@@ -128,51 +128,35 @@ namespace
 	{
 		constexpr int32 Width = 128;
 		constexpr int32 Height = 256;
-		// A bare right foot's print, toes at the top and the inner side on the left, across from its middle and down from the
-		// toe end in shares of its length (26 of the 28 cm the print covers, 12 across): a round heel, the outer edge of the
-		// foot running up from it, the ball broad across the front (wider than the heel, by half again, its inner side
-		// further forward), and the five toes on their own just before it, the big one large and the four others in a row of
-		// small pads close together, each further back. The arch on the inner side does not touch the ground. Each part is a
-		// shape whose distance from its edge is known; the sole is them run softly into each other, and it presses in
-		// deepest under the heel, the ball and the toes, softly at its edge.
-		// A heel as narrow as the ball was round, and a ball laid straight across, made a fan and read as a duck's foot.
+		// A plain right shoe sole, toe at the top and the inner side on the left, measured off the outline drawn for it: a
+		// broad round front, the inner side drawn in at the arch and a narrower round heel. Each row down the sole gives how
+		// far its inner and outer edge lie from the middle, in shares of its length (26 of the 28 cm the print covers, 12
+		// across), and the sole presses in deepest under the heel and the front, softly at its edge.
 		constexpr float FootLengthCm = 26.f;
 		constexpr float PrintWidthCm = 12.f;
 		constexpr float PrintLengthCm = 28.f;
 		constexpr float EdgeSoftCm = 0.7f;
-		const auto Ellipse = [](const FVector2f& At, const FVector2f& Middle, const FVector2f& Radius, float Turn)
-		{
-			const FVector2f Off = At - Middle;
-			const float Cos = FMath::Cos(Turn);
-			const float Sin = FMath::Sin(Turn);
-			const FVector2f Scaled((Off.X * Cos + Off.Y * Sin) / Radius.X, (-Off.X * Sin + Off.Y * Cos) / Radius.Y);
-			return (Scaled.Size() - 1.f) * FMath::Min(Radius.X, Radius.Y);
+		static const FVector2f SoleRows[] = {
+			{ -0.0347f, -0.0041f }, { -0.1020f, 0.0755f }, { -0.1347f, 0.1122f }, { -0.1531f, 0.1388f }, { -0.1673f, 0.1571f },
+			{ -0.1796f, 0.1714f }, { -0.1878f, 0.1796f }, { -0.1918f, 0.1878f }, { -0.1959f, 0.1918f }, { -0.1959f, 0.1959f },
+			{ -0.1939f, 0.1980f }, { -0.1878f, 0.1959f }, { -0.1796f, 0.1918f }, { -0.1694f, 0.1857f }, { -0.1571f, 0.1776f },
+			{ -0.1429f, 0.1673f }, { -0.1306f, 0.1551f }, { -0.1204f, 0.1429f }, { -0.1122f, 0.1306f }, { -0.1122f, 0.1224f },
+			{ -0.1163f, 0.1143f }, { -0.1286f, 0.1082f }, { -0.1408f, 0.1041f }, { -0.1531f, 0.1000f }, { -0.1633f, 0.0980f },
+			{ -0.1694f, 0.0980f }, { -0.1694f, 0.0939f }, { -0.1653f, 0.0837f }, { -0.1551f, 0.0694f }, { -0.1286f, 0.0408f },
+			{ -0.0612f, -0.0265f },
 		};
-		// Round at both ends, as wide as RadiusFrom at From and RadiusTo at To.
-		const auto Capsule = [](const FVector2f& At, const FVector2f& From, const FVector2f& To, float RadiusFrom, float RadiusTo)
+		constexpr int32 SoleRowCount = UE_ARRAY_COUNT(SoleRows);
+		// How far inside the sole a place is, in shares of its length (below zero outside it).
+		const auto Inside = [](const FVector2f& At)
 		{
-			const FVector2f Along = To - From;
-			const float Share = FMath::Clamp(FVector2f::DotProduct(At - From, Along) / FMath::Max(Along.SizeSquared(), KINDA_SMALL_NUMBER), 0.f, 1.f);
-			return (At - (From + Along * Share)).Size() - FMath::Lerp(RadiusFrom, RadiusTo, Share);
-		};
-		const auto SoftMin = [](float A, float B, float Soft)
-		{
-			const float H = FMath::Max(Soft - FMath::Abs(A - B), 0.f) / Soft;
-			return FMath::Min(A, B) - H * H * Soft * 0.25f;
-		};
-		struct FToe
-		{
-			FVector2f Middle;
-			FVector2f Radius;
-			float Turn;
-			float Press;
-		};
-		static const FToe Toes[] = {
-			{ { -0.080f, 0.098f }, { 0.060f, 0.078f }, -0.12f, 1.f },
-			{ { -0.003f, 0.118f }, { 0.037f, 0.047f }, -0.05f, 0.8f },
-			{ { 0.054f, 0.140f }, { 0.035f, 0.043f }, 0.05f, 0.75f },
-			{ { 0.103f, 0.170f }, { 0.033f, 0.040f }, 0.18f, 0.7f },
-			{ { 0.144f, 0.209f }, { 0.030f, 0.036f }, 0.3f, 0.65f },
+			if (At.Y <= 0.f || At.Y >= 1.f)
+			{
+				return -1.f;
+			}
+			const float Row = At.Y * (SoleRowCount - 1);
+			const int32 Index = FMath::Min(FMath::FloorToInt32(Row), SoleRowCount - 2);
+			const FVector2f Edges = FMath::Lerp(SoleRows[Index], SoleRows[Index + 1], Row - Index);
+			return FMath::Min(FMath::Min(At.X - Edges.X, Edges.Y - At.X), FMath::Min(At.Y, 1.f - At.Y) * 0.6f);
 		};
 
 		TArray<uint8> Pixels;
@@ -185,28 +169,15 @@ namespace
 			{
 				// Where this texel is on the foot, in shares of its length.
 				const FVector2f At(((X + 0.5f) / Width - 0.5f) * PrintWidthCm / FootLengthCm, ((Y + 0.5f) / Height * PrintLengthCm - (PrintLengthCm - FootLengthCm) * 0.5f) / FootLengthCm);
-				const float HeelEdge = Ellipse(At, { 0.018f, 0.85f }, { 0.12f, 0.142f }, 0.f);
-				const float OuterEdge = Capsule(At, { 0.068f, 0.74f }, { 0.105f, 0.42f }, 0.08f, 0.07f);
-				const float BallEdge = Capsule(At, { -0.088f, 0.282f }, { 0.112f, 0.33f }, 0.098f, 0.074f);
-				float Nearest = SoftMin(SoftMin(HeelEdge, OuterEdge, 0.12f), BallEdge, 0.16f);
-				float ToePress = 0.f;
-				for (const FToe& Toe : Toes)
-				{
-					const float ToeEdge = Ellipse(At, Toe.Middle, Toe.Radius, Toe.Turn);
-					if (ToeEdge < Nearest)
-					{
-						Nearest = ToeEdge;
-						ToePress = Toe.Press;
-					}
-				}
-				if (Nearest >= 0.f)
+				const float Depth = Inside(At);
+				if (Depth <= 0.f)
 				{
 					continue;
 				}
-				const float Edge = FMath::SmoothStep(0.f, EdgeSoftCm / FootLengthCm, -Nearest);
-				const float Heel = FMath::Max(1.f - FVector2f((At.X - 0.02f) / 0.11f, (At.Y - 0.87f) / 0.11f).Size(), 0.f);
-				const float Ball = FMath::Max(1.f - FVector2f((At.X + 0.07f) / 0.11f, (At.Y - 0.29f) / 0.08f).Size(), 0.f);
-				const float Press = Edge * (0.55f + 0.45f * FMath::Max3(Heel, Ball, ToePress));
+				const float Edge = FMath::SmoothStep(0.f, EdgeSoftCm / FootLengthCm, Depth);
+				const float Heel = FMath::Max(1.f - FVector2f((At.X + 0.035f) / 0.12f, (At.Y - 0.86f) / 0.12f).Size(), 0.f);
+				const float Ball = FMath::Max(1.f - FVector2f(At.X / 0.17f, (At.Y - 0.28f) / 0.14f).Size(), 0.f);
+				const float Press = Edge * (0.6f + 0.4f * FMath::Max(Heel, Ball));
 				const float Grain = Random.FRandRange(0.88f, 1.f);
 				Pixels[Y * Width + X] = static_cast<uint8>(FMath::Clamp(Press * Grain, 0.f, 1.f) * 255.f);
 				OutPress[Y * Width + X] = FMath::Clamp(Press * Grain, 0.f, 1.f);

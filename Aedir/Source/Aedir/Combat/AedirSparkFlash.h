@@ -31,7 +31,7 @@ public:
 
 	// How many sparks fly off at the least and at full strength.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0"))
-	FIntPoint SparkCountMinMax = FIntPoint(3, 12);
+	FIntPoint SparkCountMinMax = FIntPoint(2, 6);
 
 	// How fast a spark leaves the steel, slowest and fastest.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0", Units="cm/s"))
@@ -43,7 +43,7 @@ public:
 
 	// How wide a spark's glow is; its hot core is about a third of it.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0.01", Units="cm"))
-	float SparkWidthCm = 0.35f;
+	float SparkWidthCm = 0.1f;
 
 	// A spark is drawn as the streak it makes in this much time, never shorter than SparkLeastLengthCm.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0", Units="s"))
@@ -58,7 +58,7 @@ public:
 
 	// The colour of a hot spark (bright beyond 1 for its glow).
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks")
-	FLinearColor SparkColor = FLinearColor(40.f, 14.f, 3.f);
+	FLinearColor SparkColor = FLinearColor(18.f, 6.f, 1.3f);
 
 private:
 	UPROPERTY(Transient)
