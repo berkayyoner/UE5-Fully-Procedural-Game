@@ -167,7 +167,8 @@ public:
 
 	void SpawnDrop(const FVector& Location, const FVector& Velocity);
 	// Outward: off the skin there.
-	void SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward);
+	// Force (0 to 1): how much of the blood a blow throws out, and how fast, by how hard it came.
+	void SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force = 1.f);
 	void SpawnSplat(const FVector& Location, const FVector& Normal, float Scale);
 	bool IsBloodAt(const FVector& Location, float RadiusCm);
 

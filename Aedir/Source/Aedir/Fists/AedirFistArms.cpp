@@ -520,7 +520,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		if (bBlade)
 		{
 			const float CrossSlow = bFollows && !bOwnSide && AimSide != 0.f ? Slow : 0.f;
-			BladeWristUp[Slot] -= FMath::Sin(UE_PI * FMath::Clamp(FMath::Abs(static_cast<float>(Aim.X)), 0.f, 1.f)) * (1.f - Raise) * BladeSweepWristDownDegrees * (1.f - CrossSlow);
+			BladeWristUp[Slot] -= FMath::Sin(UE_PI * FMath::Clamp(FMath::Abs(static_cast<float>(Aim.X)), 0.f, 1.f)) * (1.f - Raise) * BladeSweepWristDownDegrees * (1.f - CrossSlow) * FMath::Lerp(1.f, BladeTwoHandSweepWristDownShare, GripAlpha);
 			const float Peak = FMath::Clamp(BladeCrossWristUpPeak, 0.01f, 0.99f);
 			const float Bump = Share <= Peak ? FMath::SmoothStep(0.f, 1.f, Share / Peak) : 1.f - FMath::SmoothStep(0.f, 1.f, (Share - Peak) / (1.f - Peak));
 			BladeWristUp[Slot] += CrossSlow * (1.f - Raise) * Bump * FMath::Lerp(BladeAloneCrossWristUpDegrees, BladeTwoHandCrossWristUpDegrees, GripAlpha);

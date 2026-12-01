@@ -1185,6 +1185,18 @@ private:
 	// The body each hand's weapon last touched, and when: a blade that stays against it does not strike again.
 	// When a clash or a knock on the world was last heard, and each hand's last swing through the air.
 	double LastClashSoundTime = -1.0;
+	// The blade this one last touched and when, and when a scrape and sparks were last made.
+	TWeakObjectPtr<const AActor> LastBladeTouch;
+	double LastBladeTouchTime = -1.0;
+	double LastScrapeSoundTime = -1.0;
+	double LastSparkTime = -1.0;
+	void KnockOnWorld(const AAedirItemActor* Item, const FHitResult& Hit, float KnockSpeed);
+	// Where each hand's edge last opened the skin, on whom and when, so the cut it draws runs on from there.
+	FVector LastSlicePoint[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	TWeakObjectPtr<AActor> LastSliceVictim[2];
+	double LastSliceTime[2] = { -1.0, -1.0 };
+	void SliceAlong(EAedirHand Hand, class AAedirCreature* Victim, const FHitResult& Hit, const FVector& TipVelocity, const FVector& BladeDir, double Now);
+	void Rebound(EAedirHand Hand, FAedirArmDynamics& Arm, const FVector& Normal, float IntoSpeed, float Length);
 	double LastWhooshTime[2] = { -1.0, -1.0 };
 	TWeakObjectPtr<AActor> TouchVictim[2];
 	FName TouchPart[2];

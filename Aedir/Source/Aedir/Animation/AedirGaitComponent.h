@@ -714,6 +714,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	float ClutchBlowMinPush = 180.f;
 
+	// A hurt forearm or hand held by the other hand is brought to it: its wrist to this far before the belly (X), out to its
+	// own side (Y) and up (Z), in cm from the belly bone for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
+	FVector OwnArmCradle = FVector(24.f, 6.f, -4.f);
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
 	float ClutchFlinchWoundSeverity = 0.25f;
 
@@ -1272,7 +1277,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Idle")
 	float WalkWeightShiftLateralCm = 3.5f;
 
-	// Pelvis roll in degrees towards the stance foot while walking or running, at full speed.
+	// How far the pelvis drops on the side of the foot in the air while walking or running, at full speed, in degrees.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Idle")
 	float WalkWeightShiftRollDegrees = 6.f;
 
@@ -1518,6 +1523,11 @@ private:
 	float LegLogLeanMin = 0.f;
 	float LegLogLeanMax = 0.f;
 	void UpdateClutch(float DeltaTime, const UAedirCombatComponent* Combat, const UAedirInteractionComponent* Interaction, const FTransform& BodyFrame);
+	// A hand holding the other arm's hand or forearm passes through it instead of being held off it by their bodies, which
+	// left a gap the muscles strained at and the hands shook in.
+	void UpdateOwnArmHold();
+	// The arm whose hand and forearm are let through the other hand now (0 left, 1 right, -1 none).
+	int32 OwnArmHeldSide = -1;
 	// The chest's frame, X the way the chest faces, Z up it, whether it stands or lies.
 	FTransform ChestFrame() const;
 	// The way a holding hand's fingers run over the skin at a place: from its shoulder on, with most of the drop to a place

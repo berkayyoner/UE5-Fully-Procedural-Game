@@ -279,7 +279,7 @@ void UAedirBloodSubsystem::SpawnDrop(const FVector& Location, const FVector& Vel
 	Drops.Add(Drop);
 }
 
-void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward)
+void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force)
 {
 	if (Type == EAedirWoundType::Bruise || !BloodCanSpawn(GetWorld()))
 	{
@@ -300,10 +300,11 @@ void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Di
 		const FVector Off = Outward.GetSafeNormal();
 		const float Share = FMath::Clamp(Severity, 0.f, 1.f);
 		TArray<FAedirBurstDrop> Thrown;
-		Thrown.SetNum(FMath::Max(FMath::RoundToInt(FMath::Lerp(static_cast<float>(BurstDropsMin), static_cast<float>(BurstDropsMax), Share)), 0));
+		const float Thrust = FMath::Clamp(Force, 0.f, 1.f);
+		Thrown.SetNum(FMath::Max(FMath::RoundToInt(FMath::Lerp(static_cast<float>(BurstDropsMin), static_cast<float>(BurstDropsMax), Share) * Thrust), 0));
 		for (FAedirBurstDrop& Drop : Thrown)
 		{
-			Drop.Velocity = Random.VRandCone(Off.IsNearlyZero() ? SprayDirection : Off, FMath::DegreesToRadians(BurstConeDegrees)) * Random.FRandRange(BurstSpeedMin, FMath::Max(BurstSpeedMin, BurstSpeedMax) * FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, Share));
+			Drop.Velocity = Random.VRandCone(Off.IsNearlyZero() ? SprayDirection : Off, FMath::DegreesToRadians(BurstConeDegrees)) * (Random.FRandRange(BurstSpeedMin, FMath::Max(BurstSpeedMin, BurstSpeedMax) * FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, Share)) * Thrust);
 			Drop.Radius = Random.FRandRange(FMath::Min(BurstDropMinCm, BurstDropMaxCm), BurstDropMaxCm);
 			Drop.Life = Random.FRandRange(FMath::Min(BurstMinSeconds, BurstMaxSeconds), BurstMaxSeconds);
 		}
@@ -311,12 +312,14 @@ void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Di
 	}
 
 	const bool bCut = Type == EAedirWoundType::Cut;
-	const int32 DropCount = bCut
+	// A slow blow lets out fewer drops, and does not throw them far.
+	const float Thrust = FMath::Clamp(Force, 0.f, 1.f);
+	const int32 DropCount = FMath::RoundToInt(Thrust * (bCut
 		? Random.RandRange(FMath::Min(CutDropsMin, CutDropsMax), FMath::Max(CutDropsMin, CutDropsMax))
-		: Random.RandRange(FMath::Min(PunctureDropsMin, PunctureDropsMax), FMath::Max(PunctureDropsMin, PunctureDropsMax));
+		: Random.RandRange(FMath::Min(PunctureDropsMin, PunctureDropsMax), FMath::Max(PunctureDropsMin, PunctureDropsMax))));
 	const float MinSpeed = bCut ? BloodCutSpeedMin : BloodPunctureSpeedMin;
 	const float MaxSpeed = bCut ? BloodCutSpeedMax : BloodPunctureSpeedMax;
-	const float SeverityScale = FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, FMath::Clamp(Severity, 0.f, 1.f)) * SpraySpeedShare;
+	const float SeverityScale = FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, FMath::Clamp(Severity, 0.f, 1.f)) * SpraySpeedShare * Thrust;
 	const float ConeHalfAngleRad = FMath::DegreesToRadians(SprayConeDegrees);
 
 	for (int32 Index = 0; Index < DropCount; ++Index)
@@ -326,7 +329,7 @@ void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Di
 		// Out of the wound a little first, so a drop does not start inside the body it came from.
 		SpawnDrop(Location + DropDirection * BloodDropStartOutCm, DropDirection * Speed);
 	}
-	UE_LOG(LogAedir, Log, TEXT("[Blood] spray of %d drops at %s towards %s, severity %.2f, %d drops flying"), DropCount, *Location.ToCompactString(), *SprayDirection.ToCompactString(), Severity, Drops.Num());
+	UE_LOG(LogAedir, Log, TEXT("[Blood] spray of %d drops at %s towards %s, severity %.2f, force %.2f, %d drops flying"), DropCount, *Location.ToCompactString(), *SprayDirection.ToCompactString(), Severity, Thrust, Drops.Num());
 }
 
 bool UAedirBloodSubsystem::IsBloodAt(const FVector& Location, float RadiusCm)

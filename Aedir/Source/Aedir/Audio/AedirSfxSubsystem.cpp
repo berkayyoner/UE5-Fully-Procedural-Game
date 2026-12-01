@@ -32,16 +32,19 @@ namespace
 		{ TEXT("Bone"), 0.9f, 150.f, 1800.f },
 		{ TEXT("Armour"), 0.85f, 250.f, 3000.f },
 		{ TEXT("Whoosh"), 0.45f, 80.f, 900.f },
+		{ TEXT("MetalScrape"), 0.7f, 200.f, 2200.f },
+		{ TEXT("MetalDrop"), 0.75f, 200.f, 2200.f },
 	};
 	static_assert(UE_ARRAY_COUNT(AedirSfxKinds) == static_cast<int32>(EAedirSfx::Count), "A volume for every kind of sound");
 	// Recorded takes chosen from the sound libraries for each kind, in the order of the kinds above. A kind with none keeps
 	// the takes made for this game (the swings).
 	const TArray<const TCHAR*> AedirSfxRecorded[] =
 	{
-		// Clash: blade on blade, a hard short metal knock, not a ringing bell.
-		{ TEXT("/Game/Free_Sounds_Pack/wav/Shield_Metal_Impact_1-3"), TEXT("/Game/Free_Sounds_Pack/wav/Draw_Weapon_Metal_1-1") },
-		// Metal hit.
-		{ TEXT("/Game/Free_Sounds_Pack/wav/Shield_Metal_Impact_1-3") },
+		// Clash: blade on blade, as heard at the far ends of both; met nearer their middles it is played a little lower.
+		{ TEXT("/Game/Aedir/Sounds/S_MetalClash_1"), TEXT("/Game/Aedir/Sounds/S_MetalClash_2"), TEXT("/Game/Aedir/Sounds/S_MetalClash_3") },
+		// Metal on wood, on anything fixed, stone and the ground, from the slowest knock to the hardest.
+		{ TEXT("/Game/Aedir/Sounds/S_MetalWood_20"), TEXT("/Game/Aedir/Sounds/S_MetalWood_30"), TEXT("/Game/Aedir/Sounds/S_MetalWood_40"), TEXT("/Game/Aedir/Sounds/S_MetalWood_50"),
+			TEXT("/Game/Aedir/Sounds/S_MetalWood_60"), TEXT("/Game/Aedir/Sounds/S_MetalWood_70"), TEXT("/Game/Aedir/Sounds/S_MetalWood_80") },
 		// Wood hit.
 		{ TEXT("/Game/Free_Sounds_Pack/wav/Shield_Wood_Impact_2-1"), TEXT("/Game/Free_Sounds_Pack/wav/Wood_14-8") },
 		// Wood cut.
@@ -64,17 +67,24 @@ namespace
 		{ TEXT("/Game/Free_Sounds_Pack/wav/Shield_Metal_Impact_1-3"), TEXT("/Game/Free_Sounds_Pack/wav/Hit_Generic_5-1") },
 		// Whoosh: the game's own.
 		{},
+		// Steel sliding along steel, from the slowest to the fastest.
+		{ TEXT("/Game/Aedir/Sounds/S_MetalScrape_10"), TEXT("/Game/Aedir/Sounds/S_MetalScrape_20"), TEXT("/Game/Aedir/Sounds/S_MetalScrape_30"), TEXT("/Game/Aedir/Sounds/S_MetalScrape_40"),
+			TEXT("/Game/Aedir/Sounds/S_MetalScrape_50"), TEXT("/Game/Aedir/Sounds/S_MetalScrape_60") },
+		// A weapon dropped on the ground.
+		{ TEXT("/Game/Aedir/Sounds/S_MetalDrop_1"), TEXT("/Game/Aedir/Sounds/S_MetalDrop_2") },
 	};
 	static_assert(UE_ARRAY_COUNT(AedirSfxRecorded) == static_cast<int32>(EAedirSfx::Count), "A take list for every kind of sound");
 	// For the kinds whose takes belong to a speed, the share of a full-speed blow each take above is for, in percent; empty
 	// for the kinds whose takes are chosen at random.
 	const TArray<float> AedirSfxTakeSpeeds[] =
 	{
-		{}, {}, {}, {},
+		{}, { 20.f, 30.f, 40.f, 50.f, 60.f, 70.f, 80.f }, {}, {},
 		{ 20.f, 40.f, 60.f },
 		{ 0.f, 20.f, 40.f, 60.f, 80.f },
 		{ 30.f, 60.f },
 		{}, {}, {}, {}, {}, {},
+		{ 10.f, 20.f, 30.f, 40.f, 50.f, 60.f },
+		{},
 	};
 	static_assert(UE_ARRAY_COUNT(AedirSfxTakeSpeeds) == static_cast<int32>(EAedirSfx::Count), "A speed list for every kind of sound");
 	constexpr int32 AedirSfxMaxTakes = 8;
@@ -89,7 +99,7 @@ const TCHAR* UAedirSfxSubsystem::GetName(EAedirSfx Kind)
 	return AedirSfxKinds[static_cast<int32>(Kind)].Name;
 }
 
-void UAedirSfxSubsystem::Play(const UObject* WorldContext, EAedirSfx Kind, const FVector& Location, float Strength, float SpeedShare)
+void UAedirSfxSubsystem::Play(const UObject* WorldContext, EAedirSfx Kind, const FVector& Location, float Strength, float SpeedShare, float PitchScale)
 {
 	UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
 	if (!World || World->GetNetMode() == NM_DedicatedServer)
@@ -98,7 +108,7 @@ void UAedirSfxSubsystem::Play(const UObject* WorldContext, EAedirSfx Kind, const
 	}
 	if (UAedirSfxSubsystem* Sfx = World->GetSubsystem<UAedirSfxSubsystem>())
 	{
-		Sfx->PlayAt(Kind, Location, FMath::Clamp(Strength, 0.f, 1.f), SpeedShare < 0.f ? -1.f : FMath::Clamp(SpeedShare, 0.f, 1.f));
+		Sfx->PlayAt(Kind, Location, FMath::Clamp(Strength, 0.f, 1.f), SpeedShare < 0.f ? -1.f : FMath::Clamp(SpeedShare, 0.f, 1.f), FMath::Clamp(PitchScale, 0.5f, 2.f));
 	}
 }
 
@@ -142,7 +152,7 @@ const TArray<TObjectPtr<USoundBase>>& UAedirSfxSubsystem::GetTakes(EAedirSfx Kin
 	return Takes[Index];
 }
 
-void UAedirSfxSubsystem::PlayAt(EAedirSfx Kind, const FVector& Location, float Strength, float SpeedShare)
+void UAedirSfxSubsystem::PlayAt(EAedirSfx Kind, const FVector& Location, float Strength, float SpeedShare, float PitchScale)
 {
 	UWorld* World = GetWorld();
 	const double Now = World->GetTimeSeconds();
@@ -190,7 +200,9 @@ void UAedirSfxSubsystem::PlayAt(EAedirSfx Kind, const FVector& Location, float S
 	}
 	USoundBase* Sound = Options[Chosen];
 	const float Volume = Info.Volume * FMath::Lerp(0.35f, 1.f, Strength) * UAedirSettingsSubsystem::GetValues().EffectsVolume;
-	const float Pitch = FMath::FRandRange(0.92f, 1.08f) * FMath::Lerp(1.08f, 0.92f, Strength);
+	// A take made for a speed already sounds as hard as it is: it is only varied a little, not lowered again.
+	const bool bSpeedTake = SpeedShare >= 0.f && Speeds.Num() == Options.Num();
+	const float Pitch = (bSpeedTake ? FMath::FRandRange(0.97f, 1.03f) : FMath::FRandRange(0.92f, 1.08f) * FMath::Lerp(1.08f, 0.92f, Strength)) * PitchScale;
 	UGameplayStatics::PlaySoundAtLocation(World, Sound, Location, FRotator::ZeroRotator, Volume, Pitch, 0.f, Attenuation, nullptr);
 	UE_CLOG(CVarAedirSfxLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Sfx] %s at %s, strength %.2f, speed %.0f%%, volume %.2f -> %s"), Info.Name, *Location.ToCompactString(), Strength, SpeedShare * 100.f, Volume, *Sound->GetName());
 }

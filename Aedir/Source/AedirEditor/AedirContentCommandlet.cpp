@@ -211,8 +211,8 @@ namespace
 		constexpr int32 Height = 256;
 		constexpr float PrintWidthCm = 12.f;
 		constexpr float PrintLengthCm = 28.f;
-		constexpr float FootprintDentCm = 1.2f;
-		constexpr float FootprintWallCm = 0.6f;
+		constexpr float FootprintDentCm = 2.5f;
+		constexpr float FootprintWallCm = 0.5f;
 		const float TexelX = PrintWidthCm / Width;
 		const float TexelY = PrintLengthCm / Height;
 		// The pressed share blurred out over the wall, twice each way, then sunk: deeper where it pressed harder.
@@ -329,7 +329,7 @@ namespace
 		Depth->ParameterName = TEXT("Depth");
 		Depth->DefaultValue = 1.f;
 		UMaterialExpressionConstant* DentShare = ContentNode<UMaterialExpressionConstant>(Material, -400, 500);
-		DentShare->R = 0.55f;
+		DentShare->R = 0.8f;
 		UMaterialExpressionMultiply* DentOpacity = ContentNode<UMaterialExpressionMultiply>(Material, -250, 450);
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Depth, TEXT(""), DentOpacity, TEXT("A"));
 		UMaterialEditingLibrary::ConnectMaterialExpressions(DentShare, TEXT(""), DentOpacity, TEXT("B"));
@@ -363,9 +363,16 @@ namespace
 		UMaterialExpressionAppendVector* Slopes = ContentNode<UMaterialExpressionAppendVector>(Material, 50, 700);
 		UMaterialEditingLibrary::ConnectMaterialExpressions(SlopeU, TEXT(""), Slopes, TEXT("A"));
 		UMaterialEditingLibrary::ConnectMaterialExpressions(DentSample, TEXT("G"), Slopes, TEXT("B"));
+		// Laid over the ground's own normal by a translucent decal, a slope shows only as steep as half of it: it is made the
+		// steeper for that, so the walls of the print catch the light and its floor lies in their shadow.
+		UMaterialExpressionConstant* Steepen = ContentNode<UMaterialExpressionConstant>(Material, 50, 850);
+		Steepen->R = 1.6f;
+		UMaterialExpressionMultiply* DeepSlope = ContentNode<UMaterialExpressionMultiply>(Material, 120, 800);
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Depth, TEXT(""), DeepSlope, TEXT("A"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Steepen, TEXT(""), DeepSlope, TEXT("B"));
 		UMaterialExpressionMultiply* Steep = ContentNode<UMaterialExpressionMultiply>(Material, 200, 700);
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Slopes, TEXT(""), Steep, TEXT("A"));
-		UMaterialEditingLibrary::ConnectMaterialExpressions(Depth, TEXT(""), Steep, TEXT("B"));
+		UMaterialEditingLibrary::ConnectMaterialExpressions(DeepSlope, TEXT(""), Steep, TEXT("B"));
 		UMaterialExpressionAppendVector* Whole = ContentNode<UMaterialExpressionAppendVector>(Material, 350, 700);
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Steep, TEXT(""), Whole, TEXT("A"));
 		UMaterialEditingLibrary::ConnectMaterialExpressions(DentSample, TEXT("B"), Whole, TEXT("B"));

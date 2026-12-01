@@ -97,10 +97,19 @@ public:
 	FVector2D CameraMotionSpeedMinMax = FVector2D(130.f, 280.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
-	FVector2D CameraMotionShareMinMax = FVector2D(0.3f, 0.5f);
+	FVector2D CameraMotionShareMinMax = FVector2D(0.3f, 0.35f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	FVector2D CameraMotionFollowSpeedMinMax = FVector2D(6.f, 18.f);
+
+	// Up in a fight stance, a weapon's or the fists', the camera takes only CameraStanceMotionShare of that, and of the
+	// turn the shoulders give it CameraStanceTurnShare more again: every punch and swing turns the shoulders, and a view
+	// thrown about with each would make one dizzy.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0", ClampMax="1"))
+	float CameraStanceMotionShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="0", ClampMax="1"))
+	float CameraStanceTurnShare = 0.4f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float CameraRagdollFollowSpeed = 5.f;
@@ -163,6 +172,8 @@ public:
 	// This frame's share of the body's motion the camera takes, setting included, and how fast it follows it.
 	float CameraMotionShare = 1.f;
 	float CameraMotionFollow = 18.f;
+	// How far up in a fight stance the body is for the camera, eased in and out.
+	float CameraStanceBlend = 0.f;
 	// Dev (CameraWatch): the most the pivot and the view moved with the body over the window.
 	float CameraWatchLeft = 0.f;
 	FVector CameraWatchMin = FVector::ZeroVector;
@@ -217,10 +228,10 @@ public:
 
 	// Landing a blow of one's own with a fist, a foot or a weapon in hand shakes it a little too, for the weight of the hit.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera|Shake")
-	float StrikeShakeDegreesMin = 0.35f;
+	float StrikeShakeDegreesMin = 0.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera|Shake")
-	float StrikeShakeDegreesMax = 1.4f;
+	float StrikeShakeDegreesMax = 0.8f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera|Shake")
 	float StrikeShakeFullDamage = 25.f;
@@ -359,6 +370,16 @@ public:
 	// Dev: for this many seconds, every tenth of a second, how the body stands as it gets up and finds its feet ([RiseWatch]).
 	UFUNCTION(Exec)
 	void RiseWatch(float Seconds = 6.f);
+
+	// Dev: for this many seconds, every twentieth of a second, how high each ankle is off the floor, how far the pelvis is
+	// tipped (the right hip lower, positive) and how far the chest is tipped the same way ([PelvisWatch]).
+	UFUNCTION(Exec)
+	void PelvisWatch(float Seconds = 3.f);
+
+	// Dev: for this many seconds, how near what is in the hands comes to the legs (to the bones, less the leg's thickness),
+	// the nearest and where, every tenth of a second ([LegWatch]).
+	UFUNCTION(Exec)
+	void LegWatch(float Seconds = 3.f);
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
 	// Server only. Applies the chosen race and posts the starter quest.

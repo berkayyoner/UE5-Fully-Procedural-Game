@@ -27,6 +27,9 @@ enum class EAedirSfx : uint8
 	Bone,
 	Armour,
 	Whoosh,
+	// Steel scraping along steel, its takes belonging to how fast the blades slide; and a weapon dropped on the ground.
+	MetalScrape,
+	MetalDrop,
 	Count UMETA(Hidden)
 };
 
@@ -39,12 +42,13 @@ public:
 	// Plays a sound of this kind at a place, as loud and as low as the blow behind it (0 a touch, 1 a full blow). The same
 	// kind at the same place is heard only once within a moment. A kind whose takes belong to speeds plays the take nearest
 	// SpeedShare (0 the slowest blow, 1 the fastest); left below 0, or for any other kind, a take is chosen at random.
-	static void Play(const UObject* WorldContext, EAedirSfx Kind, const FVector& Location, float Strength, float SpeedShare = -1.f);
+	// PitchScale lowers or raises it on top of that (1 as recorded).
+	static void Play(const UObject* WorldContext, EAedirSfx Kind, const FVector& Location, float Strength, float SpeedShare = -1.f, float PitchScale = 1.f);
 
 	static const TCHAR* GetName(EAedirSfx Kind);
 
 private:
-	void PlayAt(EAedirSfx Kind, const FVector& Location, float Strength, float SpeedShare);
+	void PlayAt(EAedirSfx Kind, const FVector& Location, float Strength, float SpeedShare, float PitchScale);
 	const TArray<TObjectPtr<USoundBase>>& GetTakes(EAedirSfx Kind);
 
 	// Every take of every kind, kept loaded; Takes holds them by kind.

@@ -77,6 +77,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blood", meta=(ClampMin="1", Units="cm"))
 	float WoundSprayThroughCm = 60.f;
 
+	// How much blood a blow throws out and how far goes with how fast it came: a blow at the first of
+	// WoundSpraySpeedMinMax (cm/s) or slower throws WoundSpraySlowShare of the drops at that share of their speed, one at
+	// the second or faster all of them as far as ever.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blood")
+	FVector2D WoundSpraySpeedMinMax = FVector2D(200.f, 900.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blood", meta=(ClampMin="0", ClampMax="1"))
+	float WoundSpraySlowShare = 0.25f;
+
 	// A blow's normal that lies less along the way off the body part than this is not believed.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blood", meta=(ClampMin="-1", ClampMax="1"))
 	float WoundOutwardLeastDot = 0.2f;
@@ -226,6 +235,19 @@ public:
 	// see the blunt settings. SpeedCmPerSec is how fast it came, below 0 when not known (then as fast as a hard blow).
 	bool AddWound(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirDamageType DamageType, float EnergyJoules, float ArmorProtection, const FVector& SprayDirection, float SpeedCmPerSec = -1.f);
 
+	// Server only. An edge drawn over the skin opens it where it touches: a shallow cut of this severity, laid beside the
+	// last one along the way the edge went (merged only within SliceMergeCm), its blood thrown by how fast the edge went.
+	bool AddSlice(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, float Severity, const FVector& SprayDirection, float SpeedCmPerSec);
+
+	// Cuts laid along an edge's way merge only this near each other, so the cut runs on as a line.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds", meta=(ClampMin="0.5", Units="cm"))
+	float SliceMergeCm = 1.5f;
+
+	// A cut laid along an edge's way throws only this share of the blood a cut of its own would.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blood", meta=(ClampMin="0", ClampMax="1"))
+	float SliceSprayShare = 0.1f;
+	float SprayShareNow = 1.f;
+
 	// How much a place has taken from blunt blows lately, in joules.
 	float GetBluntWear(FName Bone) const;
 
@@ -324,7 +346,7 @@ private:
 	TMap<FName, FAedirBluntWear> BluntWear;
 
 	// Opens a wound of this kind and badness, or makes one already there that bad (bAdd: that much worse).
-	void OpenWound(FName ResolvedBone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirWoundType Type, float Severity, bool bAdd, const FVector& SprayDirection);
+	void OpenWound(FName ResolvedBone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirWoundType Type, float Severity, bool bAdd, const FVector& SprayDirection, float MergeCm = -1.f);
 
 	// Blood running from an open artery comes in beats.
 	float SeverBleedPerSecond = 0.f;
@@ -332,7 +354,9 @@ private:
 	void UpdateArterialBleeding(float DeltaTime);
 
 	UFUNCTION(NetMulticast, Unreliable)
-	void MulticastWoundSpray(FVector Location, FVector Direction, float Severity, EAedirWoundType Type, FVector Outward);
+	void MulticastWoundSpray(FVector Location, FVector Direction, float Severity, EAedirWoundType Type, FVector Outward, float Force);
+	// How hard the blow being taken now throws its blood (0 slow, 1 fast).
+	float SprayForce = 1.f;
 
 	// Which way is off the skin at a wound; At is brought onto the body.
 	FVector FindWoundOutward(FName Bone, const FVector& Normal, const FVector& BlowWay, FVector& At) const;

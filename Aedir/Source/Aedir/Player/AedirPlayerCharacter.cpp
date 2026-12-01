@@ -406,6 +406,117 @@ void AAedirPlayerCharacter::BuildHeartbeat()
 	HeartAudio->RegisterComponent();
 }
 
+void AAedirPlayerCharacter::LegWatch(float Seconds)
+{
+	struct FLegWatch
+	{
+		FTimerHandle Timer;
+		double Start = 0.0;
+		double NextLog = 0.0;
+		float Nearest = UE_BIG_NUMBER;
+		FString Where;
+	};
+	TSharedRef<FLegWatch> Watch = MakeShared<FLegWatch>();
+	Watch->Start = GetWorld()->GetTimeSeconds();
+	const float Total = FMath::Clamp(Seconds, 0.2f, 30.f);
+	FTimerManagerTimerParameters Params;
+	Params.bLoop = true;
+	Params.bMaxOncePerFrame = true;
+	GetWorldTimerManager().SetTimer(Watch->Timer, FTimerDelegate::CreateWeakLambda(this, [this, Watch, Total]()
+	{
+		const USkeletalMeshComponent* Body = GetMesh();
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (!Body || !Interaction)
+		{
+			return;
+		}
+		// The legs as rods: thigh to knee and knee to ankle, as thick as they are.
+		static const TCHAR* const Legs[][3] = { { TEXT("thigh_l"), TEXT("calf_l"), TEXT("thigh") }, { TEXT("calf_l"), TEXT("foot_l"), TEXT("shin") }, { TEXT("thigh_r"), TEXT("calf_r"), TEXT("thigh") }, { TEXT("calf_r"), TEXT("foot_r"), TEXT("shin") } };
+		float FrameNearest = UE_BIG_NUMBER;
+		FString FrameWhere;
+		for (const EAedirHand Hand : { EAedirHand::Left, EAedirHand::Right })
+		{
+			const AAedirItemActor* Item = Interaction->GetHeldItem(Hand);
+			if (!Item)
+			{
+				continue;
+			}
+			const FVector Half = Item->GetShownHalfSizeCm();
+			const EAxis::Type Long = Half.X >= Half.Y && Half.X >= Half.Z ? EAxis::X : Half.Y >= Half.Z ? EAxis::Y : EAxis::Z;
+			const float Reach = static_cast<float>(Long == EAxis::X ? Half.X : Long == EAxis::Y ? Half.Y : Half.Z);
+			const FVector Axis = Item->GetActorTransform().GetUnitAxis(Long);
+			const FVector Middle = Item->GetBoundsCenterWorld();
+			for (const auto& Leg : Legs)
+			{
+				const bool bThigh = FCString::Strcmp(Leg[2], TEXT("thigh")) == 0;
+				FVector OnItem, OnLeg;
+				FMath::SegmentDistToSegmentSafe(Middle - Axis * Reach, Middle + Axis * Reach, Body->GetBoneLocation(Leg[0]), Body->GetBoneLocation(Leg[1]), OnItem, OnLeg);
+				const float Gap = static_cast<float>(FVector::Dist(OnItem, OnLeg)) - (bThigh ? 8.f : 5.5f);
+				if (Gap < FrameNearest)
+				{
+					FrameNearest = Gap;
+					FrameWhere = FString::Printf(TEXT("%s's %s, %.0f cm along it from its middle"), *Item->GetName(), Leg[0], FVector::DotProduct(OnItem - Middle, Axis));
+				}
+			}
+		}
+		if (FrameNearest < Watch->Nearest)
+		{
+			Watch->Nearest = FrameNearest;
+			Watch->Where = FString::Printf(TEXT("%s at %.2f s"), *FrameWhere, Now - Watch->Start);
+		}
+		if (Now >= Watch->NextLog && FrameNearest < UE_BIG_NUMBER)
+		{
+			Watch->NextLog = Now + 0.1;
+			UE_LOG(LogAedir, Display, TEXT("[LegWatch] t=%.2f nearest %.1f cm (%s)"), Now - Watch->Start, FrameNearest, *FrameWhere);
+		}
+		if (Now - Watch->Start > Total)
+		{
+			UE_LOG(LogAedir, Display, TEXT("[LegWatch] the nearest it came to the legs was %.1f cm: %s"), Watch->Nearest, *Watch->Where);
+			GetWorldTimerManager().ClearTimer(Watch->Timer);
+		}
+	}), 0.001f, Params);
+}
+
+void AAedirPlayerCharacter::PelvisWatch(float Seconds)
+{
+	struct FPelvisWatch
+	{
+		FTimerHandle Timer;
+		double Start = 0.0;
+		float Most[2] = { 0.f, 0.f };
+	};
+	TSharedRef<FPelvisWatch> Watch = MakeShared<FPelvisWatch>();
+	Watch->Start = GetWorld()->GetTimeSeconds();
+	const float Total = FMath::Clamp(Seconds, 0.2f, 30.f);
+	GetWorldTimerManager().SetTimer(Watch->Timer, FTimerDelegate::CreateWeakLambda(this, [this, Watch, Total]()
+	{
+		const USkeletalMeshComponent* Body = GetMesh();
+		if (!Body)
+		{
+			return;
+		}
+		const double Now = GetWorld()->GetTimeSeconds();
+		const float Floor = static_cast<float>(GetActorLocation().Z - GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+		const FVector Right = GetActorRightVector();
+		const auto Tip = [&](const TCHAR* LeftBone, const TCHAR* RightBone)
+		{
+			const FVector Across = Body->GetBoneLocation(RightBone) - Body->GetBoneLocation(LeftBone);
+			return FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(-Across.Z), static_cast<float>(FMath::Max(FMath::Abs(FVector::DotProduct(Across, Right)), 1.0))));
+		};
+		const float Hips = Tip(TEXT("thigh_l"), TEXT("thigh_r"));
+		const float Chest = Tip(TEXT("upperarm_l"), TEXT("upperarm_r"));
+		Watch->Most[0] = FMath::Max(Watch->Most[0], FMath::Abs(Hips));
+		Watch->Most[1] = FMath::Max(Watch->Most[1], FMath::Abs(Chest));
+		UE_LOG(LogAedir, Display, TEXT("[PelvisWatch] t=%.2f ankles %.0f %.0f up, the pelvis tipped %.1f deg, the chest %.1f deg"), Now - Watch->Start,
+			Body->GetBoneLocation(TEXT("foot_l")).Z - Floor, Body->GetBoneLocation(TEXT("foot_r")).Z - Floor, Hips, Chest);
+		if (Now - Watch->Start > Total)
+		{
+			UE_LOG(LogAedir, Display, TEXT("[PelvisWatch] the pelvis tipped at most %.1f deg, the chest %.1f deg"), Watch->Most[0], Watch->Most[1]);
+			GetWorldTimerManager().ClearTimer(Watch->Timer);
+		}
+	}), 0.05f, true);
+}
+
 void AAedirPlayerCharacter::RiseWatch(float Seconds)
 {
 	struct FRiseWatch
@@ -490,6 +601,10 @@ void AAedirPlayerCharacter::UpdateCameraMotionShare(float DeltaSeconds)
 	const float Pace = FMath::SmoothStep(static_cast<float>(CameraMotionSpeedMinMax.X), FMath::Max(static_cast<float>(CameraMotionSpeedMinMax.Y), static_cast<float>(CameraMotionSpeedMinMax.X) + 1.f), CameraMotionPace);
 	CameraMotionShare = UAedirSettingsSubsystem::GetValues().CameraBodyMotion * FMath::Lerp(static_cast<float>(CameraMotionShareMinMax.X), static_cast<float>(CameraMotionShareMinMax.Y), Pace);
 	CameraMotionFollow = FMath::Lerp(static_cast<float>(CameraMotionFollowSpeedMinMax.X), static_cast<float>(CameraMotionFollowSpeedMinMax.Y), Pace);
+	const UAedirFistArms* Fists = FindComponentByClass<UAedirFistArms>();
+	const float Raised = FMath::Max((Combat && Combat->IsInFightStance()) ? 1.f : 0.f, Fists ? FMath::Max(Fists->GetRaised(EAedirHand::Left), Fists->GetRaised(EAedirHand::Right)) : 0.f);
+	CameraStanceBlend = FMath::FInterpTo(CameraStanceBlend, Raised, DeltaSeconds, 4.f);
+	CameraMotionShare *= FMath::Lerp(1.f, CameraStanceMotionShare, CameraStanceBlend);
 }
 
 void AAedirPlayerCharacter::UpdateCameraBack(const USkeletalMeshComponent* BodyMesh, float DeltaSeconds)
@@ -524,7 +639,7 @@ void AAedirPlayerCharacter::UpdateCameraBack(const USkeletalMeshComponent* BodyM
 	const FVector Moved = Back - CameraBackBaseline;
 	const FVector Wanted = FVector(Moved.X * CameraBackForwardShare, Moved.Y * CameraBackSideShare, Moved.Z * CameraBackUpShare) * Motion;
 	CameraBackOffset = FMath::VInterpTo(CameraBackOffset, Wanted.GetClampedToMaxSize(25.f), DeltaSeconds, FMath::Min(CameraBackFollowSpeed, CameraMotionFollow));
-	const FVector2D Turned = (Angles - CameraBackAngleBaseline) * Motion;
+	const FVector2D Turned = (Angles - CameraBackAngleBaseline) * (Motion * FMath::Lerp(1.f, CameraStanceTurnShare, CameraStanceBlend));
 	// The back's own roll and pitch, and the sway and the bob of it as well: a step to the side tips the view a little that
 	// way, and each footfall nods it.
 	const FRotator WantedTurn(FMath::Clamp(-Turned.Y * CameraBackPitchShare - static_cast<float>(Moved.Z) * CameraBackBobPitchPerCm * Motion, -4.f, 4.f), 0.f,

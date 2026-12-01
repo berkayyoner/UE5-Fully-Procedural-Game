@@ -345,6 +345,7 @@ bool UAedirWoundComponent::AddWound(FName Bone, const FVector& WorldLocation, co
 	}
 
 	const FName ResolvedBone = WoundResolveBone(Mesh, Bone);
+	SprayForce = SpeedCmPerSec < 0.f ? 1.f : FMath::SmoothStep(static_cast<float>(WoundSpraySpeedMinMax.X), FMath::Max(static_cast<float>(WoundSpraySpeedMinMax.Y), static_cast<float>(WoundSpraySpeedMinMax.X) + 1.f), SpeedCmPerSec);
 	if (DamageType != EAedirDamageType::Blunt)
 	{
 		OpenWound(ResolvedBone, WorldLocation, WorldNormal, ClassifyWound(DamageType), ComputeSeverity(DamageType, EnergyJoules, ArmorProtection), true, SprayDirection);
@@ -389,7 +390,21 @@ float UAedirWoundComponent::GetBluntWear(FName Bone) const
 	return BluntWearHalfLifeSeconds > KINDA_SMALL_NUMBER ? Wear->Joules * FMath::Pow(0.5f, static_cast<float>(GetWoundServerTime() - Wear->Time) / BluntWearHalfLifeSeconds) : Wear->Joules;
 }
 
-void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirWoundType Type, float Severity, bool bAdd, const FVector& SprayDirection)
+bool UAedirWoundComponent::AddSlice(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, float Severity, const FVector& SprayDirection, float SpeedCmPerSec)
+{
+	USkeletalMeshComponent* Mesh = GetBodyMesh();
+	if (!IsAuthoritative() || !Mesh || Severity <= 0.f)
+	{
+		return false;
+	}
+	SprayForce = SpeedCmPerSec < 0.f ? 1.f : FMath::SmoothStep(static_cast<float>(WoundSpraySpeedMinMax.X), FMath::Max(static_cast<float>(WoundSpraySpeedMinMax.Y), static_cast<float>(WoundSpraySpeedMinMax.X) + 1.f), SpeedCmPerSec);
+	SprayShareNow = SliceSprayShare;
+	OpenWound(WoundResolveBone(Mesh, Bone), WorldLocation, WorldNormal, EAedirWoundType::Cut, FMath::Clamp(Severity, 0.f, 1.f), false, SprayDirection, SliceMergeCm);
+	SprayShareNow = 1.f;
+	return true;
+}
+
+void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirWoundType Type, float Severity, bool bAdd, const FVector& SprayDirection, float MergeCm)
 {
 	USkeletalMeshComponent* Mesh = GetBodyMesh();
 	if (!Mesh)
@@ -407,9 +422,10 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 	const uint8 AddedSeverity255 = static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Severity, 0.f, 1.f) * 255.f));
 	const float ServerTime = static_cast<float>(GetWoundServerTime());
 
-	FAedirWound* Existing = ActiveWounds.FindByPredicate([ResolvedBone, Type, &LocalOffset](const FAedirWound& Wound)
+	const float Merge = MergeCm > 0.f ? MergeCm : WoundMergeDistance;
+	FAedirWound* Existing = ActiveWounds.FindByPredicate([ResolvedBone, Type, &LocalOffset, Merge](const FAedirWound& Wound)
 	{
-		return Wound.Bone == ResolvedBone && Wound.Type == Type && FVector::Dist(Wound.Offset, LocalOffset) <= WoundMergeDistance;
+		return Wound.Bone == ResolvedBone && Wound.Type == Type && FVector::Dist(Wound.Offset, LocalOffset) <= Merge;
 	});
 
 	if (Existing)
@@ -474,7 +490,8 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		Outward = Spray;
 	}
 	UE_LOG(LogAedir, Log, TEXT("[Wound] spray of %s at %s: %.1f cm from where the blow was found, towards %s, the blow going %s"), *ResolvedBone.ToString(), *At.ToCompactString(), FVector::Dist(At, WorldLocation), *Spray.ToCompactString(), *Direction.ToCompactString());
-	MulticastWoundSpray(At, Spray, Severity, Type, Outward);
+	MulticastWoundSpray(At, Spray, Severity, Type, Outward, FMath::Lerp(WoundSpraySlowShare, 1.f, SprayForce) * SprayShareNow);
+	SprayForce = 1.f;
 }
 
 int32 UAedirWoundComponent::GetWoundCount() const
@@ -1391,7 +1408,7 @@ FVector UAedirWoundComponent::FindWoundOutward(FName Bone, const FVector& Normal
 	return Outward.IsNearlyZero() ? FVector::UpVector : Outward;
 }
 
-void UAedirWoundComponent::MulticastWoundSpray_Implementation(FVector Location, FVector Direction, float Severity, EAedirWoundType Type, FVector Outward)
+void UAedirWoundComponent::MulticastWoundSpray_Implementation(FVector Location, FVector Direction, float Severity, EAedirWoundType Type, FVector Outward, float Force)
 {
 	if (IsDedicatedServer())
 	{
@@ -1401,6 +1418,6 @@ void UAedirWoundComponent::MulticastWoundSpray_Implementation(FVector Location, 
 	UWorld* World = GetWorld();
 	if (UAedirBloodSubsystem* Blood = World ? World->GetSubsystem<UAedirBloodSubsystem>() : nullptr)
 	{
-		Blood->SpawnSpray(Location, Direction, Severity, Type, Outward);
+		Blood->SpawnSpray(Location, Direction, Severity, Type, Outward, Force);
 	}
 }

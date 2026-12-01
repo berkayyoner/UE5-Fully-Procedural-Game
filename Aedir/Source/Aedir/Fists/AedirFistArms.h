@@ -367,6 +367,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeSweepWristDownDegrees = 24.f;
 
+	// In both hands only this share of that: the second hand already carries the blade out from the head, and bent down as
+	// far the point turned out past the side instead of on ahead.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeTwoHandSweepWristDownShare = 0.6f;
+
 	// A one-handed blade moved slowly (not cut in one turn), in one hand or both: raised from the middle, the wrist bends
 	// down this far by the top instead of up (BladeRaiseWristUpDegrees), so a cut across up there passes over the own head
 	// and does not strike it.
@@ -403,7 +408,7 @@ public:
 	// And its wrist bends down by as much as this, most at the split and none at the middle or the end, so the point looks at
 	// the foe rather than up.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
-	float BladeTwoHandSideWristDownDegrees = 30.f;
+	float BladeTwoHandSideWristDownDegrees = 24.f;
 
 	// In both hands, brought across to the other side, the wrist's second turn ends turned this far (BladeCrossTurnDegrees in
 	// one): from all the way in it went round 120 degrees there, and the second hand, the blade near along its forearm,

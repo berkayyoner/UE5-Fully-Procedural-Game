@@ -62,6 +62,18 @@ namespace
 	constexpr float HolsterOverForward = 0.2f;
 	constexpr float HolsterOverSide = 0.35f;
 	constexpr float HolsterDrawSettleSeconds = 0.6f;
+	// Just drawn, for this share of the settle the blade is pulled straight up out of the belt the way it hung; then its point
+	// goes out from the body (this far forward and down of straight out to the side) before it comes up over the side.
+	constexpr float HolsterDrawPullShare = 0.15f;
+	// The hand pulls the grip that share of the weapon's length (at most HolsterDrawPullMaxCm) up and out from the body, over the first
+	// HolsterDrawPullEndShare of the settle, and lets go of that over the next HolsterDrawReleaseShare.
+	constexpr float HolsterDrawPullLengthShare = 0.7f;
+	constexpr float HolsterDrawPullMaxCm = 45.f;
+	constexpr float HolsterDrawPullOutShare = 0.4f;
+	constexpr float HolsterDrawPullEndShare = 0.4f;
+	constexpr float HolsterDrawReleaseShare = 0.5f;
+	constexpr float HolsterDrawOutForward = 0.35f;
+	constexpr float HolsterDrawOutDown = 0.25f;
 	// How near the grip the wrist has to be to close on it, and how long past the reach it may take to get there.
 	constexpr float HolsterGraspCm = 14.f;
 	constexpr float HolsterGraspWaitSeconds = 0.7f;
@@ -557,8 +569,23 @@ bool UAedirInteractionComponent::GetHolsterAim(EAedirHand Hand, FVector& OutDire
 	// Just drawn, the blade goes back the way it came in: up out of the belt over the side of the body, then where the stance wants it.
 	if (!bStoring)
 	{
+		// Drawn up along the way it hung, out of the belt, first; then its point is swung out away from the body and only then
+		// up over the side: turned straight from hanging to over the side, the blade went through the thigh on the way.
 		const float Settled = 1.f - HolsterDrawSettle[Index] / HolsterDrawSettleSeconds;
-		OutDirectionWorld = Settled < 0.5f ? FMath::Lerp(HolsterDrawFrom[Index], Over, HolsterSmoothStep(Settled * 2.f)).GetSafeNormal() : Over;
+		const FVector Out = (Creature->GetActorRightVector() * SlotSide + Creature->GetActorForwardVector() * HolsterDrawOutForward - FVector::UpVector * HolsterDrawOutDown).GetSafeNormal();
+		if (Settled < HolsterDrawPullShare)
+		{
+			OutDirectionWorld = HolsterDrawFrom[Index];
+		}
+		else if (Settled < 0.5f)
+		{
+			const float Turn = HolsterSmoothStep((Settled - HolsterDrawPullShare) / FMath::Max(0.5f - HolsterDrawPullShare, 0.01f));
+			OutDirectionWorld = Turn < 0.5f ? FMath::Lerp(HolsterDrawFrom[Index], Out, Turn * 2.f).GetSafeNormal() : FMath::Lerp(Out, Over, (Turn - 0.5f) * 2.f).GetSafeNormal();
+		}
+		else
+		{
+			OutDirectionWorld = Over;
+		}
 		OutShare = FMath::Min((1.f - Settled) * 2.f, 1.f);
 		return true;
 	}
@@ -574,6 +601,27 @@ bool UAedirInteractionComponent::GetHolsterAim(EAedirHand Hand, FVector& OutDire
 	OutDirectionWorld = Share < 0.5f ? Over : FMath::Lerp(Over, HangDirection, (Share - 0.5f) * 2.f).GetSafeNormal();
 	OutShare = FMath::Min(Share * 2.f, 1.f);
 	return true;
+}
+
+bool UAedirInteractionComponent::GetDrawPull(EAedirHand Hand, FVector& OutHandWorld, float& OutAlpha) const
+{
+	const int32 Index = static_cast<int32>(Hand);
+	const AAedirCreature* Creature = GetCreature();
+	if (!Creature || HolsterDrawSettle[Index] <= 0.f || HolsterMotion[Index] == EAedirHolsterMotion::Store || HolsterDrawFrom[Index].IsNearlyZero() || !GetHeldItem(Hand))
+	{
+		return false;
+	}
+	// Pulled up out of the belt over the first part of the settle, then let go to where the hand carries the weapon.
+	const float Settled = 1.f - HolsterDrawSettle[Index] / HolsterDrawSettleSeconds;
+	const float Pulled = HolsterSmoothStep(Settled / HolsterDrawPullEndShare);
+	const FVector Grip = Creature->GetActorTransform().TransformPositionNoScale(HolsterDrawGripLocal[Index]);
+	// Up and a little out from the body, whichever way it hung: along a blade hung slanting back, its middle went through the
+	// top of the thigh.
+	const float SlotSide = HolsterWaistIndex[Index] < WaistSlotsPerSide ? -1.f : 1.f;
+	const FVector Pull = (FVector::UpVector + Creature->GetActorRightVector() * (SlotSide * HolsterDrawPullOutShare)).GetSafeNormal();
+	OutHandWorld = Grip + Pull * (FMath::Min(HolsterDrawPullCm[Index], HolsterDrawPullMaxCm) * Pulled);
+	OutAlpha = 1.f - HolsterSmoothStep((Settled - HolsterDrawPullEndShare) / FMath::Max(HolsterDrawReleaseShare, 0.01f));
+	return OutAlpha > 0.f;
 }
 
 FVector UAedirInteractionComponent::GetMouthWorld() const
@@ -1626,6 +1674,8 @@ void UAedirInteractionComponent::DrawFromWaist(EAedirHand Hand, AAedirCreature* 
 
 	const FVector HangingDir = Item->GetActorForwardVector();
 	HolsterDrawFrom[static_cast<int32>(Hand)] = HangingDir;
+	HolsterDrawGripLocal[static_cast<int32>(Hand)] = Creature->GetActorTransform().InverseTransformPositionNoScale(Item->GetGripWorld());
+	HolsterDrawPullCm[static_cast<int32>(Hand)] = Item->GetWeaponLength() * static_cast<float>(Creature->GetActorScale3D().X) * HolsterDrawPullLengthShare;
 	Item->SetPassesOwnBody(true);
 	Item->SettleIntoCreatureHand(Creature, Hand);
 	if (Creature->Combat)

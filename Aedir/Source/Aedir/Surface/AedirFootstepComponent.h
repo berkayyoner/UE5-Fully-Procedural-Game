@@ -30,10 +30,10 @@ public:
 	// the pace chooses, and the share of walking and running steps that throw any up (every one by default). A landing
 	// always does, StepDustLandingShare stronger. The colour is the ground's: dirt, grass, snow or water.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Effects")
-	FAedirDustLook StepDustWalk = MakeStepDust(0.45f, 4, 1.5f, 5.f, 25.f);
+	FAedirDustLook StepDustWalk = MakeStepDust(0.6f, 5, 3.f, 10.f, 30.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Effects")
-	FAedirDustLook StepDustRun = MakeStepDust(0.55f, 6, 2.f, 8.f, 45.f);
+	FAedirDustLook StepDustRun = MakeStepDust(0.7f, 7, 4.f, 15.f, 50.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Effects", meta=(ClampMin="1"))
 	float StepDustLandingShare = 1.4f;
@@ -130,7 +130,7 @@ private:
 		Look.EndSizeCm = EndSizeCm;
 		Look.ThrowSpeed = ThrowSpeed;
 		Look.Drag = 7.f;
-		Look.Opacity = 0.22f;
+		Look.Opacity = 0.11f;
 		return Look;
 	}
 

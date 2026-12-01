@@ -23,6 +23,7 @@
 #include "Items/AedirItemTypes.h"
 #include "Movement/AedirCharacterMovementComponent.h"
 #include "Physics/AedirBalanceComponent.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "Physics/AedirBodyControlComponent.h"
 #include "Wounds/AedirWoundComponent.h"
 
@@ -895,6 +896,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	const FVector ProtectiveRightTarget = ProtectiveGround + ActorRight2D * (ProtectiveArmSpreadCm * ActorScale);
 
 	UpdateClutch(DeltaTime, Combat, Interaction, ChestFrame());
+	UpdateOwnArmHold();
 	LogWrists();
 	LogLegs();
 	ResolveArmReach(EAedirHand::Left, Combat, Interaction, ActorTransform, ProtectiveLeftTarget, ProtectiveAlpha, LeftReachTarget, LeftReachAlpha);
@@ -1242,7 +1244,10 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	// The sideways hip shift is subtle in a walk (about 40%) and reaches full size only when running.
 	const float LateralIntensity = bMoving ? FMath::Lerp(0.3f, 1.f, SpeedAlpha * SpeedAlpha) : 0.f;
 	const float GaitLateral = StanceSide * WalkWeightShiftLateralCm * LateralIntensity * Alive;
-	const float GaitRoll = -StanceSide * WalkWeightShiftRollDegrees * GaitIntensity * Alive;
+	// The pelvis drops on the side of the foot in the air, as the leg it hangs from is lifted off the ground: with the foot
+	// as it really is in its step, not the phase of the stride, so the hip is lowest while the foot is up, not as it comes
+	// down. The spine leans back against it (SpineCounterRollDegrees), so the trunk above stays upright.
+	const float GaitRoll = (FMath::Sqrt(FMath::Clamp(GaitState.RightFootLift, 0.f, 1.f)) - FMath::Sqrt(FMath::Clamp(GaitState.LeftFootLift, 0.f, 1.f))) * WalkWeightShiftRollDegrees * GaitIntensity * Alive;
 
 	GaitState.HipLateralOffset = IdleLateral + GaitLateral + (Interaction ? Interaction->GetReachHipSide() * ActorScale : 0.f);
 	GaitState.PelvisRollDegrees = IdleRoll + GaitRoll;
@@ -2095,6 +2100,13 @@ void UAedirGaitComponent::ResolveArmReach(EAedirHand Hand, const UAedirCombatCom
 	{
 		Blend.Apply(ReachTarget, ReachAlpha);
 	}
+	// Just drawn, the hand pulls the weapon up out of the belt before it carries it on.
+	FVector PullTarget;
+	float PullAlpha = 0.f;
+	if (Interaction && Interaction->GetDrawPull(Hand, PullTarget, PullAlpha))
+	{
+		Blend.Apply(PullTarget, PullAlpha);
+	}
 
 	if (bClutchFlinch[ClutchSlot])
 	{
@@ -2154,6 +2166,54 @@ namespace
 		}
 		return EAedirClutchPart::None;
 	}
+}
+
+void UAedirGaitComponent::UpdateOwnArmHold()
+{
+	// Which arm, if any, the other hand holds on its hand or forearm now.
+	int32 Held = -1;
+	for (int32 Slot = 0; Slot < 2 && Held < 0; ++Slot)
+	{
+		const FString Bone = HandFlinch[Slot].Bone.ToString();
+		const TCHAR* Other = Slot == 0 ? TEXT("_r") : TEXT("_l");
+		const bool bArm = Bone.StartsWith(TEXT("hand")) || Bone.StartsWith(TEXT("lowerarm")) || Bone.StartsWith(TEXT("thumb")) || Bone.StartsWith(TEXT("index"))
+			|| Bone.StartsWith(TEXT("middle")) || Bone.StartsWith(TEXT("ring")) || Bone.StartsWith(TEXT("pinky"));
+		if (ClutchAlpha[Slot] > 0.05f && bArm && Bone.EndsWith(Other))
+		{
+			Held = 1 - Slot;
+		}
+	}
+	if (Held == OwnArmHeldSide || !BodyMesh)
+	{
+		return;
+	}
+	// The held arm's hand and forearm and the holding hand go through each other (and through other bodies' parts) while
+	// it lasts; the rest of both arms stays solid.
+	const auto Let = [this](int32 Side, ECollisionResponse Response)
+	{
+		const TCHAR* Suffix = Side == 0 ? TEXT("_l") : TEXT("_r");
+		const TCHAR* OtherSuffix = Side == 0 ? TEXT("_r") : TEXT("_l");
+		for (FBodyInstance* Body : BodyMesh->Bodies)
+		{
+			const FString Name = Body && Body->BodySetup.IsValid() ? Body->BodySetup->BoneName.ToString() : FString();
+			const bool bHand = Name.StartsWith(TEXT("hand")) || Name.StartsWith(TEXT("thumb")) || Name.StartsWith(TEXT("index")) || Name.StartsWith(TEXT("middle"))
+				|| Name.StartsWith(TEXT("ring")) || Name.StartsWith(TEXT("pinky"));
+			if ((Name.EndsWith(Suffix) && (bHand || Name.StartsWith(TEXT("lowerarm")))) || (Name.EndsWith(OtherSuffix) && bHand))
+			{
+				Body->SetResponseToChannel(ECC_PhysicsBody, Response);
+			}
+		}
+	};
+	if (OwnArmHeldSide >= 0)
+	{
+		Let(OwnArmHeldSide, ECR_Block);
+	}
+	if (Held >= 0)
+	{
+		Let(Held, ECR_Ignore);
+	}
+	UE_LOG(LogAedir, Log, TEXT("[Clutch] %s %s"), *GetNameSafe(GetOwner()), Held >= 0 ? (Held == 0 ? TEXT("holds its left hand: the hands pass through each other") : TEXT("holds its right hand: the hands pass through each other")) : TEXT("lets go of its own hand: the hands are solid again"));
+	OwnArmHeldSide = Held;
 }
 
 void UAedirGaitComponent::UpdateFace(float DeltaTime, bool bHoisted)
@@ -2921,6 +2981,34 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 					Interaction && Interaction->GetHeldItem(EAedirHand::Left) ? *GetNameSafe(Interaction->GetHeldItem(EAedirHand::Left)) : TEXT("nothing"),
 					Interaction && Interaction->GetHeldItem(EAedirHand::Right) ? *GetNameSafe(Interaction->GetHeldItem(EAedirHand::Right)) : TEXT("nothing"));
 			}
+		}
+	}
+	// A hand holding the other arm's forearm or hand has that arm brought to it: the hurt arm is drawn in across the belly,
+	// its hand before the belly on its own side, so the two meet in front of the body instead of the holding hand reaching
+	// after an arm still held out in its guard.
+	if (!bDown && Body)
+	{
+		for (int32 Slot = 0; Slot < 2; ++Slot)
+		{
+			const FString Bone = HandFlinch[Slot].Bone.ToString();
+			const bool bArm = Bone.StartsWith(TEXT("hand")) || Bone.StartsWith(TEXT("lowerarm")) || Bone.StartsWith(TEXT("thumb")) || Bone.StartsWith(TEXT("index"))
+				|| Bone.StartsWith(TEXT("middle")) || Bone.StartsWith(TEXT("ring")) || Bone.StartsWith(TEXT("pinky"));
+			const int32 Held = 1 - Slot;
+			if (Wanted[Slot] <= 0.f || !bArm || !Bone.EndsWith(Slot == 0 ? TEXT("_r") : TEXT("_l")) || !Free(Held) || Body->GetBoneIndex(TEXT("spine_03")) == INDEX_NONE)
+			{
+				continue;
+			}
+			const float Scale = static_cast<float>(ActorTransform.GetScale3D().X);
+			const FVector Belly = Body->GetBoneLocation(TEXT("spine_03"));
+			const FVector Ahead = ActorTransform.GetUnitAxis(EAxis::X);
+			const FVector Side = ActorTransform.GetUnitAxis(EAxis::Y) * (Held == 0 ? -1.f : 1.f);
+			const FVector Cradle = Belly + (Ahead * OwnArmCradle.X + Side * OwnArmCradle.Y + FVector::UpVector * OwnArmCradle.Z) * Scale;
+			Wanted[Held] = FMath::Max(Wanted[Held], Wanted[Slot]);
+			Goal[Held] = Cradle;
+			PlaceNow[Held] = Cradle;
+			OutNow[Held] = Ahead;
+			bFlinchHand[Held] = true;
+			SetFlinch(Held, 0.25f);
 		}
 	}
 	UpdateGesture(DeltaTime, ActorTransform, bLying, Interaction);

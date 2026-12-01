@@ -1324,6 +1324,7 @@ void UAedirBalanceComponent::OnRecoveryStepTaken()
 	{
 		return;
 	}
+	UE_LOG(LogAedir, Log, TEXT("[Balance] %s steps to catch its weight, %.1f cm past the edge of its feet, balance %.2f."), *GetNameSafe(GetOwner()), -SupportMargin, Balance);
 	// The foot came down under the body: some of the balance is back, and the lean it was driven into eases.
 	const UAedirStatsComponent* StatsComponent = FindStats();
 	const float Stamina = StatsComponent ? StatsComponent->GetStaminaFraction() : 1.f;
