@@ -1,6 +1,7 @@
 #include "AedirInteractionComponent.h"
 
 #include "Aedir.h"
+#include "Audio/AedirSfxSubsystem.h"
 #include "Combat/AedirCombatComponent.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
@@ -65,6 +66,10 @@ namespace
 	// Just drawn, for this share of the settle the blade is pulled straight up out of the belt the way it hung; then its point
 	// goes out from the body (this far forward and down of straight out to the side) before it comes up over the side.
 	constexpr float HolsterDrawPullShare = 0.15f;
+	// Drawn, the blade is made solid to its own body again once it is this far clear of the legs and trunk, at the latest
+	// HolsterDrawClearMostSeconds after the draw has settled.
+	constexpr float HolsterDrawClearCm = 4.f;
+	constexpr float HolsterDrawClearMostSeconds = 1.5f;
 	// The hand pulls the grip that share of the weapon's length (at most HolsterDrawPullMaxCm) up and out from the body, over the first
 	// HolsterDrawPullEndShare of the settle, and lets go of that over the next HolsterDrawReleaseShare.
 	constexpr float HolsterDrawPullLengthShare = 0.7f;
@@ -603,6 +608,36 @@ bool UAedirInteractionComponent::GetHolsterAim(EAedirHand Hand, FVector& OutDire
 	return true;
 }
 
+bool UAedirInteractionComponent::IsClearOfOwnBody(const AAedirItemActor* Item) const
+{
+	// Its blade, grip to point, kept HolsterDrawClearCm off the legs and the trunk, each a rod as thick as it is.
+	const AAedirCreature* Creature = GetCreature();
+	const USkeletalMeshComponent* Body = Creature ? Creature->GetMesh() : nullptr;
+	if (!Item || !Body)
+	{
+		return true;
+	}
+	static const TCHAR* const Rods[][3] = { { TEXT("thigh_l"), TEXT("calf_l"), TEXT("8") }, { TEXT("calf_l"), TEXT("foot_l"), TEXT("5.5") }, { TEXT("thigh_r"), TEXT("calf_r"), TEXT("8") },
+		{ TEXT("calf_r"), TEXT("foot_r"), TEXT("5.5") }, { TEXT("pelvis"), TEXT("spine_05"), TEXT("14") } };
+	const float Scale = static_cast<float>(Creature->GetActorScale3D().X);
+	const FVector Grip = Item->GetGripWorld();
+	const FVector Tip = Grip + Item->GetActorForwardVector() * (Item->GetWeaponLength() * Scale);
+	for (const auto& Rod : Rods)
+	{
+		if (Body->GetBoneIndex(Rod[0]) == INDEX_NONE || Body->GetBoneIndex(Rod[1]) == INDEX_NONE)
+		{
+			continue;
+		}
+		FVector OnBlade, OnBody;
+		FMath::SegmentDistToSegmentSafe(Grip, Tip, Body->GetBoneLocation(Rod[0]), Body->GetBoneLocation(Rod[1]), OnBlade, OnBody);
+		if (FVector::Dist(OnBlade, OnBody) < (FCString::Atof(Rod[2]) + HolsterDrawClearCm) * Scale)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 bool UAedirInteractionComponent::GetDrawPull(EAedirHand Hand, FVector& OutHandWorld, float& OutAlpha) const
 {
 	const int32 Index = static_cast<int32>(Hand);
@@ -818,11 +853,24 @@ void UAedirInteractionComponent::UpdateHolsterMotion(EAedirHand Hand, float Delt
 	const EAedirHolsterMotion Motion = HolsterMotion[Index];
 	const bool bWasSettling = HolsterDrawSettle[Index] > 0.f;
 	HolsterDrawSettle[Index] = FMath::Max(HolsterDrawSettle[Index] - DeltaTime, 0.f);
-	// While a drawn blade comes up out of the belt it slides past its own hip and thigh rather than catching between the legs.
+	// While a drawn blade comes up out of the belt it slides past its own hip and thigh rather than catching between the legs,
+	// and it is made solid to its own body again only once it is clear of it: made solid while still in the thigh, the
+	// physics threw it out of it and shook the whole body.
 	if (bWasSettling && HolsterDrawSettle[Index] <= 0.f)
 	{
-		if (AAedirItemActor* Drawn = GetHeldItem(Hand))
+		DrawClearWait[Index] = HolsterDrawClearMostSeconds;
+	}
+	if (DrawClearWait[Index] > 0.f)
+	{
+		DrawClearWait[Index] = FMath::Max(DrawClearWait[Index] - DeltaTime, 0.f);
+		AAedirItemActor* Drawn = GetHeldItem(Hand);
+		if (!Drawn)
 		{
+			DrawClearWait[Index] = 0.f;
+		}
+		else if (DrawClearWait[Index] <= 0.f || IsClearOfOwnBody(Drawn))
+		{
+			DrawClearWait[Index] = 0.f;
 			Drawn->SetPassesOwnBody(false);
 		}
 	}
@@ -1674,6 +1722,12 @@ void UAedirInteractionComponent::DrawFromWaist(EAedirHand Hand, AAedirCreature* 
 
 	const FVector HangingDir = Item->GetActorForwardVector();
 	HolsterDrawFrom[static_cast<int32>(Hand)] = HangingDir;
+	// Steel drawn out of the belt scrapes along it, one take of the six at random.
+	const FString DrawnName = Item->ItemName.ToString();
+	if (Item->ItemClass == EAedirItemClass::Weapon && !DrawnName.Contains(TEXT("Club")) && !DrawnName.Contains(TEXT("Staff")) && !DrawnName.Contains(TEXT("Cudgel")) && !DrawnName.Contains(TEXT("Stick")))
+	{
+		UAedirSfxSubsystem::Play(this, EAedirSfx::MetalScrape, Item->GetGripWorld(), FMath::FRandRange(0.55f, 0.8f), FMath::RandRange(1, 6) * 0.1f);
+	}
 	HolsterDrawGripLocal[static_cast<int32>(Hand)] = Creature->GetActorTransform().InverseTransformPositionNoScale(Item->GetGripWorld());
 	HolsterDrawPullCm[static_cast<int32>(Hand)] = Item->GetWeaponLength() * static_cast<float>(Creature->GetActorScale3D().X) * HolsterDrawPullLengthShare;
 	Item->SetPassesOwnBody(true);

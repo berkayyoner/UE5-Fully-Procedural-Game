@@ -666,6 +666,12 @@ namespace
 	constexpr double AedirScrapeSoundEverySeconds = 0.3;
 	// The clash's pitch met at both hilts, as against both tips (1).
 	constexpr float AedirClashBasePitch = 0.9f;
+	// A blade driven into another faster than AedirClashKnockFromSpeed (cm/s) is thrown back off it this far for each cm/s,
+	// at most AedirClashKnockMaxCm, at most once every AedirClashKnockEverySeconds.
+	constexpr float AedirClashKnockFromSpeed = 120.f;
+	constexpr float AedirClashKnockCmPerSpeed = 0.012f;
+	constexpr float AedirClashKnockMaxCm = 8.f;
+	constexpr double AedirClashKnockEverySeconds = 0.2;
 	// Steel on steel strikes sparks from AedirSparkFromSpeed, the most at AedirSparkFullSpeed (cm/s).
 	constexpr float AedirSparkFromSpeed = 500.f;
 	constexpr float AedirSparkFullSpeed = 1400.f;
@@ -885,6 +891,7 @@ void UAedirCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	}
 
 	UpdateArms(DeltaTime);
+	UpdateBladeContacts(DeltaTime);
 	UpdateLeadFoot();
 	UpdateObjectCarry();
 	UpdateHeldWeight(DeltaTime);
@@ -1332,6 +1339,8 @@ FCollisionObjectQueryParams UAedirCombatComponent::GetHeldBlockObjects()
 	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
 	Objects.AddObjectTypesToQuery(ECC_PhysicsBody);
+	// Weapons in a hand are of their own kind, so they meet each other and not their holders' bodies.
+	Objects.AddObjectTypesToQuery(AAedirItemActor::HeldWeaponChannel);
 	return Objects;
 }
 
@@ -1421,49 +1430,15 @@ void UAedirCombatComponent::ResolveHeldCollision(EAedirHand Hand, FAedirArmDynam
 			const FVector Relative = MyAt - OtherCombat->GetHandVelocity(OtherHand);
 			const FVector Normal = Hit.ImpactNormal.GetSafeNormal();
 			const float Into = FMath::Max(-static_cast<float>(FVector::DotProduct(Relative, Normal)), 0.f);
-			const float Sliding = static_cast<float>(FVector::VectorPlaneProject(Relative, Normal).Size());
-			const double Now = GetWorld()->GetTimeSeconds();
-			const bool bStillTouching = LastBladeTouch.Get() == OtherItem && Now - LastBladeTouchTime < AedirScrapeTouchSeconds;
-			LastBladeTouch = OtherItem;
-			LastBladeTouchTime = Now;
-			const bool bScrape = bStillTouching && Into < AedirScrapeMostIntoSpeed && Sliding > AedirScrapeLeastSpeed;
-			const bool bWood = CombatIsWooden(Item) || CombatIsWooden(OtherItem);
-			if (bScrape)
-			{
-				// Steel drawn along steel: heard at its sliding speed, a take every so often while it goes on.
-				if (!bWood && Now - LastScrapeSoundTime > AedirScrapeSoundEverySeconds)
-				{
-					LastScrapeSoundTime = Now;
-					const float SlideShare = FMath::GetRangePct(AedirScrapeLeastSpeed, AedirScrapeFullSpeed, Sliding);
-					UAedirSfxSubsystem::Play(this, EAedirSfx::MetalScrape, Hit.ImpactPoint, FMath::Lerp(0.4f, 1.f, FMath::Clamp(SlideShare, 0.f, 1.f)), FMath::Lerp(0.1f, 0.6f, FMath::Clamp(SlideShare, 0.f, 1.f)));
-					UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Clash] %s's %s scrapes along %s's %s at %.0f cm/s (%.0f into it)"), *Creature->GetName(), *Item->GetName(), *Holder->GetName(), *OtherItem->GetName(), Sliding, Into);
-				}
-			}
-			else
+			const float TheirLength = FMath::Max(OtherItem->GetWeaponLength() * static_cast<float>(Holder->GetActorScale3D().X), 1.f);
+			const float TheirAlong = FMath::Clamp(static_cast<float>(FVector::DotProduct(FVector(Hit.ImpactPoint) - OtherItem->GetGripWorld(), OtherCombat->GetArm(OtherHand).WeaponDir)) / TheirLength, 0.f, 1.f);
+			if (!HearBladesMeet(Hand, Item, OtherItem, Holder, Hit.ImpactPoint, Normal, Relative, MyAlong, TheirAlong, FMath::Max(static_cast<float>(TipMotion.Size()), Into)))
 			{
 				const float MyMass = Item->Weight + ForearmMass;
 				const float TheirMass = OtherItem->Weight + ForearmMass;
-				const FVector Push = TipMotion.GetClampedToMaxSize(AedirClashMaxSpeed) * (MyMass / (MyMass + TheirMass));
-				OtherCombat->ReceiveClash(OtherHand, Push);
-				const float ClashSpeed = FMath::Max(static_cast<float>(TipMotion.Size()), Into);
+				OtherCombat->ReceiveClash(OtherHand, TipMotion.GetClampedToMaxSize(AedirClashMaxSpeed) * (MyMass / (MyMass + TheirMass)));
 				// Struck, this blade too springs a little back off the other, the way it came from.
 				Rebound(Hand, Arm, Normal, Into, Length);
-				if (ClashSpeed > AedirSfxHitMinSpeed && Now - LastClashSoundTime > 0.12)
-				{
-					LastClashSoundTime = Now;
-					// Met near both tips it rings as recorded; nearer their middles and hilts, a little lower.
-					const float TheirLength = FMath::Max(OtherItem->GetWeaponLength() * static_cast<float>(Holder->GetActorScale3D().X), 1.f);
-					const float TheirAlong = FMath::Clamp(static_cast<float>(FVector::DotProduct(FVector(Hit.ImpactPoint) - OtherItem->GetGripWorld(), OtherCombat->GetArm(OtherHand).WeaponDir)) / TheirLength, 0.f, 1.f);
-					const float Pitch = FMath::Lerp(AedirClashBasePitch, 1.f, (MyAlong + TheirAlong) * 0.5f);
-					UAedirSfxSubsystem::Play(this, bWood ? EAedirSfx::WoodHit : EAedirSfx::Clash, Hit.ImpactPoint, FMath::GetRangePct(AedirSfxHitMinSpeed, AedirSfxHitFullSpeed, ClashSpeed), -1.f, bWood ? 1.f : Pitch);
-					UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Clash] %s's %s strikes %s's %s at %.0f cm/s, %.0f%% and %.0f%% along them, pitch %.2f"), *Creature->GetName(), *Item->GetName(), *Holder->GetName(), *OtherItem->GetName(), ClashSpeed, MyAlong * 100.f, TheirAlong * 100.f, Pitch);
-				}
-				// Hard enough, steel on steel strikes sparks.
-				if (!bWood && ClashSpeed > AedirSparkFromSpeed && Now - LastSparkTime > 0.1)
-				{
-					LastSparkTime = Now;
-					AAedirSparkFlash::Spawn(GetWorld(), Hit.ImpactPoint, Normal, FMath::GetRangePct(AedirSparkFromSpeed, AedirSparkFullSpeed, ClashSpeed));
-				}
 			}
 			UE_CLOG(TipMotion.Size() > AedirClashLogSpeed, LogAedir, Log, TEXT("[Clash] %s's %s met %s's %s at %.0f cm/s"), *Creature->GetName(), *Item->GetName(), *Holder->GetName(), *OtherItem->GetName(), TipMotion.Size());
 		}
@@ -1527,6 +1502,181 @@ void UAedirCombatComponent::ResolveHeldCollision(EAedirHand Hand, FAedirArmDynam
 	Arm.WeaponDir = FMath::Lerp(PrevDir, Arm.WeaponDir, Clear).GetSafeNormal();
 	Arm.HandVelocity = FVector::ZeroVector;
 	Arm.WeaponDirSpeed = FVector::ZeroVector;
+}
+
+FVector UAedirCombatComponent::GetHeldPointVelocity(const AAedirItemActor* Item, const FVector& Point) const
+{
+	// How fast a place on a held weapon moves now: between its grip's speed and its tip's, by how far out along it it lies.
+	for (int32 Index = 0; Index < 2; ++Index)
+	{
+		if (BladeSeen[Index].Item.Get() == Item && Item)
+		{
+			const FAedirBladeSeen& Seen = BladeSeen[Index];
+			const float Along = FMath::Clamp(static_cast<float>(FVector::DotProduct(Point - Seen.Grip, (Seen.Tip - Seen.Grip).GetSafeNormal())) / FMath::Max(static_cast<float>(FVector::Dist(Seen.Grip, Seen.Tip)), 1.f), 0.f, 1.f);
+			return FMath::Lerp(Seen.GripVelocity, Seen.TipVelocity, Along);
+		}
+	}
+	return FVector::ZeroVector;
+}
+
+void UAedirCombatComponent::UpdateBladeContacts(float DeltaTime)
+{
+	// Every weapon held is solid to every other one and is heard on the world, wherever and however the hand holds it: its
+	// blade is swept each frame where it really is, from the grip to the point, against the other held weapons and the world.
+	UWorld* World = GetWorld();
+	if (!World || !Creature || DeltaTime <= KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
+	for (int32 Index = 0; Index < 2; ++Index)
+	{
+		const EAedirHand Hand = static_cast<EAedirHand>(Index);
+		const AAedirItemActor* Item = GetHeldItem(Hand);
+		FAedirBladeSeen& Seen = BladeSeen[Index];
+		// The second hand on the same weapon sees it already.
+		if (!Item || Item->ItemClass != EAedirItemClass::Weapon || (Index == 1 && GetHeldItem(EAedirHand::Left) == Item))
+		{
+			Seen = FAedirBladeSeen();
+			continue;
+		}
+		const float Length = Item->GetWeaponLength() * static_cast<float>(Creature->GetActorScale3D().X);
+		const FVector Grip = Item->GetGripWorld();
+		const FVector Tip = Grip + Item->GetActorForwardVector() * Length;
+		if (Seen.Item.Get() != Item)
+		{
+			Seen.Item = Item;
+			Seen.Grip = Grip;
+			Seen.Tip = Tip;
+			Seen.GripVelocity = FVector::ZeroVector;
+			Seen.TipVelocity = FVector::ZeroVector;
+			continue;
+		}
+		Seen.GripVelocity = (Grip - Seen.Grip) / DeltaTime;
+		Seen.TipVelocity = (Tip - Seen.Tip) / DeltaTime;
+		Seen.Grip = Grip;
+		Seen.Tip = Tip;
+
+		FCollisionObjectQueryParams Objects;
+		Objects.AddObjectTypesToQuery(AAedirItemActor::HeldWeaponChannel);
+		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirBladeContacts), false);
+		Params.AddIgnoredActor(Creature);
+		Params.AddIgnoredActor(Item);
+		TArray<AActor*> Carried;
+		Creature->GetAttachedActors(Carried);
+		Params.AddIgnoredActors(Carried);
+		TArray<FHitResult> Hits;
+		World->SweepMultiByObjectType(Hits, Grip + Item->GetActorForwardVector() * AedirBladeGuardCm, Tip, FQuat::Identity, Objects, FCollisionShape::MakeSphere(AedirBladeRadiusCm), Params);
+		for (const FHitResult& Hit : Hits)
+		{
+			AActor* Thing = Hit.GetActor();
+			const FVector Point = Hit.bStartPenetrating || Hit.ImpactPoint.IsZero() ? FVector(Hit.Location) : FVector(Hit.ImpactPoint);
+			const FVector Mine = GetHeldPointVelocity(Item, Point);
+			// Another's weapon: in a hand of its own, or made part of that hand's body.
+			const AAedirItemActor* OtherItem = Cast<AAedirItemActor>(Thing);
+			AAedirCreature* OtherHolder = OtherItem ? OtherItem->Holder.Get() : Cast<AAedirCreature>(Thing);
+			if (!OtherItem && OtherHolder && OtherHolder->Interaction)
+			{
+				const AAedirItemActor* Left = OtherHolder->Interaction->GetHeldItem(EAedirHand::Left);
+				const AAedirItemActor* Right = OtherHolder->Interaction->GetHeldItem(EAedirHand::Right);
+				OtherItem = !Left ? Right : !Right ? Left : (FVector::DistSquared(Left->GetGripWorld(), Point) < FVector::DistSquared(Right->GetGripWorld(), Point) ? Left : Right);
+			}
+			if (OtherItem && OtherHolder && OtherHolder != Creature && OtherItem->IsHeld())
+			{
+				const FVector Theirs = OtherHolder->Combat ? OtherHolder->Combat->GetHeldPointVelocity(OtherItem, Point) : FVector::ZeroVector;
+				const FVector Normal = Hit.ImpactNormal.IsNearlyZero() ? (Mine - Theirs).GetSafeNormal() * -1.f : FVector(Hit.ImpactNormal);
+				const FVector Relative = Mine - Theirs;
+				const float MyAlong = FMath::Clamp(static_cast<float>(FVector::Dist(Point, Grip)) / FMath::Max(Length, 1.f), 0.f, 1.f);
+				const float TheirLength = FMath::Max(OtherItem->GetWeaponLength() * static_cast<float>(OtherHolder->GetActorScale3D().X), 1.f);
+				const float TheirAlong = FMath::Clamp(static_cast<float>(FVector::Dist(Point, OtherItem->GetGripWorld())) / TheirLength, 0.f, 1.f);
+				HearBladesMeet(Hand, Item, OtherItem, OtherHolder, Point, Normal, Relative, MyAlong, TheirAlong, static_cast<float>(Relative.Size()));
+				break;
+			}
+			if (!OtherHolder && !OtherItem && Thing)
+			{
+				const FVector Normal = Hit.ImpactNormal.GetSafeNormal();
+				KnockOnWorld(Item, Hit, FMath::Max(-static_cast<float>(FVector::DotProduct(Mine, Normal)), 0.f));
+				break;
+			}
+		}
+	}
+}
+
+bool UAedirCombatComponent::HearBladesMeet(EAedirHand Hand, const AAedirItemActor* Item, const AAedirItemActor* OtherItem, const AActor* Holder, const FVector& Point, const FVector& Normal, const FVector& Relative, float MyAlong, float TheirAlong, float ClashSpeed)
+{
+	// Two blades meeting: into each other they clash, heard by how hard, a little lower the nearer their middles they met,
+	// with sparks off steel struck hard; still touching and sliding along each other, they scrape. True for a scrape.
+	if (!Item || !OtherItem || !GetWorld())
+	{
+		return false;
+	}
+	const FVector Way = Normal.GetSafeNormal();
+	const float Into = FMath::Max(-static_cast<float>(FVector::DotProduct(Relative, Way)), 0.f);
+	const float Sliding = static_cast<float>(FVector::VectorPlaneProject(Relative, Way).Size());
+	const double Now = GetWorld()->GetTimeSeconds();
+	const bool bStillTouching = LastBladeTouch.Get() == OtherItem && Now - LastBladeTouchTime < AedirScrapeTouchSeconds;
+	LastBladeTouch = OtherItem;
+	LastBladeTouchTime = Now;
+	const bool bScrape = bStillTouching && Into < AedirScrapeMostIntoSpeed && Sliding > AedirScrapeLeastSpeed;
+	const bool bWood = CombatIsWooden(Item) || CombatIsWooden(OtherItem);
+	if (bScrape)
+	{
+		// Steel drawn along steel: heard at its sliding speed, a take every so often while it goes on.
+		if (!bWood && Now - LastScrapeSoundTime > AedirScrapeSoundEverySeconds)
+		{
+			LastScrapeSoundTime = Now;
+			const float SlideShare = FMath::Clamp(FMath::GetRangePct(AedirScrapeLeastSpeed, AedirScrapeFullSpeed, Sliding), 0.f, 1.f);
+			UAedirSfxSubsystem::Play(this, EAedirSfx::MetalScrape, Point, FMath::Lerp(0.4f, 1.f, SlideShare), FMath::Lerp(0.1f, 0.6f, SlideShare));
+			UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Clash] %s's %s scrapes along %s's %s at %.0f cm/s (%.0f into it)"), *Creature->GetName(), *Item->GetName(), *GetNameSafe(Holder), *OtherItem->GetName(), Sliding, Into);
+		}
+		return true;
+	}
+	if (ClashSpeed > AedirSfxHitMinSpeed && Now - LastClashSoundTime > 0.12)
+	{
+		LastClashSoundTime = Now;
+		const float Pitch = FMath::Lerp(AedirClashBasePitch, 1.f, (MyAlong + TheirAlong) * 0.5f);
+		UAedirSfxSubsystem::Play(this, bWood ? EAedirSfx::WoodHit : EAedirSfx::Clash, Point, FMath::GetRangePct(AedirSfxHitMinSpeed, AedirSfxHitFullSpeed, ClashSpeed), -1.f, bWood ? 1.f : Pitch);
+		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Clash] %s's %s strikes %s's %s at %.0f cm/s, %.0f%% and %.0f%% along them, pitch %.2f"), *Creature->GetName(), *Item->GetName(), *GetNameSafe(Holder), *OtherItem->GetName(), ClashSpeed, MyAlong * 100.f, TheirAlong * 100.f, Pitch);
+	}
+	if (!bWood && ClashSpeed > AedirSparkFromSpeed && Now - LastSparkTime > 0.1)
+	{
+		LastSparkTime = Now;
+		AAedirSparkFlash::Spawn(GetWorld(), Point, Way, FMath::GetRangePct(AedirSparkFromSpeed, AedirSparkFullSpeed, ClashSpeed));
+	}
+	// Struck into the other, the hand is thrown a little back off it the way it came, and comes on again: the blade stops
+	// on the other instead of going through it, with the arms posed as with the physics in them.
+	if (Into > AedirClashKnockFromSpeed && Now - LastClashKnockTime > AedirClashKnockEverySeconds)
+	{
+		if (UAedirFistArms* Fists = Creature->FindComponentByClass<UAedirFistArms>())
+		{
+			LastClashKnockTime = Now;
+			Fists->KnockBack(Hand, Way * FMath::Min(Into * AedirClashKnockCmPerSpeed, AedirClashKnockMaxCm));
+		}
+	}
+	return false;
+}
+
+void UAedirCombatComponent::OnHeldPhysicalContact(EAedirHand Hand, const FHitResult& Hit, const AAedirItemActor* OtherItem, const AActor* OtherHolder, const FVector& Relative)
+{
+	// The physics stopped this hand's weapon against another or against the world: heard and seen as the sweep would have it.
+	const AAedirItemActor* Item = GetHeldItem(Hand);
+	if (!Item || Item->ItemClass != EAedirItemClass::Weapon)
+	{
+		return;
+	}
+	const FVector Normal = Hit.ImpactNormal.GetSafeNormal();
+	const float Speed = static_cast<float>(Relative.Size());
+	const float MyLength = FMath::Max(Item->GetWeaponLength() * static_cast<float>(Creature->GetActorScale3D().X), 1.f);
+	const float MyAlong = FMath::Clamp(static_cast<float>(FVector::Dist(FVector(Hit.ImpactPoint), Item->GetGripWorld())) / MyLength, 0.f, 1.f);
+	if (OtherItem)
+	{
+		const float TheirLength = FMath::Max(OtherItem->GetWeaponLength() * static_cast<float>(OtherHolder ? OtherHolder->GetActorScale3D().X : 1.0), 1.f);
+		const float TheirAlong = FMath::Clamp(static_cast<float>(FVector::Dist(FVector(Hit.ImpactPoint), OtherItem->GetGripWorld())) / TheirLength, 0.f, 1.f);
+		HearBladesMeet(Hand, Item, OtherItem, OtherHolder, Hit.ImpactPoint, Normal, Relative, MyAlong, TheirAlong, FMath::Max(-static_cast<float>(FVector::DotProduct(Relative, Normal)), 0.f));
+		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() > 1, LogAedir, Log, TEXT("[Clash] the physics stops %s's %s on %s's %s at %.0f cm/s"), *Creature->GetName(), *Item->GetName(), *GetNameSafe(OtherHolder), *OtherItem->GetName(), Speed);
+		return;
+	}
+	KnockOnWorld(Item, Hit, FMath::Max(-static_cast<float>(FVector::DotProduct(Relative, Normal)), 0.f));
 }
 
 void UAedirCombatComponent::KnockOnWorld(const AAedirItemActor* Item, const FHitResult& Hit, float KnockSpeed)
@@ -4504,6 +4654,7 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 	ObjectParams.AddObjectTypesToQuery(ECC_PhysicsBody);
 	ObjectParams.AddObjectTypesToQuery(ECC_WorldDynamic);
 	ObjectParams.AddObjectTypesToQuery(ECC_WorldStatic);
+	ObjectParams.AddObjectTypesToQuery(AAedirItemActor::HeldWeaponChannel);
 
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirCombatImpact), false);
 	Params.AddIgnoredActor(Creature);

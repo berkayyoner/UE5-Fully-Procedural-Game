@@ -2333,6 +2333,31 @@ void AAedirPlayerCharacter::SpawnEnemy(int32 Count, int32 Armed, float DistanceC
 	RunDevCommand(TEXT("SpawnEnemy"), DistanceCm > 0.f ? FString::Printf(TEXT("%d %d %f"), Count, Armed, DistanceCm) : FString::Printf(TEXT("%d %d"), Count, Armed), true);
 }
 
+void AAedirPlayerCharacter::SpawnArmedEnemy(int32 Count)
+{
+	RunDevCommand(TEXT("SpawnEnemy"), FString::Printf(TEXT("%d 1"), FMath::Max(Count, 1)), true);
+}
+
+void AAedirPlayerCharacter::AI(const FString& OnOff)
+{
+	RunDevCommand(TEXT("AI"), OnOff, true);
+}
+
+void AAedirPlayerCharacter::Freeze()
+{
+	RunDevCommand(TEXT("Freeze"), FString(), true);
+}
+
+void AAedirPlayerCharacter::SetHealth(float Value)
+{
+	RunDevCommand(TEXT("SetHealth"), FString::Printf(TEXT("%f"), Value), true);
+}
+
+void AAedirPlayerCharacter::SetBlood(float Value)
+{
+	RunDevCommand(TEXT("SetBlood"), FString::Printf(TEXT("%f"), Value), true);
+}
+
 void AAedirPlayerCharacter::KillAll()
 {
 	RunDevCommand(TEXT("KillAll"), FString(), true);

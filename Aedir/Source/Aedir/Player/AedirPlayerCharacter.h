@@ -410,6 +410,25 @@ public:
 	UFUNCTION(Exec)
 	void SpawnEnemy(int32 Count, int32 Armed, float DistanceCm = 0.f);
 
+	// Armed bandits facing the player, as many as asked (one by default).
+	UFUNCTION(Exec)
+	void SpawnArmedEnemy(int32 Count = 1);
+
+	// The others wait where they are and fight nobody (0) or go on (1); without a value, the one it is not.
+	UFUNCTION(Exec)
+	void AI(const FString& OnOff = TEXT(""));
+
+	// Holds the body or thing clicked in the console still as it is, where it is; again lets it go.
+	UFUNCTION(Exec)
+	void Freeze();
+
+	// The health or the blood of the one clicked in the console, or else the player's own.
+	UFUNCTION(Exec)
+	void SetHealth(float Value);
+
+	UFUNCTION(Exec)
+	void SetBlood(float Value);
+
 	UFUNCTION(Exec)
 	void KillAll();
 

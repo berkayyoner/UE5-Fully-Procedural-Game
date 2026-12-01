@@ -57,8 +57,8 @@ namespace
 		{ TEXT("/Game/Aedir/Sounds/S_PunchForearm_30"), TEXT("/Game/Aedir/Sounds/S_PunchForearm_60") },
 		// A body struck, or bumping into the ground or another body: the same thud as a fist in the face.
 		{ TEXT("/Game/Aedir/Sounds/S_PunchFace_40") },
-		// A cut into flesh.
-		{ TEXT("/Game/SmallSoundKit/SSKWav/DarkWav/Impact_Guts_Gore_01"), TEXT("/Game/SmallSoundKit/SSKWav/DarkWav/Blood_01") },
+		// An edge cutting into flesh.
+		{ TEXT("/Game/Aedir/Sounds/S_Cut_1"), TEXT("/Game/Aedir/Sounds/S_Cut_2") },
 		// A stab.
 		{ TEXT("/Game/Free_Sounds_Pack/wav/Stab_4-1"), TEXT("/Game/SmallSoundKit/SSKWav/DarkWav/Impact_Guts_Gore_01") },
 		// A bone breaking.

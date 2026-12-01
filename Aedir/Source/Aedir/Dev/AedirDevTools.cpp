@@ -627,6 +627,22 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		Knockdown(Player, Args);
 	}
+	else if (Command == TEXT("SetHealth"))
+	{
+		SetHealthOrBlood(Player, Args, false);
+	}
+	else if (Command == TEXT("SetBlood"))
+	{
+		SetHealthOrBlood(Player, Args, true);
+	}
+	else if (Command == TEXT("AI"))
+	{
+		ToggleAI(Player, Args);
+	}
+	else if (Command == TEXT("Freeze"))
+	{
+		Freeze(Player, Args);
+	}
 	else if (Command == TEXT("FallTest"))
 	{
 		FallTest(Player, Args);
@@ -1117,7 +1133,10 @@ void UAedirDevTools::Help(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(TEXT("Dev commands:"));
 	DevToolsReport(TEXT("  SpawnItem <Id> [hold]: spawn a catalog item in front, or hold it in the right hand"));
 	DevToolsReport(TEXT("  ListItems: print the catalog ids"));
-	DevToolsReport(TEXT("  SpawnEnemy <count 1-6> <armed 0|1>: bandits facing the player"));
+	DevToolsReport(TEXT("  SpawnEnemy <count 1-6> <armed 0|1>: bandits facing the player; SpawnArmedEnemy [count]: armed ones"));
+	DevToolsReport(TEXT("  AI [0|1]: the others wait where they are (0) or move and fight (1); toggles without a value"));
+	DevToolsReport(TEXT("  Freeze: hold the body or thing clicked in the console still where it is; again to let it go"));
+	DevToolsReport(TEXT("  SetHealth <value>, SetBlood <value>: of the one clicked in the console, or else the player's"));
 	DevToolsReport(TEXT("  KillAll: lethal damage to every other creature"));
 	DevToolsReport(TEXT("  SetWeatherType <Sunny|ExtraSunny|Cloudy|Rainy|Stormy|Thunderstorm|Snowy>"));
 	DevToolsReport(TEXT("  Heal: refill health, mana, stamina, hunger and thirst, close wounds"));
@@ -1216,6 +1235,152 @@ void UAedirDevTools::Push(AAedirPlayerCharacter* Player, const FString& Args)
 		Player->Balance->ApplyBalanceImpact(Player->GetActorForwardVector(), Strength);
 		DevToolsReport(FString::Printf(TEXT("Pushed with %.2f. Balance %.2f"), Strength, Player->Balance->GetBalance()));
 	}
+}
+
+void UAedirDevTools::SetHealthOrBlood(AAedirPlayerCharacter* Player, const FString& Args, bool bBlood)
+{
+	const TArray<FString> Tokens = DevToolsTokens(Args);
+	AAedirCreature* Target = Cast<AAedirCreature>(Player->GetConsoleSelection());
+	if (!Target)
+	{
+		Target = Player;
+	}
+	UAedirStatsComponent* Stats = Target->Stats;
+	if (Tokens.IsEmpty() || !Stats)
+	{
+		DevToolsReport(bBlood ? TEXT("Usage: SetBlood <value>: the blood of the one clicked in the console, or else the player's") : TEXT("Usage: SetHealth <value>: the health of the one clicked in the console, or else the player's"));
+		return;
+	}
+	const float Value = FCString::Atof(*Tokens[0]);
+	// Set as a dev sets it: through the god mode and the floors a blow is kept to.
+	const bool bWasGod = Stats->bInvulnerable;
+	Stats->bInvulnerable = false;
+	if (bBlood)
+	{
+		Stats->SetBlood(FMath::Clamp(Value, 0.f, Stats->BloodCapacity));
+	}
+	else
+	{
+		const float Delta = FMath::Clamp(Value, 0.f, Stats->GetMaxHealth()) - Stats->GetHealth();
+		if (Delta > 0.f)
+		{
+			Stats->Heal(Delta);
+		}
+		else if (Delta < 0.f)
+		{
+			Stats->ApplyDamage(-Delta, EAedirHarm::Life);
+		}
+	}
+	Stats->bInvulnerable = bWasGod;
+	DevToolsReport(FString::Printf(TEXT("%s: health %.0f/%.0f, blood %.0f of %.0f"), *Target->GetName(), Stats->GetHealth(), Stats->GetMaxHealth(), Stats->GetBlood(), Stats->BloodCapacity));
+}
+
+void UAedirDevTools::ToggleAI(AAedirPlayerCharacter* Player, const FString& Args)
+{
+	IConsoleVariable* Still = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.NpcStill"));
+	if (!Still)
+	{
+		return;
+	}
+	const TArray<FString> Tokens = DevToolsTokens(Args);
+	const bool bOn = Tokens.IsEmpty() ? Still->GetInt() != 0 : FCString::Atoi(*Tokens[0]) != 0;
+	Still->Set(bOn ? 0 : 1, ECVF_SetByConsole);
+	// Stopped, each one stands where it is now.
+	if (!bOn)
+	{
+		for (TActorIterator<AAedirNpc> It(Player->GetWorld()); It; ++It)
+		{
+			if (UCharacterMovementComponent* Movement = It->GetCharacterMovement())
+			{
+				Movement->StopMovementImmediately();
+			}
+		}
+	}
+	DevToolsReport(bOn ? TEXT("AI on: the others move and fight again") : TEXT("AI off: the others wait where they are"));
+}
+
+namespace
+{
+	// What Freeze holds still: each body's gravity as it was, or a thing's physics, to give back when let go.
+	struct FAedirFrozen
+	{
+		TArray<bool> Gravity;
+		bool bSimulated = false;
+		float Dilation = 1.f;
+	};
+	TMap<TWeakObjectPtr<AActor>, FAedirFrozen> AedirFrozen;
+}
+
+void UAedirDevTools::Freeze(AAedirPlayerCharacter* Player, const FString& Args)
+{
+	AActor* Target = Player->GetConsoleSelection();
+	if (!Target)
+	{
+		DevToolsReport(TEXT("Freeze: click a body or a thing in the console first; Freeze again lets it go"));
+		return;
+	}
+	AedirFrozen.Remove(TWeakObjectPtr<AActor>());
+	AAedirCreature* Body = Cast<AAedirCreature>(Target);
+	USkeletalMeshComponent* Mesh = Body ? Body->GetMesh() : nullptr;
+	UPrimitiveComponent* Thing = Body ? nullptr : Cast<UPrimitiveComponent>(Target->GetRootComponent());
+	if (FAedirFrozen* Was = AedirFrozen.Find(Target))
+	{
+		// Let go: it goes on from just as it is.
+		Target->CustomTimeDilation = Was->Dilation;
+		if (Mesh)
+		{
+			for (int32 Index = 0; Index < Mesh->Bodies.Num() && Index < Was->Gravity.Num(); ++Index)
+			{
+				if (FBodyInstance* Part = Mesh->Bodies[Index])
+				{
+					Part->SetEnableGravity(Was->Gravity[Index]);
+				}
+			}
+			Mesh->bPauseAnims = false;
+		}
+		else if (Thing && Was->bSimulated)
+		{
+			Thing->SetSimulatePhysics(true);
+		}
+		if (UCharacterMovementComponent* Movement = Body ? Body->GetCharacterMovement() : nullptr)
+		{
+			Movement->SetComponentTickEnabled(true);
+		}
+		AedirFrozen.Remove(Target);
+		DevToolsReport(FString::Printf(TEXT("Freeze: %s let go"), *Target->GetName()));
+		return;
+	}
+	FAedirFrozen& Frozen = AedirFrozen.Add(Target);
+	Frozen.Dilation = Target->CustomTimeDilation;
+	if (Mesh)
+	{
+		// Its own time stops, so nothing of it moves the body on (the muscles hold the pose they last had), and its parts are
+		// stopped where they are and kept from falling.
+		Target->CustomTimeDilation = 0.f;
+		Mesh->bPauseAnims = true;
+		for (FBodyInstance* Part : Mesh->Bodies)
+		{
+			Frozen.Gravity.Add(Part ? Part->bEnableGravity : true);
+			if (Part && Part->IsInstanceSimulatingPhysics())
+			{
+				Part->SetEnableGravity(false);
+				Part->SetLinearVelocity(FVector::ZeroVector, false);
+				Part->SetAngularVelocityInRadians(FVector::ZeroVector, false);
+			}
+		}
+		if (UCharacterMovementComponent* Movement = Body->GetCharacterMovement())
+		{
+			Movement->StopMovementImmediately();
+			Movement->SetComponentTickEnabled(false);
+		}
+	}
+	else if (Thing)
+	{
+		Frozen.bSimulated = Thing->IsSimulatingPhysics();
+		Thing->SetSimulatePhysics(false);
+		Target->CustomTimeDilation = 0.f;
+	}
+	DevToolsReport(FString::Printf(TEXT("Freeze: %s held where it is; Freeze again lets it go"), *Target->GetName()));
 }
 
 void UAedirDevTools::Knockdown(AAedirPlayerCharacter* Player, const FString& Args)

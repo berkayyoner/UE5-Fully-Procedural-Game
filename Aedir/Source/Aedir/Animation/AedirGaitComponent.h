@@ -714,10 +714,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	float ClutchBlowMinPush = 180.f;
 
-	// A hurt forearm or hand held by the other hand is brought to it: its wrist to this far before the belly (X), out to its
-	// own side (Y) and up (Z), in cm from the belly bone for a body of size 1.
+	// A hurt forearm or hand held by the other hand is brought to it, held up before the body as a hurt hand is: its wrist to
+	// this far before the belly (X), out to its own side (Y) and up towards the chest (Z), in cm from the belly bone for a
+	// body of size 1.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
-	FVector OwnArmCradle = FVector(24.f, 6.f, -4.f);
+	FVector OwnArmCradle = FVector(30.f, 4.f, 18.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
 	float ClutchFlinchWoundSeverity = 0.25f;

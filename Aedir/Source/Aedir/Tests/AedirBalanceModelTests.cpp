@@ -85,8 +85,8 @@ bool FAedirBalanceModelComLossTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Loss scales with delta seconds"), FMath::IsNearlyEqual(Doubled, 2.f * Large, 0.0001f));
 
 	const float Saturated = UAedirBalanceComponent::ComputeComBalanceLoss(-100.f, 0.1f);
-	TestTrue(TEXT("Loss never exceeds 0.9 per second"), Saturated <= 0.9f * 0.1f + KINDA_SMALL_NUMBER);
-	TestTrue(TEXT("Loss saturates at 0.9 per second beyond 12 cm"), FMath::IsNearlyEqual(Saturated, 0.09f, 0.0001f));
+	TestTrue(TEXT("Loss never exceeds 3 per second"), Saturated <= 3.f * 0.1f + KINDA_SMALL_NUMBER);
+	TestTrue(TEXT("Loss saturates at 3 per second beyond 10 cm"), FMath::IsNearlyEqual(Saturated, 0.3f, 0.0001f));
 
 	return true;
 }

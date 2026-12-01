@@ -1190,7 +1190,27 @@ private:
 	double LastBladeTouchTime = -1.0;
 	double LastScrapeSoundTime = -1.0;
 	double LastSparkTime = -1.0;
+	double LastClashKnockTime = -1.0;
 	void KnockOnWorld(const AAedirItemActor* Item, const FHitResult& Hit, float KnockSpeed);
+	bool HearBladesMeet(EAedirHand Hand, const AAedirItemActor* Item, const AAedirItemActor* OtherItem, const AActor* Holder, const FVector& Point, const FVector& Normal, const FVector& Relative, float MyAlong, float TheirAlong, float ClashSpeed);
+	// Where each hand's weapon was last frame, from its grip to its point, and how fast both ends went.
+	struct FAedirBladeSeen
+	{
+		TWeakObjectPtr<const AAedirItemActor> Item;
+		FVector Grip = FVector::ZeroVector;
+		FVector Tip = FVector::ZeroVector;
+		FVector GripVelocity = FVector::ZeroVector;
+		FVector TipVelocity = FVector::ZeroVector;
+	};
+	FAedirBladeSeen BladeSeen[2];
+	void UpdateBladeContacts(float DeltaTime);
+public:
+	// How fast a place on a weapon held in one of this body's hands moves now.
+	FVector GetHeldPointVelocity(const AAedirItemActor* Item, const FVector& Point) const;
+	// The physics stopped the weapon in this hand against another (OtherItem, held by OtherHolder) or against the world
+	// (none), the two meeting at Relative speed: the clash, the scrape or the knock is heard, and sparks fly off steel.
+	void OnHeldPhysicalContact(EAedirHand Hand, const FHitResult& Hit, const AAedirItemActor* OtherItem, const AActor* OtherHolder, const FVector& Relative);
+private:
 	// Where each hand's edge last opened the skin, on whom and when, so the cut it draws runs on from there.
 	FVector LastSlicePoint[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	TWeakObjectPtr<AActor> LastSliceVictim[2];

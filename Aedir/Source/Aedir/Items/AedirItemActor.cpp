@@ -682,6 +682,11 @@ void AAedirItemActor::SetPassesOwnBody(bool bPasses)
 	if (Mesh && bHeldCollision)
 	{
 		Mesh->SetCollisionResponseToChannel(ECC_PhysicsBody, bPassesOwnBody || bLodged || CVarAedirHeldPassesOwnBody.GetValueOnGameThread() != 0 ? ECR_Ignore : ECR_Block);
+		// Clear of its own body, it becomes part of the hand now.
+		if (!bPassesOwnBody && SettleAlpha >= 1.f)
+		{
+			WeldToHand();
+		}
 	}
 }
 
@@ -1111,6 +1116,7 @@ void AAedirItemActor::SetFreePhysics(bool bFree)
 		bHeldCollision = false;
 		Mesh->SetCollisionResponseToChannel(ECC_Pawn, FreePawnResponse);
 		Mesh->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Block);
+		Mesh->SetCollisionObjectType(ECC_PhysicsBody);
 		Mesh->BodyInstance.SetMaskFilter(0);
 	}
 	bPassesOwnBody = false;
@@ -1135,6 +1141,13 @@ void AAedirItemActor::ApplyHeldCollision(const AAedirCreature* Creature)
 	Mesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	Mesh->BodyInstance.SetMaskFilter(Creature->GetHeldMaskBit());
 	Mesh->SetCollisionResponseToChannel(ECC_PhysicsBody, bPassesOwnBody || bLodged || CVarAedirHeldPassesOwnBody.GetValueOnGameThread() != 0 ? ECR_Ignore : ECR_Block);
+	// A weapon in the hand is of its own kind, and stops on another one in a hand.
+	if (ItemClass == EAedirItemClass::Weapon)
+	{
+		Mesh->SetCollisionObjectType(HeldWeaponChannel);
+		Mesh->SetCollisionResponseToChannel(HeldWeaponChannel, ECR_Block);
+		Mesh->SetNotifyRigidBodyCollision(true);
+	}
 	if (SettleAlpha >= 1.f)
 	{
 		WeldToHand();
@@ -1145,8 +1158,10 @@ void AAedirItemActor::WeldToHand()
 {
 	// Held, the item becomes part of the hand's own body: its weight is in the arm, it stops against a wall or a shield, and
 	// it shoves whatever it meets as hard as the arm behind it.
+	// Not while it is still being drawn up past its own body: made part of the hand there, it lay in the hips and thigh and
+	// the physics threw it, and the whole body with it, out of them. It is made so once it is clear.
 	USceneComponent* Parent = Mesh ? Mesh->GetAttachParent() : nullptr;
-	if (!bHeldCollision || !Parent || Mesh->IsWelded() || CVarAedirWeldHeld.GetValueOnGameThread() == 0)
+	if (!bHeldCollision || !Parent || Mesh->IsWelded() || bPassesOwnBody || CVarAedirWeldHeld.GetValueOnGameThread() == 0)
 	{
 		return;
 	}

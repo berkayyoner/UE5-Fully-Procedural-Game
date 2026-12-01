@@ -680,6 +680,9 @@ private:
 	// Where the grip was in the body's frame as the weapon was drawn, and how far it is pulled out the way it hung.
 	FVector HolsterDrawGripLocal[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	float HolsterDrawPullCm[2] = { 0.f, 0.f };
+	// How much longer a drawn blade may pass its own body while it is not yet clear of it.
+	float DrawClearWait[2] = { 0.f, 0.f };
+	bool IsClearOfOwnBody(const AAedirItemActor* Item) const;
 	FVector HolsterStartLocal[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	int32 HolsterWaistIndex[2] = { INDEX_NONE, INDEX_NONE };
 

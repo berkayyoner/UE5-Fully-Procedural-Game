@@ -193,16 +193,20 @@ namespace
 	constexpr float AedirStepCatchTiredShare = 0.4f;
 	constexpr float ComBalanceSampleIntervalSeconds = 0.1f;
 	constexpr float ComBalanceGroundToleranceCm = 12.f;
+	// A part of a weapon this far or further out from the hand holding it is the weapon, not the hand.
+	constexpr float AedirHeldContactFromHandCm = 9.f;
 	constexpr float ComBalanceTraceUpCm = 20.f;
 	constexpr float ComBalanceTraceDownCm = 40.f;
 	constexpr float ComBalanceHeelOffsetCm = 6.f;
 	constexpr float ComBalanceToeOffsetCm = 6.f;
 	constexpr float ComBalanceFootHalfWidthCm = 4.5f;
-	constexpr float ComBalanceFullLossMarginCm = 12.f;
-	constexpr float ComBalanceMaxLossPerSecond = 0.9f;
-	constexpr float ComBalanceRecoveryMarginCm = -8.f;
+	// The weight past the edge of the feet is a fall begun: the balance goes the faster the further, all of it within a
+	// third of a second at ComBalanceFullLossMarginCm past; from ComBalanceRecoveryMarginCm past the feet hurry after it.
+	constexpr float ComBalanceFullLossMarginCm = 10.f;
+	constexpr float ComBalanceMaxLossPerSecond = 3.f;
+	constexpr float ComBalanceRecoveryMarginCm = -1.f;
 	constexpr float ComBalanceSteadyBalance = 0.9f;
-	constexpr float ComBalanceStaticAllowanceCm = 6.f;
+	constexpr float ComBalanceStaticAllowanceCm = 2.f;
 	constexpr float ComBalanceBendingLowerCm = 5.f;
 	constexpr float ComBalanceMovingSpeedRef = 300.f;
 	constexpr float ComBalanceMovingAllowanceCm = 30.f;
@@ -1691,8 +1695,9 @@ bool UAedirBalanceComponent::GetRecoveryStepRequest(FVector& OutDirectionWorld, 
 		OutUrgency = FMath::Clamp(-SupportMargin / ComBalanceFullLossMarginCm + 0.3f, 0.3f, 1.f);
 		return true;
 	}
-	// A body that is steady and unhurt never reaches with a foot, however the sampled centre of mass sits.
-	if (Balance > ComBalanceSteadyBalance && StaggerSeconds <= 0.f)
+	// A body that is steady and unhurt does not reach with a foot for a weight still over its feet; once past them it is
+	// falling, steady or not, and a foot goes out to catch it.
+	if (Balance > ComBalanceSteadyBalance && StaggerSeconds <= 0.f && SupportMargin >= 0.f)
 	{
 		return false;
 	}
@@ -2067,9 +2072,16 @@ void UAedirBalanceComponent::AddFootSupportPoints(FName FootBone, FName BallBone
 		return;
 	}
 
+	// A foot up on its toes (the rear foot of a fight stance) still stands on them: its ball carries the body, its heel not.
+	bool bOnToes = false;
 	if (FMath::Abs(Foot.Z - GroundPoint.Z) > ComBalanceGroundToleranceCm)
 	{
-		return;
+		FVector UnderBall;
+		if (!TraceGround(Ball + FVector::UpVector * ComBalanceTraceUpCm, Ball - FVector::UpVector * ComBalanceTraceDownCm, UnderBall) || FMath::Abs(Ball.Z - UnderBall.Z) > ComBalanceGroundToleranceCm)
+		{
+			return;
+		}
+		bOnToes = true;
 	}
 
 	// Forward runs from the heel to the ball, flattened onto the ground plane.
@@ -2090,8 +2102,8 @@ void UAedirBalanceComponent::AddFootSupportPoints(FName FootBone, FName BallBone
 	const FVector2D Toe = BallXY + Forward2D * (ComBalanceToeOffsetCm * FootGrowth);
 	const FVector2D HalfWidth = Side2D * (ComBalanceFootHalfWidthCm * FootGrowth);
 
-	OutPoints.Add(Heel + HalfWidth);
-	OutPoints.Add(Heel - HalfWidth);
+	OutPoints.Add((bOnToes ? BallXY : Heel) + HalfWidth);
+	OutPoints.Add((bOnToes ? BallXY : Heel) - HalfWidth);
 	OutPoints.Add(Toe + HalfWidth);
 	OutPoints.Add(Toe - HalfWidth);
 }
@@ -5018,6 +5030,48 @@ void UAedirBalanceComponent::OnCapsuleHit(UPrimitiveComponent* HitComponent, AAc
 
 void UAedirBalanceComponent::OnMeshHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComponent, FVector NormalImpulse, const FHitResult& Hit)
 {
+	// A weapon in a hand is part of the hand's body: met by the physics far enough out from the hand, it is the weapon that
+	// struck, against another one in a hand or against the world, and that is heard.
+	if (const AAedirCreature* Self = Cast<AAedirCreature>(GetOwner()); Self && Self->Combat && Self->Interaction && BodyMesh)
+	{
+		const auto HandSide = [](const FName& Bone) { const FString Name = Bone.ToString(); return Name.StartsWith(TEXT("hand_l")) ? 0 : Name.StartsWith(TEXT("hand_r")) ? 1 : -1; };
+		const int32 Side = HandSide(Hit.MyBoneName);
+		const EAedirHand Hand = Side == 1 ? EAedirHand::Right : EAedirHand::Left;
+		const AAedirItemActor* Mine = Side >= 0 ? Self->Interaction->GetHeldItem(Hand) : nullptr;
+		if (Mine && Mine->ItemClass == EAedirItemClass::Weapon && FVector::Dist(FVector(Hit.ImpactPoint), BodyMesh->GetBoneLocation(Hit.MyBoneName)) > AedirHeldContactFromHandCm)
+		{
+			const AAedirItemActor* OtherItem = nullptr;
+			const AActor* OtherHolder = nullptr;
+			bool bHeard = true;
+			if (const AAedirCreature* OtherBody = Cast<AAedirCreature>(OtherActor))
+			{
+				const int32 OtherSide = HandSide(Hit.BoneName);
+				OtherItem = OtherSide >= 0 && OtherBody->Interaction ? OtherBody->Interaction->GetHeldItem(OtherSide == 1 ? EAedirHand::Right : EAedirHand::Left) : nullptr;
+				if (OtherItem && OtherBody->GetMesh() && FVector::Dist(FVector(Hit.ImpactPoint), OtherBody->GetMesh()->GetBoneLocation(Hit.BoneName)) <= AedirHeldContactFromHandCm)
+				{
+					OtherItem = nullptr;
+				}
+				OtherHolder = OtherBody;
+				// A weapon on a body is a blow, which the blade's own sweep weighs.
+				bHeard = OtherItem != nullptr;
+			}
+			else if (const AAedirItemActor* Thing = Cast<AAedirItemActor>(OtherActor))
+			{
+				OtherItem = Thing->IsHeld() ? Thing : nullptr;
+				OtherHolder = Thing->Holder.Get();
+				bHeard = OtherItem != nullptr;
+			}
+			// Its own other weapon, or the same one in both its hands, is not something it strikes.
+			bHeard = bHeard && OtherHolder != Self && OtherItem != Mine;
+			if (bHeard)
+			{
+				const FBodyInstance* MyPart = BodyMesh->GetBodyInstance(Hit.MyBoneName);
+				const FVector MyVelocity = MyPart ? MyPart->GetUnrealWorldVelocityAtPoint(Hit.ImpactPoint) : FVector::ZeroVector;
+				const FVector OtherVelocity = OtherComponent && OtherComponent->IsSimulatingPhysics(Hit.BoneName) ? OtherComponent->GetPhysicsLinearVelocityAtPoint(Hit.ImpactPoint, Hit.BoneName) : FVector::ZeroVector;
+				Self->Combat->OnHeldPhysicalContact(Hand, Hit, OtherItem, OtherHolder, MyVelocity - OtherVelocity);
+			}
+		}
+	}
 	// A part of the body striking the ground or something fixed hard is hurt by it. What the body itself carries, in a hand,
 	// on its belt or on its way between the two as it is drawn or put away, is not something it strikes.
 	const AAedirItemActor* Carried = Cast<AAedirItemActor>(OtherActor);

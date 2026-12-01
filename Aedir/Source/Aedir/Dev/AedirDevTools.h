@@ -37,6 +37,12 @@ public:
 	static void PrintStats(AAedirPlayerCharacter* Player, const FString& Args);
 	static void Push(AAedirPlayerCharacter* Player, const FString& Args);
 	static void Knockdown(AAedirPlayerCharacter* Player, const FString& Args);
+	// SetHealth <value> / SetBlood <value>: of the one clicked in the console, or else the player's own.
+	static void SetHealthOrBlood(AAedirPlayerCharacter* Player, const FString& Args, bool bBlood);
+	// AI [0|1]: the ones nobody plays wait where they are and fight nobody (0), or go on (1); toggles without a value.
+	static void ToggleAI(AAedirPlayerCharacter* Player, const FString& Args);
+	// Freeze: holds the one clicked in the console (a body or a thing) still as it is now, where it is; again lets it go.
+	static void Freeze(AAedirPlayerCharacter* Player, const FString& Args);
 	static void FallTest(AAedirPlayerCharacter* Player, const FString& Args);
 	static void GaitInfo(AAedirPlayerCharacter* Player, const FString& Args);
 	static void ReachTest(AAedirPlayerCharacter* Player, const FString& Args);

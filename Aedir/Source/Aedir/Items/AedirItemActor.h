@@ -154,6 +154,11 @@ public:
 	// Where the hand closes on the item in the world.
 	FVector GetGripWorld() const;
 
+	// Held, a weapon is of this kind of thing, which nothing in the game but other held weapons and the world stops: two
+	// weapons meet each other, steel on steel, while each passes its holder's body (and every body, where the physics
+	// passes them) as before.
+	static constexpr ECollisionChannel HeldWeaponChannel = ECC_Vehicle;
+
 	// A flat piece worn on the arm, gripped by the bar behind its boss when held.
 	bool IsShield() const;
 
