@@ -30,7 +30,6 @@ namespace
 	constexpr float CatalogPolearmMinLengthCm = 140.f;
 	const FLinearColor CatalogItemSteel(0.55f, 0.57f, 0.6f);
 	const FLinearColor CatalogItemWood(0.36f, 0.22f, 0.12f);
-	const FLinearColor CatalogItemStrap(0.12f, 0.08f, 0.05f);
 
 	// Engine basic shapes are 100 cm across at unit scale.
 	constexpr float CatalogItemShapeCm = 100.f;
@@ -45,12 +44,12 @@ namespace
 	EAedirCatalogShape CatalogItemRootShape(FName Id)
 	{
 		const FString IdText = Id.ToString();
-		if (IdText == TEXT("Bracers") || IdText == TEXT("IronGreaves") || IdText == TEXT("SmallPotionPoison") || IdText == TEXT("SmallPotionBlood"))
+		if (IdText == TEXT("Bracers") || IdText == TEXT("SmallPotionPoison") || IdText == TEXT("SmallPotionBlood"))
 		{
 			return EAedirCatalogShape::Cylinder;
 		}
 
-		if (IdText == TEXT("LeatherCap") || IdText == TEXT("IronHelm") || IdText == TEXT("Boulder"))
+		if (IdText == TEXT("Boulder"))
 		{
 			return EAedirCatalogShape::Sphere;
 		}
@@ -582,14 +581,6 @@ void AAedirCatalogItem::BuildDetails(FName Id)
 		AddDetail(EAedirCatalogShape::Cube, FVector(70.f, 11.f, 0.f), FVector(22.f, 20.f, 1.4f), FRotator::ZeroRotator, CatalogItemSteel);
 		AddDetail(EAedirCatalogShape::Cube, FVector(70.f, -8.f, 0.f), FVector(5.f, 14.f, 1.6f), FRotator::ZeroRotator, CatalogItemSteel);
 		AddDetail(EAedirCatalogShape::Cube, FVector(91.f, 0.f, 0.f), FVector(20.f, 3.f, 1.4f), FRotator::ZeroRotator, CatalogItemSteel);
-	}
-	else if (IdText == TEXT("IronHelm"))
-	{
-		AddDetail(EAedirCatalogShape::Cube, FVector(13.f, 0.f, -2.f), FVector(2.f, 1.2f, 9.f), FRotator::ZeroRotator, CatalogItemSteel);
-	}
-	else if (IdText == TEXT("LeatherArmor"))
-	{
-		AddDetail(EAedirCatalogShape::Cube, FVector(0.f, 0.f, -14.f), FVector(23.f, 37.f, 3.f), FRotator::ZeroRotator, CatalogItemStrap);
 	}
 	else if (IdText == TEXT("IronCuirass"))
 	{

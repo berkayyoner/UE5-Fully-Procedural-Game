@@ -70,16 +70,12 @@ namespace
 		Definitions.Add(CatalogMakeWeapon(TEXT("Halberd"), TEXT("Halberd"), 3.1f, 175.f, EAedirDamageType::Slash, 15.f, true, CatalogWood, FVector(1.75, 0.03, 0.03)));
 
 		// Armor. Pieces are centred on their attach bone.
-		Definitions.Add(CatalogMakeArmor(TEXT("LeatherCap"), TEXT("Leather Cap"), 0.4f, EAedirBodyZone::Head, 0.25f, TEXT("head"), CatalogLeather, FVector(0.24, 0.24, 0.22)));
-		Definitions.Add(CatalogMakeArmor(TEXT("IronHelm"), TEXT("Iron Helm"), 1.6f, EAedirBodyZone::Head, 0.55f, TEXT("head"), CatalogIron, FVector(0.27, 0.27, 0.25)));
-		Definitions.Add(CatalogMakeArmor(TEXT("LeatherArmor"), TEXT("Leather Armor"), 4.0f, EAedirBodyZone::Torso, 0.30f, TEXT("spine_03"), CatalogLeather, FVector(0.22, 0.36, 0.44)));
 		Definitions.Add(CatalogMakeArmor(TEXT("IronCuirass"), TEXT("Iron Cuirass"), 9.0f, EAedirBodyZone::Torso, 0.60f, TEXT("spine_03"), CatalogIron, FVector(0.24, 0.40, 0.50)));
 		Definitions.Add(CatalogMakeArmor(TEXT("Bracers"), TEXT("Bracers"), 1.2f, EAedirBodyZone::Arm, 0.30f, TEXT("lowerarm_l"), CatalogLeather, FVector(0.10, 0.10, 0.24)));
 		Definitions.Add(CatalogMakeArmor(TEXT("LinenShirt"), TEXT("Linen Shirt"), 0.4f, EAedirBodyZone::Torso, 0.05f, TEXT("spine_03"), FLinearColor(0.05f, 0.05f, 0.05f), FVector(0.30, 0.40, 0.06)));
 		Definitions.Add(CatalogMakeArmor(TEXT("LinenShirtWhite"), TEXT("White Linen Shirt"), 0.4f, EAedirBodyZone::Torso, 0.05f, TEXT("spine_03"), FLinearColor(0.80f, 0.77f, 0.70f), FVector(0.30, 0.40, 0.06)));
 		Definitions.Add(CatalogMakeArmor(TEXT("BandagedTrousers"), TEXT("Bandaged Trousers"), 0.7f, EAedirBodyZone::Leg, 0.05f, TEXT("pelvis"), FLinearColor(0.20f, 0.20f, 0.19f), FVector(0.36, 0.30, 0.06)));
 		Definitions.Add(CatalogMakeArmor(TEXT("LeatherShoes"), TEXT("Leather Shoes"), 0.8f, EAedirBodyZone::Leg, 0.05f, TEXT("foot_l"), CatalogLeather, FVector(0.12, 0.28, 0.10)));
-		Definitions.Add(CatalogMakeArmor(TEXT("IronGreaves"), TEXT("Iron Greaves"), 3.5f, EAedirBodyZone::Leg, 0.45f, TEXT("thigh_l"), CatalogIron, FVector(0.13, 0.13, 0.42)));
 
 		// Miscellaneous items.
 		Definitions.Add(CatalogMakeMisc(TEXT("SmallPotionPoison"), TEXT("Small Poison Potion"), EAedirItemClass::Poison, 0.3f, CatalogPoison, FVector(0.07, 0.07, 0.13)));
@@ -392,17 +388,13 @@ namespace
 				}
 			}
 		};
-		SetArmour(TEXT("LeatherCap"), EAedirArmorMaterial::Soft, { TEXT("head") }, true);
-		SetArmour(TEXT("IronHelm"), EAedirArmorMaterial::Plate, { TEXT("head") }, true);
 		SetArmour(TEXT("IronSouthernHelmet"), EAedirArmorMaterial::Plate, { TEXT("head") }, true);
-		SetArmour(TEXT("LeatherArmor"), EAedirArmorMaterial::Soft, { TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"), TEXT("spine_04"), TEXT("spine_05") });
 		SetArmour(TEXT("IronCuirass"), EAedirArmorMaterial::Plate, { TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"), TEXT("spine_04"), TEXT("spine_05") });
 		SetArmour(TEXT("Bracers"), EAedirArmorMaterial::Soft, { TEXT("lowerarm_l"), TEXT("lowerarm_r") });
 		for (const TCHAR* Shirt : { TEXT("LinenShirt"), TEXT("LinenShirtWhite") })
 		{
 			SetArmour(Shirt, EAedirArmorMaterial::Soft, { TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"), TEXT("spine_04"), TEXT("spine_05"), TEXT("clavicle_l"), TEXT("clavicle_r"), TEXT("upperarm_l"), TEXT("upperarm_r"), TEXT("lowerarm_l"), TEXT("lowerarm_r") });
 		}
-		SetArmour(TEXT("IronGreaves"), EAedirArmorMaterial::Plate, { TEXT("calf_l"), TEXT("calf_r") });
 		SetArmour(TEXT("BandagedTrousers"), EAedirArmorMaterial::Soft, { TEXT("pelvis"), TEXT("thigh_l"), TEXT("thigh_r"), TEXT("calf_l"), TEXT("calf_r") });
 		SetArmour(TEXT("LeatherShoes"), EAedirArmorMaterial::Soft, { TEXT("foot_l"), TEXT("foot_r"), TEXT("ball_l"), TEXT("ball_r") });
 		SetArmour(TEXT("RustyShoulders"), EAedirArmorMaterial::Plate, { TEXT("clavicle_l"), TEXT("clavicle_r"), TEXT("upperarm_l"), TEXT("upperarm_r") });

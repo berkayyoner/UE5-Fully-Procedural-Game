@@ -648,12 +648,24 @@ namespace
 	// An edge drawn over bare skin faster than AedirSliceLeastSpeed opens it every AedirSliceStepCm of the way, a cut of
 	// AedirSliceSeverityMinMax by its speed up to AedirSliceFullSpeed (cm/s); a touch more than AedirSliceKeepSeconds after
 	// the last starts a new line. An edge that glances off bare skin opens it as deep as AedirSliceGlanceSeverityMinMax.
-	constexpr float AedirSliceLeastSpeed = 120.f;
-	constexpr float AedirSliceFullSpeed = 900.f;
+	constexpr float AedirSliceLeastSpeed = 320.f;
+	constexpr float AedirSliceFullSpeed = 1200.f;
 	constexpr float AedirSliceStepCm = 2.5f;
 	constexpr double AedirSliceKeepSeconds = 0.3;
-	const FVector2f AedirSliceSeverityMinMax(0.05f, 0.25f);
+	const FVector2f AedirSliceSeverityMinMax(0.02f, 0.2f);
 	const FVector2f AedirSliceGlanceSeverityMinMax(0.12f, 0.35f);
+	// A glancing edge opens the skin only past AedirGlanceCutLeastJoules, as deep as the glance can at AedirGlanceCutFullJoules.
+	constexpr float AedirGlanceCutLeastJoules = 18.f;
+	constexpr float AedirGlanceCutFullJoules = 150.f;
+	// A blade another holds is watched for going through this one while it lies within AedirBladeWatchCm of it, the other
+	// body within AedirBladeWatchReachCm.
+	constexpr float AedirBladeWatchCm = 40.f;
+	// A held weapon is heard on the world as it first strikes a thing, again once it has been off it AedirWorldTouchGapSeconds,
+	// faster across than AedirWorldKnockLeastSpeed cm/s, at most every AedirWorldKnockEverySeconds.
+	constexpr double AedirWorldTouchGapSeconds = 0.12;
+	constexpr float AedirWorldKnockLeastSpeed = 120.f;
+	constexpr double AedirWorldKnockEverySeconds = 0.08;
+	constexpr float AedirBladeWatchReachCm = 400.f;
 	constexpr float AedirSfxHitMinSpeed = 250.f;
 	constexpr float AedirSfxHitFullSpeed = 1500.f;
 	// Two blades that stay touching while they slide along each other faster than AedirScrapeLeastSpeed and come into
@@ -727,7 +739,7 @@ namespace
 	constexpr float AedirAIBackOffInput = 0.85f;
 	// Room kept between the bodies, armed and bare-handed, and how wide the band is in which it neither closes nor gives way.
 	constexpr float AedirAIArmedRoomCm = 30.f;
-	constexpr float AedirAIUnarmedRoomCm = 4.f;
+	constexpr float AedirAIUnarmedRoomCm = 16.f;
 	// Bare-handed, a blow is begun only this far past the arm's reach, and the body steps in with it at this much of a walk
 	// while it is drawn back and thrown, as long as it is further off than this.
 	constexpr float AedirAIFistStrikeSlackCm = 6.f;
@@ -736,6 +748,10 @@ namespace
 	constexpr float AedirAIFistStepInShare = 1.f;
 	// Further than this past where it fights from, it closes in at a run.
 	constexpr float AedirAIPressRunCm = 60.f;
+	// Walking up to where it means to stand, it comes on no faster than AedirAIArriveRate times the way still to go (per
+	// second) and AedirAIArriveLeastSpeed cm/s more.
+	constexpr float AedirAIArriveRate = 2.5f;
+	constexpr float AedirAIArriveLeastSpeed = 35.f;
 	constexpr float AedirAIKeepBandCm = 15.f;
 	// A bare fist: how long a hook or an uppercut is drawn, a jab barely; how long the throw lasts and the fist comes back.
 	constexpr float AedirAIFistWindupSeconds = 0.22f;
@@ -1536,7 +1552,7 @@ void UAedirCombatComponent::UpdateBladeContacts(float DeltaTime)
 	for (int32 Index = 0; Index < 2; ++Index)
 	{
 		const EAedirHand Hand = static_cast<EAedirHand>(Index);
-		const AAedirItemActor* Item = GetHeldItem(Hand);
+		AAedirItemActor* Item = GetHeldItem(Hand);
 		FAedirBladeSeen& Seen = BladeSeen[Index];
 		// The second hand on the same weapon sees it already.
 		if (!Item || Item->ItemClass != EAedirItemClass::Weapon || (Index == 1 && GetHeldItem(EAedirHand::Left) == Item))
@@ -1544,6 +1560,8 @@ void UAedirCombatComponent::UpdateBladeContacts(float DeltaTime)
 			Seen = FAedirBladeSeen();
 			continue;
 		}
+		// Solid in the hand: part of the hand's body, or another's blade would go through it.
+		Item->KeepWeldedToHand();
 		const float Length = Item->GetWeaponLength() * static_cast<float>(Creature->GetActorScale3D().X);
 		const FVector Grip = Item->GetGripWorld();
 		const FVector Tip = Grip + Item->GetActorForwardVector() * Length;
@@ -1556,14 +1574,19 @@ void UAedirCombatComponent::UpdateBladeContacts(float DeltaTime)
 			Seen.TipVelocity = FVector::ZeroVector;
 			continue;
 		}
+		Seen.CameGripVelocity = Seen.GripVelocity;
+		Seen.CameTipVelocity = Seen.TipVelocity;
 		Seen.GripVelocity = (Grip - Seen.Grip) / DeltaTime;
 		Seen.TipVelocity = (Tip - Seen.Tip) / DeltaTime;
 		Seen.Grip = Grip;
 		Seen.Tip = Tip;
+		WatchBladeThrough(Seen, Item, Grip, Tip);
 
 		FCollisionObjectQueryParams Objects;
 		Objects.AddObjectTypesToQuery(AAedirItemActor::HeldWeaponChannel);
 		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+		Objects.AddObjectTypesToQuery(ECC_PhysicsBody);
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirBladeContacts), false);
 		Params.AddIgnoredActor(Creature);
 		Params.AddIgnoredActor(Item);
@@ -1604,14 +1627,79 @@ void UAedirCombatComponent::UpdateBladeContacts(float DeltaTime)
 				HearBladesMeet(Hand, Item, OtherItem, OtherHolder, Point, Normal, Relative, MyAlong, TheirAlong, static_cast<float>(Relative.Size()));
 				break;
 			}
-			if (!OtherHolder && !OtherItem && Thing)
+			// The world, or a thing lying loose in it: heard as it is first struck, by how fast the blade came across into
+			// it there. The blade is swept along itself, so the touch's own normal mostly lies along the blade and says
+			// nothing of how it came in.
+			if (!OtherHolder && Thing && (!OtherItem || !OtherItem->GetAttachParentActor()))
 			{
-				const FVector Normal = Hit.ImpactNormal.GetSafeNormal();
-				KnockOnWorld(Item, Hit, FMath::Max(-static_cast<float>(FVector::DotProduct(Mine, Normal)), 0.f));
+				const double Now = World->GetTimeSeconds();
+				const bool bNewTouch = Seen.WorldThing.Get() != Thing || Now - Seen.WorldTouchTime > AedirWorldTouchGapSeconds;
+				Seen.WorldThing = Thing;
+				Seen.WorldTouchTime = Now;
+				// Stopped on it already this frame by the physics, the blade struck it as fast as it came the frame before.
+				const float Along = FMath::Clamp(static_cast<float>(FVector::Dist(Point, Grip)) / FMath::Max(Length, 1.f), 0.f, 1.f);
+				const FVector Came = FMath::Lerp(Seen.CameGripVelocity, Seen.CameTipVelocity, Along);
+				const float Across = static_cast<float>(FMath::Max(FVector::VectorPlaneProject(Mine, Item->GetActorForwardVector()).Size(), FVector::VectorPlaneProject(Came, Item->GetActorForwardVector()).Size()));
+				UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() > 1, LogAedir, Log, TEXT("[Knock] %s's %s touches %s at %.0f cm/s across%s"), *Creature->GetName(), *Item->GetName(), *Thing->GetName(), Across, bNewTouch ? TEXT(", newly") : TEXT(""));
+				if (bNewTouch)
+				{
+					KnockOnWorld(Item, Hit, Across);
+				}
 				break;
 			}
 		}
 	}
+}
+
+void UAedirCombatComponent::WatchBladeThrough(FAedirBladeSeen& Seen, const AAedirItemActor* Item, const FVector& Grip, const FVector& Tip)
+{
+	// The nearest blade held by another close by, crossing this one: which side of it this one is on, square to both.
+	const FVector Mine = (Tip - Grip).GetSafeNormal();
+	const AAedirItemActor* Nearest = nullptr;
+	float NearestSide = 0.f;
+	float NearestCm = AedirBladeWatchCm;
+	for (TActorIterator<AAedirCreature> It(GetWorld()); It; ++It)
+	{
+		AAedirCreature* Other = *It;
+		if (Other == Creature || !Other->Interaction || FVector::DistSquared(Other->GetActorLocation(), Creature->GetActorLocation()) > FMath::Square(AedirBladeWatchReachCm))
+		{
+			continue;
+		}
+		for (const EAedirHand OtherHand : { EAedirHand::Left, EAedirHand::Right })
+		{
+			const AAedirItemActor* OtherItem = Other->Interaction->GetHeldItem(OtherHand);
+			if (!OtherItem || OtherItem->ItemClass != EAedirItemClass::Weapon)
+			{
+				continue;
+			}
+			const FVector OtherGrip = OtherItem->GetGripWorld();
+			const FVector OtherTip = OtherGrip + OtherItem->GetActorForwardVector() * (OtherItem->GetWeaponLength() * static_cast<float>(Other->GetActorScale3D().X));
+			const FVector Across = FVector::CrossProduct(Mine, (OtherTip - OtherGrip).GetSafeNormal());
+			if (Across.Size() < AedirBladeCrossLeastSine)
+			{
+				continue;
+			}
+			FVector OnMine, OnTheirs;
+			FMath::SegmentDistToSegmentSafe(Grip, Tip, OtherGrip, OtherTip, OnMine, OnTheirs);
+			// Only where both blades go on past the place they are nearest: round a point, a blade only goes by.
+			const bool bInside = FVector::Dist(OnMine, Grip) > 1.f && FVector::Dist(OnMine, Tip) > 1.f && FVector::Dist(OnTheirs, OtherGrip) > 1.f && FVector::Dist(OnTheirs, OtherTip) > 1.f;
+			const float Cm = static_cast<float>(FVector::Dist(OnMine, OnTheirs));
+			if (bInside && Cm < NearestCm)
+			{
+				NearestCm = Cm;
+				Nearest = OtherItem;
+				NearestSide = static_cast<float>(FVector::DotProduct(OnTheirs - OnMine, Across.GetSafeNormal()));
+			}
+		}
+	}
+	if (Nearest && Seen.Watched.Get() == Nearest && NearestSide * Seen.WatchedSide < 0.f)
+	{
+		++BladesThroughCount;
+		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[BladeThrough] %s's %s went through %s (%.1f cm one side, %.1f the other); %d so far; welded %d/%d, solid %d/%d"), *Creature->GetName(), *Item->GetName(), *Nearest->GetName(), Seen.WatchedSide, NearestSide, BladesThroughCount,
+			Item->Mesh && Item->Mesh->IsWelded() ? 1 : 0, Nearest->Mesh && Nearest->Mesh->IsWelded() ? 1 : 0, Item->Mesh ? static_cast<int32>(Item->Mesh->GetCollisionEnabled()) : -1, Nearest->Mesh ? static_cast<int32>(Nearest->Mesh->GetCollisionEnabled()) : -1);
+	}
+	Seen.Watched = Nearest;
+	Seen.WatchedSide = NearestSide;
 }
 
 bool UAedirCombatComponent::HearBladesMeet(EAedirHand Hand, const AAedirItemActor* Item, const AAedirItemActor* OtherItem, const AActor* Holder, const FVector& Point, const FVector& Normal, const FVector& Relative, float MyAlong, float TheirAlong, float ClashSpeed)
@@ -1698,13 +1786,14 @@ void UAedirCombatComponent::KnockOnWorld(const AAedirItemActor* Item, const FHit
 {
 	// Steel on wood, stone, the ground or anything fixed is heard by how hard it struck, the take made for that speed; a
 	// wooden weapon knocks as wood, a blade on a wooden thing chops into it.
-	if (!Item || KnockSpeed <= AedirSfxHitMinSpeed || GetWorld()->GetTimeSeconds() - LastClashSoundTime <= 0.15)
+	if (!Item || KnockSpeed <= AedirWorldKnockLeastSpeed || GetWorld()->GetTimeSeconds() - LastWorldKnockTime <= AedirWorldKnockEverySeconds)
 	{
 		return;
 	}
-	LastClashSoundTime = GetWorld()->GetTimeSeconds();
+	LastWorldKnockTime = GetWorld()->GetTimeSeconds();
 	const bool bWoodenThing = Hit.GetActor() && (Hit.GetActor()->GetName().Contains(TEXT("Wood")) || Hit.GetActor()->GetName().Contains(TEXT("Log")) || Hit.GetActor()->GetName().Contains(TEXT("Tree")));
-	const float Hard = FMath::Clamp(FMath::GetRangePct(AedirSfxHitMinSpeed, AedirSfxHitFullSpeed, KnockSpeed), 0.f, 1.f);
+	const float Hard = FMath::Clamp(FMath::GetRangePct(AedirWorldKnockLeastSpeed, AedirSfxHitFullSpeed, KnockSpeed), 0.f, 1.f);
+	UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Knock] %s's %s knocks on %s at %.0f cm/s"), *Creature->GetName(), *Item->GetName(), *GetNameSafe(Hit.GetActor()), KnockSpeed);
 	if (CombatIsWooden(Item))
 	{
 		UAedirSfxSubsystem::Play(this, EAedirSfx::WoodHit, Hit.ImpactPoint, Hard);
@@ -5026,7 +5115,12 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		const bool bMetalOver = Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft;
 		if (bGlance && Landed == EAedirDamageType::Slash && !bMetalOver)
 		{
-			Victim->Wounds->AddSlice(Bone, Hit.ImpactPoint, Hit.ImpactNormal, FMath::Lerp(AedirSliceGlanceSeverityMinMax.X, AedirSliceGlanceSeverityMinMax.Y, FMath::Clamp(CutShare / AedirCutGlanceShare, 0.f, 1.f)) * ArmorFactor, TipVelocity, RelativeSpeed);
+			// As deep as the blow was hard: a light touch of the edge only marks the skin, or not at all.
+			const float Hard = FMath::SmoothStep(AedirGlanceCutLeastJoules, AedirGlanceCutFullJoules, Energy);
+			if (Hard > 0.f)
+			{
+				Victim->Wounds->AddSlice(Bone, Hit.ImpactPoint, Hit.ImpactNormal, FMath::Lerp(AedirSliceGlanceSeverityMinMax.X, AedirSliceGlanceSeverityMinMax.Y, FMath::Clamp(CutShare / AedirCutGlanceShare, 0.f, 1.f)) * Hard * ArmorFactor, TipVelocity, RelativeSpeed);
+			}
 		}
 		else
 		{
@@ -5392,6 +5486,7 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 	const float BodiesApart = (Creature->GetCapsuleComponent()->GetScaledCapsuleRadius() + (AITarget->GetCapsuleComponent() ? AITarget->GetCapsuleComponent()->GetScaledCapsuleRadius() : 0.f))
 		+ (bArmed ? AedirAIArmedRoomCm : AedirAIUnarmedRoomCm) * Scale;
 	// It keeps at a fist's reach bare-handed, at its weapon's reach armed; out of breath it backs off further to rest.
+	AIBodiesApartCm = BodiesApart;
 	const float FightAt = FMath::Max(bArmed ? Reach * AIWeaponStandOffShare : AIFistStandOffCm * Scale, BodiesApart);
 	if (Creature->Stats)
 	{
@@ -5409,20 +5504,25 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 	}
 	UpdateAITactic(DeltaTime, Distance, bArmed);
 	const bool bPressing = AITactic == EAedirAITactic::Press;
-	const float KeepAt = FightAt + (bAIResting ? AIRestBackOffCm * Scale : 0.f) + (bPressing ? 0.f : AITacticOffCm * Scale);
+	// Bare-handed and done waiting for the next blow, it steps right in to where the fist is thrown from instead of waiting
+	// to drift there; armed it comes in to strike only then, and waits out beyond the foe's reach the rest of the time.
+	const bool bReadyToThrow = bFistArms && !bAIResting && bPressing && AIMousePhase == 0 && AIMouseTimer >= AIMouseWait;
+	float KeepAt = FightAt + (bAIResting ? AIRestBackOffCm * Scale : 0.f) + (bPressing ? 0.f : AITacticOffCm * Scale);
+	if (bArmed && !bReadyToThrow && AIMousePhase == 0)
+	{
+		KeepAt = FMath::Max(KeepAt, Reach * AIArmedWaitShare);
+	}
 	if (CVarAedirHitLog.GetValueOnGameThread() != 0 && GetWorld() && GetWorld()->GetTimeSeconds() >= NextAIKeepLogTime)
 	{
 		NextAIKeepLogTime = GetWorld()->GetTimeSeconds() + 0.5;
 		const UAedirFistArms* GuardFists = Creature->FindComponentByClass<UAedirFistArms>();
-		UE_LOG(LogAedir, Log, TEXT("[NpcKeep] %s is %.0f cm from %s, keeps %.0f, %s, stamina %.0f%%%s, guard %d%d, crouched %d"), *Creature->GetName(), Distance, *AITarget->GetName(), KeepAt, bArmed ? *GetNameSafe(Weapon) : TEXT("bare-handed"),
+		UE_LOG(LogAedir, Log, TEXT("[NpcKeep] %s is %.0f cm from %s, keeps %.0f (bodies %.0f), %s, stamina %.0f%%%s, guard %d%d, crouched %d"), *Creature->GetName(), Distance, *AITarget->GetName(), KeepAt, BodiesApart, bArmed ? *GetNameSafe(Weapon) : TEXT("bare-handed"),
 			Creature->Stats ? Creature->Stats->GetStaminaFraction() * 100.f : 0.f, bAIResting ? TEXT(", resting") : TEXT(""),
 			GuardFists && GuardFists->IsButtonHeld(EAedirHand::Left) ? 1 : IsGuardActive(EAedirHand::Left) ? 1 : 0, GuardFists && GuardFists->IsButtonHeld(EAedirHand::Right) ? 1 : IsGuardActive(EAedirHand::Right) ? 1 : 0, Creature->bIsCrouched ? 1 : 0);
 	}
 	const float Band = AIStandOffBandCm * Scale;
-	// Bare-handed and done waiting for the next blow, it steps right in to where the fist is thrown from instead of waiting
-	// to drift there.
-	const bool bReadyToThrow = bFistArms && !bArmed && !bAIResting && bPressing && AIMousePhase == 0 && AIMouseTimer >= AIMouseWait;
-	const float CloseInPast = bReadyToThrow ? (AIFistStrikeInCm + AedirAIFistStrikeSlackCm - 2.f) * Scale : KeepAt + Band;
+	// Never into the foe's own body to throw it: the fist goes from where the two bodies only just keep apart.
+	const float CloseInPast = bReadyToThrow ? (bArmed ? Reach : FMath::Max((FMath::Max(AIFistThrowFromCm, AIFistStrikeInCm + AedirAIFistStrikeSlackCm) - 2.f) * Scale, BodiesApart)) : KeepAt + Band;
 	AIOutOfReachSeconds = Distance > KeepAt + Band + AedirAIPressRunCm * Scale ? AIOutOfReachSeconds + DeltaTime : 0.f;
 	if (Distance > CloseInPast)
 	{
@@ -5432,10 +5532,17 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 		const bool bFoeKeepsOff = AIOutOfReachSeconds >= AIRunAfterOutOfReachSeconds;
 		Creature->SetWantsToRun(!bAIResting && Distance > CloseInPast + AedirAIPressRunCm * Scale && (bFar || bFoeKeepsOff));
 		Creature->WalkTowards(TargetLocation, DeltaTime, AedirAITurnSpeed);
+		// Coming up to where it means to stand it slows, so it arrives there instead of walking on past it into the foe.
+		BrakeAIClosing(TargetLocation, (Distance - CloseInPast) * AedirAIArriveRate + AedirAIArriveLeastSpeed * Scale);
 	}
 	else
 	{
 		Creature->TurnBodyTo(FacingYaw, DeltaTime, AedirAITurnSpeed);
+		// Where it means to stand, it stands: not drifting on into the foe between its blows.
+		if (!bReadyToThrow && AIMousePhase == 0)
+		{
+			BrakeAIClosing(TargetLocation, 0.f);
+		}
 		if (Distance < KeepAt - Band * 0.6f && !bAITargetDown && !bReadyToThrow && (AIMousePhase == 0 || bArmed))
 		{
 			Creature->AddMovementInput(Creature->GetActorForwardVector(), -AedirAIBackOffInput * FMath::Clamp((KeepAt - Distance) / Band + 0.4f, 0.f, 1.f));
@@ -5445,6 +5552,13 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 		{
 			Creature->AddMovementInput(Creature->GetActorRightVector(), AICircleInput * AICircleSide);
 		}
+	}
+	// Closer than the two bodies keep apart it gives ground whatever else it is doing, and its feet no longer carry it on
+	// into the other: it walks up to a foe, not onto one.
+	if (Distance < BodiesApart && !bAITargetDown && Distance > KINDA_SMALL_NUMBER)
+	{
+		Creature->AddMovementInput(-(TargetLocation - OwnerLocation).GetSafeNormal2D(), FMath::Clamp((BodiesApart - Distance) / FMath::Max(Band, 1.f) + 0.5f, 0.f, 1.f));
+		BrakeAIClosing(TargetLocation, 0.f);
 	}
 	KeepFromFriends(Reach, bArmed);
 	// Resting it keeps its guard up and lays hold of no one; it strikes only a foe who has come within reach, and only once
@@ -5472,6 +5586,23 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 	else
 	{
 		UpdateAIFistStrike(Distance, Reach, DeltaTime);
+	}
+}
+
+void UAedirCombatComponent::BrakeAIClosing(const FVector& Toward, float MostSpeed)
+{
+	// Its feet carry it toward the foe no faster than this; what they carry it aside or away is left as it is.
+	UCharacterMovementComponent* Movement = Creature ? Creature->GetCharacterMovement() : nullptr;
+	if (!Movement || !Movement->IsMovingOnGround())
+	{
+		return;
+	}
+	const FVector Way = (Toward - Creature->GetActorLocation()).GetSafeNormal2D();
+	const float Closing = static_cast<float>(FVector::DotProduct(Movement->Velocity, Way));
+	const float Most = FMath::Max(MostSpeed, 0.f);
+	if (Closing > Most)
+	{
+		Movement->Velocity -= Way * (Closing - Most);
 	}
 }
 
@@ -5760,7 +5891,8 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 		}
 	}
 	// A fist is thrown stepping in to it.
-	if (!bArmed && AIMousePhase >= 1 && AIMousePhase <= 3 && Distance > AIFistStrikeInCm * AedirAIFistStepInShare * static_cast<float>(Creature->GetActorScale3D().X))
+	const float StepInTo = FMath::Max(AIFistStrikeInCm * AedirAIFistStepInShare * static_cast<float>(Creature->GetActorScale3D().X), AIBodiesApartCm);
+	if (!bArmed && AIMousePhase >= 1 && AIMousePhase <= 3 && Distance > StepInTo)
 	{
 		Creature->AddMovementInput(Creature->GetActorForwardVector(), AedirAIFistStepInput);
 	}
@@ -5821,7 +5953,7 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 		{
 			UE_LOG(LogAedir, Log, TEXT("[NpcWait] %s is ready but holds: tired %d, a friend in the way %d, %.0f cm off"), *Creature->GetName(), bTired ? 1 : 0, bAIFriendInWay ? 1 : 0, Distance);
 		}
-		const float StrikeFrom = bArmed ? Reach + AedirAIContactRange * 0.25f : (AIFistStrikeInCm + AedirAIFistStrikeSlackCm) * static_cast<float>(Creature->GetActorScale3D().X);
+		const float StrikeFrom = bArmed ? Reach + AedirAIContactRange * 0.25f : FMath::Max(AIFistThrowFromCm, AIFistStrikeInCm + AedirAIFistStrikeSlackCm) * static_cast<float>(Creature->GetActorScale3D().X);
 		// A foe running in is met as it comes: the fist thrown so it lands as the foe arrives, not after it has struck first.
 		bool bCounter = false;
 		if (AITarget && !bAITargetDown && !bTired && Distance > StrikeFrom * 0.6f)

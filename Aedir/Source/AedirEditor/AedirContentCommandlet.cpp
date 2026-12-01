@@ -129,59 +129,71 @@ namespace
 	{
 		constexpr int32 Width = 128;
 		constexpr int32 Height = 256;
-		// A right foot's print, as its outline is drawn: across from its middle and down from the toe end, both as shares of
-		// its length (26 of the 28 cm the print covers, 12 across), the toes at the top and the arch narrowing the inner side
-		// on the left. It presses in all over, softly at the edge, deepest under the ball and the heel.
-		static const FVector2f Outline[] = {
-			{ -0.055f, 0.000f }, { -0.102f, 0.035f }, { -0.147f, 0.071f }, { -0.157f, 0.106f }, { -0.169f, 0.143f }, { -0.181f, 0.177f },
-			{ -0.189f, 0.214f }, { -0.193f, 0.248f }, { -0.198f, 0.285f }, { -0.193f, 0.320f }, { -0.189f, 0.356f }, { -0.183f, 0.391f },
-			{ -0.173f, 0.428f }, { -0.161f, 0.462f }, { -0.147f, 0.499f }, { -0.134f, 0.536f }, { -0.126f, 0.570f }, { -0.112f, 0.607f },
-			{ -0.114f, 0.642f }, { -0.120f, 0.678f }, { -0.132f, 0.713f }, { -0.147f, 0.749f }, { -0.159f, 0.784f }, { -0.167f, 0.821f },
-			{ -0.170f, 0.855f }, { -0.166f, 0.892f }, { -0.152f, 0.927f }, { -0.122f, 0.963f }, { -0.065f, 1.000f }, { -0.014f, 1.000f },
-			{ 0.047f, 0.963f }, { 0.071f, 0.927f }, { 0.086f, 0.892f }, { 0.094f, 0.855f }, { 0.096f, 0.821f }, { 0.100f, 0.784f },
-			{ 0.100f, 0.749f }, { 0.104f, 0.713f }, { 0.110f, 0.678f }, { 0.118f, 0.642f }, { 0.128f, 0.607f }, { 0.141f, 0.570f },
-			{ 0.153f, 0.536f }, { 0.167f, 0.499f }, { 0.177f, 0.462f }, { 0.185f, 0.428f }, { 0.191f, 0.391f }, { 0.194f, 0.356f },
-			{ 0.194f, 0.320f }, { 0.193f, 0.285f }, { 0.190f, 0.248f }, { 0.184f, 0.214f }, { 0.171f, 0.177f }, { 0.158f, 0.143f },
-			{ 0.138f, 0.106f }, { 0.110f, 0.071f }, { 0.073f, 0.035f }, { -0.029f, 0.000f },
-		};
+		// A bare right foot's print, toes at the top and the inner side on the left, across from its middle and down from the
+		// toe end in shares of its length (26 of the 28 cm the print covers, 12 across): the heel, the outer edge of the foot
+		// running up from it, the ball across the front, and the five toes on their own before it. The arch on the inner side
+		// does not touch the ground. Each part is a shape whose distance from its edge is known; the sole is them run softly
+		// into each other, and it presses in deepest under the heel, the ball and the big toe, softly at its edge.
 		constexpr float FootLengthCm = 26.f;
 		constexpr float PrintWidthCm = 12.f;
 		constexpr float PrintLengthCm = 28.f;
-		constexpr float EdgeSoftCm = 0.8f;
+		constexpr float EdgeSoftCm = 0.9f;
+		const auto Ellipse = [](const FVector2f& At, const FVector2f& Middle, const FVector2f& Radius)
+		{
+			const FVector2f Scaled((At.X - Middle.X) / Radius.X, (At.Y - Middle.Y) / Radius.Y);
+			return (Scaled.Size() - 1.f) * FMath::Min(Radius.X, Radius.Y);
+		};
+		const auto Capsule = [](const FVector2f& At, const FVector2f& From, const FVector2f& To, float Radius)
+		{
+			const FVector2f Along = To - From;
+			const float Share = FMath::Clamp(FVector2f::DotProduct(At - From, Along) / FMath::Max(Along.SizeSquared(), KINDA_SMALL_NUMBER), 0.f, 1.f);
+			return (At - (From + Along * Share)).Size() - Radius;
+		};
+		const auto SoftMin = [](float A, float B, float Soft)
+		{
+			const float H = FMath::Max(Soft - FMath::Abs(A - B), 0.f) / Soft;
+			return FMath::Min(A, B) - H * H * Soft * 0.25f;
+		};
+		struct FToe
+		{
+			FVector2f Middle;
+			FVector2f Radius;
+		};
+		static const FToe Toes[] = {
+			{ { -0.108f, 0.128f }, { 0.060f, 0.076f } },
+			{ { -0.026f, 0.128f }, { 0.036f, 0.044f } },
+			{ { 0.034f, 0.150f }, { 0.033f, 0.040f } },
+			{ { 0.085f, 0.180f }, { 0.030f, 0.036f } },
+			{ { 0.128f, 0.218f }, { 0.027f, 0.032f } },
+		};
 
 		TArray<uint8> Pixels;
 		Pixels.SetNumZeroed(Width * Height);
 		OutPress.SetNumZeroed(Width * Height);
 		FRandomStream Random(7);
-		const int32 Count = UE_ARRAY_COUNT(Outline);
 		for (int32 Y = 0; Y < Height; ++Y)
 		{
 			for (int32 X = 0; X < Width; ++X)
 			{
 				// Where this texel is on the foot, in shares of its length.
 				const FVector2f At(((X + 0.5f) / Width - 0.5f) * PrintWidthCm / FootLengthCm, ((Y + 0.5f) / Height * PrintLengthCm - (PrintLengthCm - FootLengthCm) * 0.5f) / FootLengthCm);
-				bool bInside = false;
-				float Nearest = BIG_NUMBER;
-				for (int32 Index = 0; Index < Count; ++Index)
+				const float HeelEdge = Ellipse(At, { 0.005f, 0.855f }, { 0.108f, 0.125f });
+				const float OuterEdge = Capsule(At, { 0.06f, 0.8f }, { 0.095f, 0.42f }, 0.072f);
+				const float BallEdge = Capsule(At, { -0.1f, 0.305f }, { 0.115f, 0.35f }, 0.088f);
+				float Nearest = SoftMin(SoftMin(HeelEdge, OuterEdge, 0.12f), BallEdge, 0.14f);
+				for (const FToe& Toe : Toes)
 				{
-					const FVector2f A = Outline[Index];
-					const FVector2f B = Outline[(Index + 1) % Count];
-					if ((A.Y > At.Y) != (B.Y > At.Y) && At.X < (B.X - A.X) * (At.Y - A.Y) / (B.Y - A.Y) + A.X)
-					{
-						bInside = !bInside;
-					}
-					const FVector2f Along = B - A;
-					const float Share = FMath::Clamp(FVector2f::DotProduct(At - A, Along) / FMath::Max(Along.SizeSquared(), KINDA_SMALL_NUMBER), 0.f, 1.f);
-					Nearest = FMath::Min(Nearest, (At - (A + Along * Share)).Size());
+					Nearest = FMath::Min(Nearest, Ellipse(At, Toe.Middle, Toe.Radius));
 				}
-				if (!bInside)
+				if (Nearest >= 0.f)
 				{
 					continue;
 				}
-				const float Edge = FMath::SmoothStep(0.f, EdgeSoftCm / FootLengthCm, Nearest);
-				const float Ball = FMath::Clamp(1.f - FMath::Abs(At.Y - 0.3f) / 0.16f, 0.f, 1.f);
+				const float Edge = FMath::SmoothStep(0.f, EdgeSoftCm / FootLengthCm, -Nearest);
 				const float Heel = FMath::Clamp(1.f - FMath::Abs(At.Y - 0.86f) / 0.12f, 0.f, 1.f);
-				const float Press = Edge * (0.7f + 0.3f * FMath::Max(Ball, Heel));
+				const float Ball = FMath::Clamp(1.f - FVector2f((At.X + 0.03f) / 0.2f, (At.Y - 0.31f) / 0.1f).Size(), 0.f, 1.f);
+				const float Toe = At.Y < 0.22f ? 0.8f : 0.f;
+				const float Press = Edge * (0.62f + 0.38f * FMath::Max3(Heel, Ball, Toe));
 				const float Grain = Random.FRandRange(0.88f, 1.f);
 				Pixels[Y * Width + X] = static_cast<uint8>(FMath::Clamp(Press * Grain, 0.f, 1.f) * 255.f);
 				OutPress[Y * Width + X] = FMath::Clamp(Press * Grain, 0.f, 1.f);

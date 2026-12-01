@@ -419,6 +419,10 @@ public:
 	UFUNCTION(Exec)
 	void SpawnArmedEnemy(int32 Count = 1, const FString& Weapon = TEXT(""));
 
+	// The sparks of steel on steel an arm's length ahead, at a strength from 0 to 1.
+	UFUNCTION(Exec)
+	void Sparks(float Strength = 1.f);
+
 	// The others wait where they are and fight nobody (0) or go on (1); without a value, the one it is not.
 	UFUNCTION(Exec)
 	void AI(const FString& OnOff = TEXT(""));

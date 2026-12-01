@@ -1515,7 +1515,12 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 		UCharacterMovementComponent* Movement = CharacterOwner->GetCharacterMovement();
 		if (!PlanarDirection.IsNearlyZero() && Movement)
 		{
-			const float Speed = ComputeStaggerSpeed(Impact.EnergyJoules) * Weak * Impact.ThrowShare;
+			float Speed = ComputeStaggerSpeed(Impact.EnergyJoules) * Weak * Impact.ThrowShare;
+			if (Impact.bCannotFell)
+			{
+				const float BodyKg = FMath::Max(BodyMesh ? BodyMesh->CalculateMass() : 0.f, 40.f);
+				Speed = FMath::Min(Speed, Impact.MassKg * Impact.RelativeSpeed / BodyKg * UnfelledPushShare);
+			}
 			Movement->AddImpulse(PlanarDirection * (Speed * StaggerFeetShare), true);
 			if (bHipsInitialized)
 			{
@@ -2940,7 +2945,8 @@ void UAedirBalanceComponent::UpdateStumbleWalk(float DeltaTime)
 	const float Share = FMath::Clamp((StumbleWalkBelowBalance - Balance) / FMath::Max(StumbleWalkBelowBalance, KINDA_SMALL_NUMBER), 0.f, 1.f);
 	const FVector Way = CharacterOwner->GetActorTransform().TransformVectorNoScale(FVector(LeanDirection.X, LeanDirection.Y, 0.f)).GetSafeNormal2D();
 	// At least this fast the way it goes over, whatever else the legs were doing; quicker than that it may go.
-	const float Wanted = StumbleWalkSpeed * FMath::Lerp(StumbleWalkMinShare, 1.f, Share) * Fade;
+	const bool bUnfelled = StumbleWorld && StumbleWorld->GetTimeSeconds() < UnfelledUntil;
+	const float Wanted = StumbleWalkSpeed * FMath::Lerp(StumbleWalkMinShare, 1.f, Share) * Fade * (bUnfelled ? UnfelledStumbleShare : 1.f);
 	const float Along = static_cast<float>(FVector::DotProduct(Movement->Velocity, Way));
 	// The legs walk it, so they are not braking against it, and are hurried on where they lag behind.
 	CharacterOwner->AddMovementInput(Way, FMath::Clamp(Wanted / FMath::Max(Movement->GetMaxSpeed(), 1.f), 0.f, 1.f));
@@ -4541,6 +4547,18 @@ void UAedirBalanceComponent::ApplyBodyContacts(bool bRagdoll)
 
 		const FString Bone = Setup->BoneName.ToString();
 		const bool bLeg = Bone.Contains(TEXT("thigh")) || Bone.Contains(TEXT("calf")) || Bone.Contains(TEXT("foot")) || Bone.Contains(TEXT("ball"));
+		// Nothing goes through a body, nor through what its hands hold (made part of the hand's body): the hands and forearms,
+		// the fastest of it and carrying the weapons, are swept from where they were to where they go each step; every part
+		// keeps its own way of moving in mind as it meets another.
+		const bool bSwift = Bone.Contains(TEXT("hand")) || Bone.Contains(TEXT("lowerarm"));
+		if (Body->bUseCCD != (bSwift && bBodiesSwept))
+		{
+			Body->SetUseCCD(bSwift && bBodiesSwept);
+		}
+		if (Body->GetUseMACD() != bBodiesSwept)
+		{
+			Body->SetUseMACD(bBodiesSwept);
+		}
 		for (int32 Shape = 0; Shape < Setup->AggGeom.GetElementCount(); ++Shape)
 		{
 			Body->SetShapeCollisionEnabled(Shape, bLeg && !bRagdoll ? ECollisionEnabled::QueryOnly : ECollisionEnabled::QueryAndPhysics);

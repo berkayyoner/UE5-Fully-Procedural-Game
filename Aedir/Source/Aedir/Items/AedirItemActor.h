@@ -166,6 +166,9 @@ public:
 	void SetPassesOwnBody(bool bPasses);
 	// Held, its collision and its weld into the hand are set again from the console variables, after they were changed.
 	void RefreshHeldPhysics();
+
+	// Welds it to the hand again if it is held and clear but the hand's body lost it (see WeldToHand).
+	void KeepWeldedToHand();
 	// Stuck in a body: passes through flesh until it is pulled out.
 	void SetLodged(bool bNewLodged);
 

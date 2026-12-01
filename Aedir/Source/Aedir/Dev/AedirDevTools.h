@@ -43,6 +43,8 @@ public:
 	static void ToggleAI(AAedirPlayerCharacter* Player, const FString& Args);
 	// Freeze: holds the one clicked in the console (a body or a thing) still as it is now, where it is; again lets it go.
 	static void Freeze(AAedirPlayerCharacter* Player, const FString& Args);
+	// Sparks [strength 0-1]: the sparks of steel struck on steel, an arm's length in front of the player at chest height.
+	static void Sparks(AAedirPlayerCharacter* Player, const FString& Args);
 	static void FallTest(AAedirPlayerCharacter* Player, const FString& Args);
 	static void GaitInfo(AAedirPlayerCharacter* Player, const FString& Args);
 	static void ReachTest(AAedirPlayerCharacter* Player, const FString& Args);

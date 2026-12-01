@@ -144,6 +144,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		bOnGround[1] = OwnBalance && OwnBalance->IsHandOnGround(1);
 		const bool bRising = OwnBalance && (OwnBalance->IsHoisting() || OwnBalance->IsGettingUp() || OwnBalance->IsSettling());
 		CalmLeft = bRising ? RisingCalmSeconds : FMath::Max(CalmLeft - DeltaTime, 0.f);
+		bTwoHandPaused = OwnBalance && (OwnBalance->IsRagdoll() || bRising || bOnGround[0] || bOnGround[1]);
 		const AAedirCreature* OwnCreature = Cast<AAedirCreature>(GetOwner());
 		const UAedirWoundComponent* OwnWounds = OwnCreature ? OwnCreature->Wounds.Get() : nullptr;
 		bArmUseless[0] = OwnWounds && OwnWounds->HasUselessArm(true);
@@ -392,7 +393,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		// In both hands the left one stays on the grip, whether the blade is up or not, until it is let go.
 		if (Slot == 0)
 		{
-			GripAlpha = FMath::FInterpConstantTo(GripAlpha, bTwoHand && !bOffHandOut && FlinchLeft[0] <= 0.f ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(RaiseSeconds, KINDA_SMALL_NUMBER));
+			GripAlpha = bTwoHandPaused ? 0.f : FMath::FInterpConstantTo(GripAlpha, bTwoHand && !bOffHandOut && FlinchLeft[0] <= 0.f ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(RaiseSeconds, KINDA_SMALL_NUMBER));
 		}
 		Raised = FMath::Max(Raised, Alpha[Slot]);
 		// With both arms up, only the arm on the side the mouse is drawn to goes round the arc and only the arm that came in

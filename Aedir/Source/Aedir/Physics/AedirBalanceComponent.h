@@ -125,6 +125,11 @@ class AEDIR_API UAedirBalanceComponent : public UActorComponent
 	GENERATED_BODY()
 
 public:
+	// Each part of the body, and what the hands hold, is kept from going through anything: the hands and forearms are swept
+	// along the way they move each step (continuous collision), every part meets others minding its own motion.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
+	bool bBodiesSwept = true;
+
 	UAedirBalanceComponent();
 
 	UPROPERTY(BlueprintAssignable, Category="Aedir|Balance")
@@ -568,6 +573,15 @@ public:
 	// For this long after such a blow the weight it threw off the feet cannot take the balance below UnfelledLeastBalance.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", Units="s"))
 	float UnfelledSeconds = 2.5f;
+
+	// Such a blow drives the body back no faster than the fist's own momentum shared with the whole body would (times
+	// UnfelledPushShare), and the hurried steps after it go at UnfelledStumbleShare of their speed: a step or two back, not
+	// across the field.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0"))
+	float UnfelledPushShare = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))
+	float UnfelledStumbleShare = 0.3f;
 private:
 	double UnfelledUntil = -1.0;
 public:

@@ -631,7 +631,7 @@ public:
 	void SetTwoHand(bool bInTwoHand);
 	void SetOffHandOut(bool bOut) { bOffHandOut = bOut; }
 	// How far the left hand is on the grip of the blade in the right hand (0..1).
-	float GetGripAlpha() const { return GripAlpha; }
+	float GetGripAlpha() const { return bTwoHandPaused ? 0.f : GripAlpha; }
 	// Whether an arm holds a blade swung as a fist, and how far its point is to be brought round ahead (0..1).
 	bool IsArmed(EAedirHand Hand) const { return bArmed[Index(Hand)]; }
 	float GetBladeAhead(EAedirHand Hand) const { return BladeAhead[Index(Hand)]; }
@@ -694,6 +694,9 @@ private:
 	float HeldLeft[2] = { 0.f, 0.f };
 	// Getting up, an arm the body leans on does not come up into the fight; the one kept off the ground does.
 	bool bOnGround[2] = { false, false };
+	// Down, falling or getting up, a one-handed blade held in both hands is kept in the one: the other hand lets go of it to
+	// fall and to push off the ground, and takes hold again once the body stands.
+	bool bTwoHandPaused = false;
 	// A broken (or lost) arm does not come up at all.
 	bool bArmUseless[2] = { false, false };
 	bool HeldNow(int32 Slot) const { return bHeld[Slot] && FlinchLeft[Slot] <= 0.f && !bOnGround[Slot] && !bArmUseless[Slot]; }

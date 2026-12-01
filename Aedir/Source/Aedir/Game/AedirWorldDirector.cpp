@@ -367,12 +367,9 @@ void AedirWorldDirector::LayOutNatureMap(UWorld* World)
 		const auto OnBench = [&](float X) { return FVector(Mid.X, Mid.Y, Top) + Along.RotateVector(FVector(X, 0.f, 0.f)); };
 		DirectorLayItem(World, TEXT("IronCuirass"), OnBench(-50.f), Along.Yaw);
 		DirectorLayItem(World, TEXT("Bracers"), OnBench(0.f), Along.Yaw);
-		DirectorLayItem(World, TEXT("IronHelm"), OnBench(40.f), Along.Yaw);
-		DirectorLayItem(World, TEXT("LeatherCap"), OnBench(70.f), Along.Yaw);
+		DirectorLayItem(World, TEXT("IronSouthernHelmet"), OnBench(50.f), Along.Yaw);
 	}
-	DirectorLayItem(World, TEXT("IronGreaves"), At(230.f, -700.f) + FVector(0.f, 0.f, 40.f), Flat.Yaw);
-	DirectorLayItem(World, TEXT("LeatherArmor"), At(300.f, -720.f) + FVector(0.f, 0.f, 40.f), Flat.Yaw);
-	// The linen shirts, the dark one and the white one, the trousers and the leather shoes, beside the leather armour.
+	// The linen shirts, the dark one and the white one, the trousers and the leather shoes, beside the armour bench.
 	DirectorLayItem(World, TEXT("LinenShirt"), At(360.f, -700.f) + FVector(0.f, 0.f, 40.f), Flat.Yaw);
 	DirectorLayItem(World, TEXT("LinenShirtWhite"), At(410.f, -680.f) + FVector(0.f, 0.f, 40.f), Flat.Yaw);
 	DirectorLayItem(World, TEXT("LeatherShoes"), At(460.f, -660.f) + FVector(0.f, 0.f, 40.f), Flat.Yaw);

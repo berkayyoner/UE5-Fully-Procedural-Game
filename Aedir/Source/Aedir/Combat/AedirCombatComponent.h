@@ -443,7 +443,12 @@ public:
 	// the head), armed AIWeaponStandOffShare of the weapon's reach; it closes in past AIStandOffBandCm further and backs off
 	// nearer than that much closer.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat")
-	float AIFistStandOffCm = 74.f;
+	float AIFistStandOffCm = 84.f;
+
+	// Bare-handed it begins to throw a punch from this far (the middles of the two bodies, for its size) and steps in through
+	// the throw to AIFistStrikeInCm, then gives the ground back: it does not walk right up against the foe first.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat")
+	float AIFistThrowFromCm = 72.f;
 
 	// Bare-handed, to throw a punch it steps in this close (the middles of the two bodies, for its size), and on in through
 	// the throw: from further a fist reaches only the shoulders and the chest.
@@ -452,6 +457,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0", ClampMax="1"))
 	float AIWeaponStandOffShare = 1.f;
+
+	// Armed and not yet coming in to strike, it waits this share of its reach off, out beyond the foe's blade, so it is not
+	// easily struck; it steps in to its reach when it means to strike, and back out after.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="1"))
+	float AIArmedWaitShare = 1.3f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat")
 	float AIStandOffBandCm = 10.f;
@@ -1225,9 +1235,23 @@ private:
 		FVector Tip = FVector::ZeroVector;
 		FVector GripVelocity = FVector::ZeroVector;
 		FVector TipVelocity = FVector::ZeroVector;
+		// The same the frame before.
+		FVector CameGripVelocity = FVector::ZeroVector;
+		FVector CameTipVelocity = FVector::ZeroVector;
+		// The nearest blade another holds across this one, and on which side of it this one lay last frame.
+		TWeakObjectPtr<const AAedirItemActor> Watched;
+		float WatchedSide = 0.f;
+		// What fixed thing in the world it last touched, and when.
+		TWeakObjectPtr<const AActor> WorldThing;
+		double WorldTouchTime = -1.0;
 	};
 	FAedirBladeSeen BladeSeen[2];
+	double LastWorldKnockTime = -1.0;
+	int32 BladesThroughCount = 0;
 	void UpdateBladeContacts(float DeltaTime);
+	// Tells (aedir.HitLog) when this blade is found on the other side of another's without the two having stopped on each
+	// other: the physics let one through.
+	void WatchBladeThrough(FAedirBladeSeen& Seen, const AAedirItemActor* Item, const FVector& Grip, const FVector& Tip);
 public:
 	// How fast a place on a weapon held in one of this body's hands moves now.
 	FVector GetHeldPointVelocity(const AAedirItemActor* Item, const FVector& Point) const;
@@ -1400,6 +1424,8 @@ private:
 	bool bAIFriendInWay = false;
 	// Steps away from friends too near, and finds whether one stands in the way of a blow of this reach.
 	void KeepFromFriends(float Reach, bool bArmed);
+	// The fighter's feet carry it toward that place no faster than MostSpeed (cm/s).
+	void BrakeAIClosing(const FVector& Toward, float MostSpeed);
 	// The fight as a run of blows: pressed in for a few, then drawn back out of reach, then circled round the foe a while
 	// before it goes in again.
 	enum class EAedirAITactic : uint8 { Press, Withdraw, Circle };
@@ -1423,6 +1449,8 @@ private:
 	float AIOutOfReachSeconds = 0.f;
 	double NextAIKeepLogTime = 0.0;
 	float AIMouseWait = 0.f;
+	// How near the two bodies come at the least, from the last look at the foe.
+	float AIBodiesApartCm = 0.f;
 	FVector2D AIMouseWindup = FVector2D::ZeroVector;
 	FVector2D AIMouseStrike = FVector2D::ZeroVector;
 	int32 AIMousePart = 1;

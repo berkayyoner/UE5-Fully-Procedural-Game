@@ -888,3 +888,14 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - Running keeps an even beat between the feet: an NPC's run went 13 and 22 frames between steps, now 16 to 19
 - SpawnArmedEnemy [count] [weapon]: the catalog weapon named (any case), or random ones; an unknown name lists the weapons
 - Dev: BodyWatch [seconds] logs how fast the pelvis, knees and hands move, with what draws the right hand; aedir.ItemSoundLog logs dropped steel's knocks
+- Feet keep up when a run starts: the even running beat no longer holds back a foot lagging past its trigger (it trailed 144 cm behind where it should be, now at most 102 against a trigger of about 90)
+- A held weapon is heard on anything it first strikes, judged by how fast it came across into it the frame before the physics stopped it, also on loose things and movable props
+- The shapeless test armour (leather cap, iron helm, leather armour, iron greaves) is gone; bandits wear a linen shirt instead and the bench shows the southern helmet
+- Sparks off steel are only the small sparks: the library effect's flame, smoke, light and heat haze are switched off; Sparks [strength] shows them
+- A held weapon is welded back into the hand whenever the hand's body lost it (an NPC's body is rebuilt at its size after spawning): an unwelded blade was only moved along and others went through it; [BladeThrough] in aedir.HitLog reports any blade found on the other side of another
+- Hands and forearms use continuous collision and every body part and loose item motion-aware collision, so nothing tunnels through another
+- A one-handed blade held in both hands is let go by the second hand while the body is down, falling or getting up, and taken again once standing
+- A fist in the trunk pushes the body back no faster than the fist's momentum shared with the whole body, and the hurried steps after it go at 30% (one hard punch drove an NPC 206 cm, now 49 cm)
+- Fighters never walk onto the foe: closer than the two bodies keep apart they give ground and stop closing; they slow arriving where they mean to stand; bare-handed they wait out of reach and step in through the punch (closest 36 cm, now 47); armed they wait at 1.3 times their reach and come in only to strike (closest 40 cm, now 129)
+- Footprints are a bare foot's: heel, outer edge, ball and five separate toes, with the arch off the ground (were one sole outline that looked like a hoof)
+- A light touch of an edge no longer cuts: a glance opens the skin only from 18 J, as deep as it was hard, and an edge drawn along the skin cuts from 320 cm/s and shallower (wounds in the same test went from 29 to 4)

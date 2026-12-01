@@ -2410,6 +2410,11 @@ void AAedirPlayerCharacter::SpawnEnemy(int32 Count, int32 Armed, float DistanceC
 	RunDevCommand(TEXT("SpawnEnemy"), DistanceCm > 0.f ? FString::Printf(TEXT("%d %d %f"), Count, Armed, DistanceCm) : FString::Printf(TEXT("%d %d"), Count, Armed), true);
 }
 
+void AAedirPlayerCharacter::Sparks(float Strength)
+{
+	RunDevCommand(TEXT("Sparks"), FString::Printf(TEXT("%f"), Strength), true);
+}
+
 void AAedirPlayerCharacter::SpawnArmedEnemy(int32 Count, const FString& Weapon)
 {
 	RunDevCommand(TEXT("SpawnArmedEnemy"), FString::Printf(TEXT("%d %s"), FMath::Max(Count, 1), *Weapon), true);

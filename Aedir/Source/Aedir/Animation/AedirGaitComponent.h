@@ -865,6 +865,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run", meta=(ClampMin="0", ClampMax="1"))
 	float RunBeatDueTriggerShare = 0.7f;
 
+	// The beat holds a foot back only until it lags RunBeatHoldMostShare of its trigger behind: speeding up, the steps come
+	// quicker than the last ones did, and a foot held to the old beat would trail far behind the body.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run", meta=(ClampMin="1"))
+	float RunBeatHoldMostShare = 1.1f;
+
 	// A hurt arm is brought in to be held only for a wound at least this bad (0 to 1) or a broken bone: a scratch or a small
 	// cut on the hand is held where it is, the arm used as before.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))

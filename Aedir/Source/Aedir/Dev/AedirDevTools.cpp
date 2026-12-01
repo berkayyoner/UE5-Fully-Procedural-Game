@@ -10,6 +10,7 @@
 #include "Npc/AedirNpc.h"
 #include "Combat/AedirCombatTypes.h"
 #include "Combat/AedirCombatComponent.h"
+#include "Combat/AedirSparkFlash.h"
 #include "Creature/AedirGestureComponent.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirCreatureTypes.h"
@@ -69,7 +70,7 @@ int32 UAedirDevTools::SpawnBandits(UWorld* World, const FVector& Center, const F
 
 		if (FMath::RandBool())
 		{
-			if (AAedirCatalogItem* Armor = AAedirCatalogItem::SpawnCatalogItem(World, FName(TEXT("LeatherArmor")), HandTransform))
+			if (AAedirCatalogItem* Armor = AAedirCatalogItem::SpawnCatalogItem(World, FName(TEXT("LinenShirt")), HandTransform))
 			{
 				Armor->Use(Enemy);
 			}
@@ -647,6 +648,10 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		Freeze(Player, Args);
 	}
+	else if (Command == TEXT("Sparks"))
+	{
+		Sparks(Player, Args);
+	}
 	else if (Command == TEXT("FallTest"))
 	{
 		FallTest(Player, Args);
@@ -1181,6 +1186,7 @@ void UAedirDevTools::Help(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(TEXT("  SpawnEnemy <count 1-6> <armed 0|1>: bandits facing the player; SpawnArmedEnemy [count] [weapon]: armed ones, with that catalog weapon or random ones"));
 	DevToolsReport(TEXT("  AI [0|1]: the others wait where they are (0) or move and fight (1); toggles without a value"));
 	DevToolsReport(TEXT("  Freeze: hold the body or thing clicked in the console still where it is; again to let it go"));
+	DevToolsReport(TEXT("  Sparks [strength 0-1]: steel sparks an arm's length ahead"));
 	DevToolsReport(TEXT("  SetHealth <value>, SetBlood <value>: of the one clicked in the console, or else the player's"));
 	DevToolsReport(TEXT("  KillAll: lethal damage to every other creature"));
 	DevToolsReport(TEXT("  SetWeatherType <Sunny|ExtraSunny|Cloudy|Rainy|Stormy|Thunderstorm|Snowy>"));
@@ -1426,6 +1432,15 @@ void UAedirDevTools::Freeze(AAedirPlayerCharacter* Player, const FString& Args)
 		Target->CustomTimeDilation = 0.f;
 	}
 	DevToolsReport(FString::Printf(TEXT("Freeze: %s held where it is; Freeze again lets it go"), *Target->GetName()));
+}
+
+void UAedirDevTools::Sparks(AAedirPlayerCharacter* Player, const FString& Args)
+{
+	const TArray<FString> Tokens = DevToolsTokens(Args);
+	const float Strength = Tokens.IsEmpty() ? 1.f : FMath::Clamp(FCString::Atof(*Tokens[0]), 0.f, 1.f);
+	const FVector Ahead = Player->GetActorForwardVector();
+	AAedirSparkFlash::Spawn(Player->GetWorld(), Player->GetActorLocation() + Ahead * 70.f + FVector(0.f, 0.f, 50.f), -Ahead, Strength);
+	DevToolsReport(FString::Printf(TEXT("Sparks at strength %.2f"), Strength));
 }
 
 void UAedirDevTools::Knockdown(AAedirPlayerCharacter* Player, const FString& Args)

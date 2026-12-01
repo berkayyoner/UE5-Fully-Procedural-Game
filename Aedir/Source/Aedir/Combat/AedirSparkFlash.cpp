@@ -4,12 +4,15 @@
 #include "Components/PointLightComponent.h"
 #include "Engine/World.h"
 #include "NiagaraFunctionLibrary.h"
+#include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
 
 namespace
 {
 	// The spray of sparks, from the surface effects library.
 	constexpr const TCHAR* AedirSparkSystemPath = TEXT("/Game/A_Surface_Footstep/Niagara_FX/ParticleSystems/PSN_Sparks_Surface.PSN_Sparks_Surface");
+	// Its parts that are not sparks.
+	const TCHAR* const AedirSparkOffEmitters[] = { TEXT("PEN_SparksFlame"), TEXT("PEN_SparksSmoke"), TEXT("PEN_LightEmitter"), TEXT("PEN_Refraction") };
 }
 
 AAedirSparkFlash::AAedirSparkFlash()
@@ -48,7 +51,16 @@ void AAedirSparkFlash::Spawn(UWorld* World, const FVector& Point, const FVector&
 	if (Sparks.IsValid())
 	{
 		const FRotator Out = FRotationMatrix::MakeFromZ(Normal.IsNearlyZero() ? FVector::UpVector : Normal.GetSafeNormal()).Rotator();
-		UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, Sparks.Get(), Point, Out, FVector(FMath::Lerp(static_cast<float>(Flash->SparkScaleMinMax.X), static_cast<float>(Flash->SparkScaleMinMax.Y), Share)));
+		// Steel struck on steel throws only small sparks: the library effect's flame, smoke, light and heat haze are made for
+		// a grinder on a surface and stand in a fireball the size of a head about a blade.
+		if (UNiagaraComponent* Spray = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, Sparks.Get(), Point, Out, FVector(FMath::Lerp(static_cast<float>(Flash->SparkScaleMinMax.X), static_cast<float>(Flash->SparkScaleMinMax.Y), Share)), true, false))
+		{
+			for (const TCHAR* Emitter : AedirSparkOffEmitters)
+			{
+				Spray->SetEmitterEnable(FName(Emitter), false);
+			}
+			Spray->Activate(true);
+		}
 	}
 	Flash->Bright = FMath::Lerp(0.35f, 1.f, Share);
 	Flash->Light->SetAttenuationRadius(Flash->LightRadiusCm);

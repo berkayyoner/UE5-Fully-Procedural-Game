@@ -100,12 +100,10 @@ bool FAedirCatalogArmorTest::RunTest(const FString& Parameters)
 		TestFalse(*FString::Printf(TEXT("%s has an attach bone"), *Id), Def.ArmorAttachBone.IsNone());
 	}
 
-	const FAedirItemDef* LeatherCap = UAedirItemCatalog::Find(FName(TEXT("LeatherCap")));
-	const FAedirItemDef* IronHelm = UAedirItemCatalog::Find(FName(TEXT("IronHelm")));
-	const FAedirItemDef* LeatherArmor = UAedirItemCatalog::Find(FName(TEXT("LeatherArmor")));
+	const FAedirItemDef* LinenShirt = UAedirItemCatalog::Find(FName(TEXT("LinenShirt")));
 	const FAedirItemDef* IronCuirass = UAedirItemCatalog::Find(FName(TEXT("IronCuirass")));
-	TestTrue(TEXT("Iron cuirass protects more than leather armor"), IronCuirass && LeatherArmor && IronCuirass->ArmorProtection > LeatherArmor->ArmorProtection);
-	TestTrue(TEXT("Iron helm protects more than leather cap"), IronHelm && LeatherCap && IronHelm->ArmorProtection > LeatherCap->ArmorProtection);
+	TestTrue(TEXT("Iron cuirass protects more than a linen shirt"), IronCuirass && LinenShirt && IronCuirass->ArmorProtection > LinenShirt->ArmorProtection);
+	TestNull(TEXT("The shapeless test armour is gone"), UAedirItemCatalog::Find(FName(TEXT("LeatherArmor"))));
 
 	return true;
 }

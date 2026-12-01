@@ -88,6 +88,7 @@ AAedirItemActor::AAedirItemActor()
 	Mesh->CanCharacterStepUpOn = ECB_No;
 	Mesh->SetSimulatePhysics(true);
 	Mesh->SetUseCCD(true);
+	Mesh->BodyInstance.SetUseMACD(true);
 	Mesh->SetLinearDamping(AirLinearDamping);
 	Mesh->SetAngularDamping(ItemAngularDamping);
 }
@@ -515,6 +516,7 @@ void AAedirItemActor::Tick(float DeltaSeconds)
 		return;
 	}
 	SettleAlpha = 1.f;
+	KeepWeldedToHand();
 	if (!bHolstered || !Parent || DeltaSeconds <= KINDA_SMALL_NUMBER)
 	{
 		SetActorTickEnabled(false);
@@ -1221,6 +1223,18 @@ void AAedirItemActor::WeldToHand()
 		return;
 	}
 	Mesh->WeldTo(Parent, Mesh->GetAttachSocketName());
+}
+
+void AAedirItemActor::KeepWeldedToHand()
+{
+	// Held and clear of its own body, it is part of the hand's body whenever that body simulates: a body made again (grown
+	// to its size on coming into the world, or set going by the physics) has lost what was welded to it, and a weapon left
+	// only moved along with the hand is not stopped by another, which goes through it.
+	const USceneComponent* Parent = Mesh ? Mesh->GetAttachParent() : nullptr;
+	if (bHeldCollision && !bHolstered && !bWorn && !bStowed && Parent && SettleAlpha >= 1.f && !Mesh->IsWelded() && !bPassesOwnBody && Parent->IsSimulatingPhysics(Mesh->GetAttachSocketName()))
+	{
+		WeldToHand();
+	}
 }
 
 void AAedirItemActor::UnweldFromHand()

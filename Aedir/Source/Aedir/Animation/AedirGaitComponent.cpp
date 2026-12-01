@@ -607,7 +607,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 				const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 				const bool bOnBeat = RunMix > 0.5f && !bRecovering && StepGapSeconds > KINDA_SMALL_NUMBER && StepStartTime[LaterFoot] >= 0.0;
 				const float Since = static_cast<float>(Now - StepStartTime[LaterFoot]);
-				if (bOnBeat && Since < StepGapSeconds * RunBeatEarliestShare)
+				if (bOnBeat && Since < StepGapSeconds * RunBeatEarliestShare && FootDistance(NextStepFoot) < Trigger * RunBeatHoldMostShare)
 				{
 					return false;
 				}
