@@ -1615,14 +1615,19 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|HitReaction", meta=(ClampMin="0", ClampMax="1"))
 	float HeadBlowTrunkSwayShare = 0.3f;
 
-	// A blow does not push all at once: HitPushNowShare of it lands at once and the rest keeps pushing over
-	// HitPushSpreadSeconds after it, falling off, so the body is seen carried on by it. The whole push is HitPushScale of
-	// what the blow's weight and speed give.
-	// An arm caught somewhere for a while is let pass through things this long, its muscles pulling it home harder, rather
-	// than being put back on its pose at once.
+	// An arm caught against its own joints for a while has its muscles pull it home harder this long, rather than being put
+	// back on its pose at once.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
 	float ArmFreeSeconds = 0.5f;
 
+	// How far round the hand and the forearm's middle (cm) something counts as having stopped the arm, so the arm is not
+	// taken to be caught against its own joints and goes on pushing it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
+	float ArmAgainstReachCm = 8.f;
+
+	// A blow does not push all at once: HitPushNowShare of it lands at once and the rest keeps pushing over
+	// HitPushSpreadSeconds after it, falling off, so the body is seen carried on by it. The whole push is HitPushScale of
+	// what the blow's weight and speed give.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
 	float HitPushScale = 1.f;
 
@@ -1975,9 +1980,13 @@ private:
 	void UpdatePosedArms();
 	float ArmTrapSeconds[2] = { 0.f, 0.f };
 	float ArmTrapCooldown[2] = { 0.f, 0.f };
-	// An arm let go of what caught it: how long it still passes through things and pulls harder to its pose.
+	// An arm let go of what caught it: how long it still pulls harder to its pose, and whether it passes through things
+	// meanwhile (only an arm let through on purpose, as one closing on a body to grab it; one caught never does).
 	float ArmFreeLeft[2] = { 0.f, 0.f };
-	void SetArmFree(int32 Side, bool bFree);
+	bool bArmFreeThrough[2] = { false, false };
+	void SetArmFree(int32 Side, bool bFree, bool bThrough = false);
+	// Whether something other than the body itself and what it holds is against this arm's forearm or hand.
+	bool IsArmAgainstSomething(int32 Side) const;
 	void UpdateArmFree(float DeltaTime);
 	void UpdateLegBlend(float DeltaTime);
 	float ArmPhysicsBlend = 1.f;

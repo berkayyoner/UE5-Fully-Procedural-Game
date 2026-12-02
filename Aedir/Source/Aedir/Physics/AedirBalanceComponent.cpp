@@ -5522,8 +5522,9 @@ void UAedirBalanceComponent::UpdateArmTraps(float DeltaTime)
 		{
 			UE_LOG(LogTemp, Log, TEXT("[ArmTrapDbg] side %d off %.0f spin %.2f"), Side, OffDegrees, Hand->GetUnrealWorldAngularVelocityInRadians().Size());
 		}
-		// Far enough off, it is caught even while it shakes there.
-		const bool bCaught = ((OffDegrees > AedirArmTrapDegrees || OffCm > AedirArmTrapCm) && bStill) || OffCm > AedirArmTrapFarCm;
+		// Far enough off, it is caught even while it shakes there. An arm held off by something it has run into is not caught:
+		// it goes on pushing against it, and never through it.
+		const bool bCaught = (((OffDegrees > AedirArmTrapDegrees || OffCm > AedirArmTrapCm) && bStill) || OffCm > AedirArmTrapFarCm) && !IsArmAgainstSomething(Side);
 		ArmTrapSeconds[Side] = bCaught ? ArmTrapSeconds[Side] + DeltaTime : 0.f;
 		ArmTrapCooldown[Side] = FMath::Max(ArmTrapCooldown[Side] - DeltaTime, 0.f);
 		if (ArmTrapSeconds[Side] >= AedirArmTrapSeconds && ArmTrapCooldown[Side] <= 0.f)
@@ -5544,26 +5545,31 @@ void UAedirBalanceComponent::UpdateArmTraps(float DeltaTime)
 		}
 		ArmTrapSeconds[Side] = 0.f;
 		ArmTrapCooldown[Side] = AedirArmTrapCooldownSeconds;
-		// Not put back at once, which is seen as a jump: the arm passes through what caught it for a moment and its muscles,
-		// harder for that moment, pull it back to its pose on the way there.
+		// Not put back at once, which is seen as a jump: its muscles, harder for a moment, pull it back to its pose.
 		SetArmFree(Side, true);
 		ArmFreeLeft[Side] = ArmFreeSeconds;
 		UE_LOG(LogTemp, Log, TEXT("[ArmTrap] %s arm of %s let go to pull itself back"), Side == 0 ? TEXT("left") : TEXT("right"), *GetNameSafe(CharacterOwner));
 	}
 }
 
-void UAedirBalanceComponent::SetArmFree(int32 Side, bool bFree)
+void UAedirBalanceComponent::SetArmFree(int32 Side, bool bFree, bool bThrough)
 {
 	const TCHAR* Suffix = Side == 0 ? TEXT("_l") : TEXT("_r");
 	const TCHAR* const ArmBones[] = { TEXT("upperarm"), TEXT("lowerarm"), TEXT("hand") };
-	const ECollisionResponse Response = bFree ? ECR_Ignore : ECR_Block;
-	for (const TCHAR* Part : ArmBones)
+	// Through things only when let through on purpose; and made solid again however it ends.
+	const bool bPass = bFree && bThrough;
+	if (bPass != bArmFreeThrough[Side])
 	{
-		if (FBodyInstance* Body = BodyMesh ? BodyMesh->GetBodyInstance(FName(*FString::Printf(TEXT("%s%s"), Part, Suffix))) : nullptr)
+		bArmFreeThrough[Side] = bPass;
+		const ECollisionResponse Response = bPass ? ECR_Ignore : ECR_Block;
+		for (const TCHAR* Part : ArmBones)
 		{
-			Body->SetResponseToChannel(ECC_WorldStatic, Response);
-			Body->SetResponseToChannel(ECC_WorldDynamic, Response);
-			Body->SetResponseToChannel(ECC_PhysicsBody, Response);
+			if (FBodyInstance* Body = BodyMesh ? BodyMesh->GetBodyInstance(FName(*FString::Printf(TEXT("%s%s"), Part, Suffix))) : nullptr)
+			{
+				Body->SetResponseToChannel(ECC_WorldStatic, Response);
+				Body->SetResponseToChannel(ECC_WorldDynamic, Response);
+				Body->SetResponseToChannel(ECC_PhysicsBody, Response);
+			}
 		}
 	}
 	if (BodyControl)
@@ -5578,11 +5584,43 @@ void UAedirBalanceComponent::LetArmThrough(int32 Side, float Seconds)
 	{
 		return;
 	}
-	if (ArmFreeLeft[Side] <= 0.f)
-	{
-		SetArmFree(Side, true);
-	}
+	SetArmFree(Side, true, true);
 	ArmFreeLeft[Side] = FMath::Max(ArmFreeLeft[Side], Seconds);
+}
+
+bool UAedirBalanceComponent::IsArmAgainstSomething(int32 Side) const
+{
+	// A little round the hand and the middle of the forearm: anything there but this body and the things it holds.
+	const UWorld* World = GetWorld();
+	if (!World || !BodyMesh)
+	{
+		return false;
+	}
+	const TCHAR* Suffix = Side == 0 ? TEXT("_l") : TEXT("_r");
+	const FVector Hand = BodyMesh->GetBoneLocation(FName(*FString::Printf(TEXT("hand%s"), Suffix)));
+	const FVector Elbow = BodyMesh->GetBoneLocation(FName(*FString::Printf(TEXT("lowerarm%s"), Suffix)));
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirArmAgainst), false, GetOwner());
+	if (const AAedirCreature* Self = Cast<AAedirCreature>(GetOwner()); Self && Self->Interaction)
+	{
+		for (const EAedirHand Held : { EAedirHand::Left, EAedirHand::Right })
+		{
+			Params.AddIgnoredActor(Self->Interaction->GetHeldItem(Held));
+		}
+	}
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	Objects.AddObjectTypesToQuery(ECC_PhysicsBody);
+	Objects.AddObjectTypesToQuery(AAedirItemActor::HeldWeaponChannel);
+	const FCollisionShape Round = FCollisionShape::MakeSphere(ArmAgainstReachCm);
+	for (const FVector& At : { Hand, (Hand + Elbow) * 0.5 })
+	{
+		if (World->OverlapAnyTestByObjectType(At, FQuat::Identity, Objects, Round, Params))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 void UAedirBalanceComponent::LetBodyThrough(float Seconds)

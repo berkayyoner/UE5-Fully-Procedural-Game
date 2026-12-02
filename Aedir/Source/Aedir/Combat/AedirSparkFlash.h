@@ -58,7 +58,7 @@ public:
 
 	// The colour of a hot spark (bright beyond 1 for its glow).
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks")
-	FLinearColor SparkColor = FLinearColor(28.f, 9.5f, 2.f);
+	FLinearColor SparkColor = FLinearColor(18.f, 6.f, 1.3f);
 
 private:
 	UPROPERTY(Transient)

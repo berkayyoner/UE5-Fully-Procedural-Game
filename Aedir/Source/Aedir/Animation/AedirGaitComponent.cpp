@@ -166,6 +166,26 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 		{
 			GaitState.FistArmAlpha[Slot] *= 1.f - FMath::Clamp(GestureHold[Slot], 0.f, 1.f);
 		}
+		// Stopped against something, a fist's place is drawn back to just ahead of the hand, so the arm presses on what holds
+		// it rather than its muscles pulling ever harder until the hand or the blade in it is forced through.
+		for (int32 Slot = 0; Slot < 2; ++Slot)
+		{
+			const FName HandBone = Slot == 0 ? FName(TEXT("hand_l")) : FName(TEXT("hand_r"));
+			const FBodyInstance* HandBody = BodyMesh ? BodyMesh->GetBodyInstance(HandBone) : nullptr;
+			FVector Wanted = FVector::ZeroVector;
+			if (HandBody && HandBody->IsValidBodyInstance() && HandBody->IsInstanceSimulatingPhysics() && GaitState.FistArmAlpha[Slot] > 0.f)
+			{
+				const FVector Hand = BodyMesh->GetBoneLocation(HandBone);
+				const FVector Ahead = GaitState.FistArmHandWorld[Slot] - Hand;
+				const float Over = static_cast<float>(Ahead.Size()) - FistPressAheadCm;
+				const float Speed = static_cast<float>((HandBody->GetUnrealWorldVelocity() - CreatureOwner->GetVelocity()).Size());
+				const float Still = 1.f - FMath::SmoothStep(static_cast<float>(FistPressStillCmPerSecMinMax.X), static_cast<float>(FMath::Max(FistPressStillCmPerSecMinMax.Y, FistPressStillCmPerSecMinMax.X + 1.0)), Speed);
+				Wanted = Over > 0.f ? -Ahead.GetSafeNormal() * (Over * Still) : FVector::ZeroVector;
+			}
+			FistHeldBack[Slot] = FMath::VInterpTo(FistHeldBack[Slot], Wanted, GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.f, FistPressRate);
+			GaitState.FistArmHandWorld[Slot] += FistHeldBack[Slot];
+			GaitState.FistArmElbowWorld[Slot] += FistHeldBack[Slot] * 0.5f;
+		}
 		GaitState.FistArmTurn[0] = Fists->GetFistTurn(EAedirHand::Left);
 		GaitState.FistArmTurn[1] = Fists->GetFistTurn(EAedirHand::Right);
 		for (int32 Slot = 0; Slot < 2; ++Slot)

@@ -919,3 +919,6 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - A blade's cut goes over into its one-turn way eased over a sixth of a second, not in one frame; aedir.EdgeLog measures how far a swung blade goes flat first.
 - Swung swords turn edge first: the wrist rolls the blade about its own length toward the way its middle really moves (keeping the nearer edge), the pose's wrist may turn 1800 deg/s; measured flat-first share 0.72 -> 0.53 one-handed, 0.78 -> 0.71 two-handed.
 - Dev: aedir.ClutchWatch also counts frames a holding hand or forearm is inside its own trunk and how deep (measured: at most 4 cm, standing, lying and in a sword fight).
+- An arm held off its pose is no longer let pass through things to get back: one stopped by something keeps pressing on it, and one caught on its own joints only pulls home harder (ArmAgainstReachCm); only an arm closing on a body to grab it still passes it.
+- A fist or blade stopped against something is pressed on it, not forced through: once the hand stands still its place is kept at most FistPressAheadCm ahead of it, so the muscles stop pulling ever harder (long hard presses on an armed foe: blades left on the far side 1 -> 0).
+- Sparks keep their thicker streaks but are back at their earlier brightness.
