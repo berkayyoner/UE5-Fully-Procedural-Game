@@ -29,6 +29,11 @@ public:
 	UPROPERTY(ReplicatedUsing=OnRep_CatalogId, EditAnywhere, BlueprintReadOnly, Category="Aedir|Item")
 	FName CatalogId;
 
+	// A weapon shown by a model is solid as a box at least this thick (cm) across its flat, whatever the model: a blade as
+	// thin as steel is would be driven through another's as soon as the two sank half its thickness into each other.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0"))
+	float WeaponLeastSolidThicknessCm = 2.f;
+
 	// Server only. Spawns the item with the given catalog id. Returns null for an unknown id.
 	static AAedirCatalogItem* SpawnCatalogItem(UWorld* World, FName Id, const FTransform& Transform);
 

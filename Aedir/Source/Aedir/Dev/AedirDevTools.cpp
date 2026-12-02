@@ -1,6 +1,7 @@
 #include "Dev/AedirDevTools.h"
 #include "Physics/AedirBodyControlComponent.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/PhysicsSettings.h"
 #include "ProceduralMeshComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -638,6 +639,19 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		SetHealthOrBlood(Player, Args, true);
 	}
+	else if (Command == TEXT("PhysicsRate"))
+	{
+		// The steps per second of the physics, as the setting of that name sets it; with no number, the rate now.
+		UPhysicsSettings* Physics = UPhysicsSettings::Get();
+		const float Hz = FCString::Atof(*Args.TrimStartAndEnd());
+		if (Hz >= 30.f)
+		{
+			Physics->bSubstepping = true;
+			Physics->MaxSubstepDeltaTime = 1.f / FMath::Min(Hz, 480.f);
+			Physics->MaxSubsteps = 16;
+		}
+		DevToolsReport(FString::Printf(TEXT("Physics steps %.0f times a second"), 1.f / FMath::Max(Physics->MaxSubstepDeltaTime, KINDA_SMALL_NUMBER)));
+	}
 	else if (Command == TEXT("SpawnArmedEnemy"))
 	{
 		SpawnArmedEnemy(Player, Args);
@@ -1190,6 +1204,7 @@ void UAedirDevTools::Help(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(TEXT("  Freeze: hold the body or thing clicked in the console still where it is; again to let it go"));
 	DevToolsReport(TEXT("  Sparks [strength 0-1]: steel sparks an arm's length ahead"));
 	DevToolsReport(TEXT("  SetHealth <value>, SetBlood <value>: of the one clicked in the console, or else the player's"));
+	DevToolsReport(TEXT("  PhysicsRate [hz]: steps of the physics a second (30 to 480); with no number, the rate now"));
 	DevToolsReport(TEXT("  KillAll: lethal damage to every other creature"));
 	DevToolsReport(TEXT("  SetWeatherType <Sunny|ExtraSunny|Cloudy|Rainy|Stormy|Thunderstorm|Snowy>"));
 	DevToolsReport(TEXT("  Heal: refill health, mana, stamina, hunger and thirst, close wounds"));

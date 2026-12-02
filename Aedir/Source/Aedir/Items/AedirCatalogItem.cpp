@@ -390,6 +390,11 @@ void AAedirCatalogItem::ApplyDefinition()
 	bOpenFace = Def->bOpenFace;
 	WornTransform = FTransform(Def->WornRotation, Def->WornOffsetCm);
 	BodyScale = Def->BodyScale;
+	// The box is only what the model is solid as; the model is placed through it, so it looks the same.
+	if (Def->ItemClass == EAedirItemClass::Weapon && !Def->MeshPath.IsEmpty())
+	{
+		BodyScale.Z = FMath::Max(BodyScale.Z, static_cast<double>(WeaponLeastSolidThicknessCm) / 100.0);
+	}
 
 	Mesh->SetMassOverrideInKg(NAME_None, Weight, true);
 

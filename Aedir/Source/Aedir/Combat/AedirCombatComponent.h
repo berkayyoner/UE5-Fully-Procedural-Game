@@ -1240,6 +1240,9 @@ private:
 		// The nearest blade another holds across this one, and on which side of it this one lay last frame.
 		TWeakObjectPtr<const AAedirItemActor> Watched;
 		float WatchedSide = 0.f;
+		// The way square to both blades that side was measured along, kept so a blade turning past the other's line is not taken
+		// for one going through it.
+		FVector WatchedAcross = FVector::ZeroVector;
 		// What fixed thing in the world it last touched, and when.
 		TWeakObjectPtr<const AActor> WorldThing;
 		double WorldTouchTime = -1.0;

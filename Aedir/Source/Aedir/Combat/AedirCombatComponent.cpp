@@ -1658,6 +1658,9 @@ void UAedirCombatComponent::WatchBladeThrough(FAedirBladeSeen& Seen, const AAedi
 	const FVector Mine = (Tip - Grip).GetSafeNormal();
 	const AAedirItemActor* Nearest = nullptr;
 	float NearestSide = 0.f;
+	FVector NearestAcross = FVector::ZeroVector;
+	FVector NearestOnMine = FVector::ZeroVector;
+	FVector NearestOnTheirs = FVector::ZeroVector;
 	float NearestCm = AedirBladeWatchCm;
 	for (TActorIterator<AAedirCreature> It(GetWorld()); It; ++It)
 	{
@@ -1683,24 +1686,35 @@ void UAedirCombatComponent::WatchBladeThrough(FAedirBladeSeen& Seen, const AAedi
 			FVector OnMine, OnTheirs;
 			FMath::SegmentDistToSegmentSafe(Grip, Tip, OtherGrip, OtherTip, OnMine, OnTheirs);
 			// Only where both blades go on past the place they are nearest: round a point, a blade only goes by.
-			const bool bInside = FVector::Dist(OnMine, Grip) > 1.f && FVector::Dist(OnMine, Tip) > 1.f && FVector::Dist(OnTheirs, OtherGrip) > 1.f && FVector::Dist(OnTheirs, OtherTip) > 1.f;
+			// The hilts are not steel the other meets: only blade on blade, past the guard on both.
+			const bool bInside = FVector::Dist(OnMine, Grip) > AedirBladeGuardCm && FVector::Dist(OnMine, Tip) > 1.f && FVector::Dist(OnTheirs, OtherGrip) > AedirBladeGuardCm && FVector::Dist(OnTheirs, OtherTip) > 1.f;
 			const float Cm = static_cast<float>(FVector::Dist(OnMine, OnTheirs));
 			if (bInside && Cm < NearestCm)
 			{
 				NearestCm = Cm;
 				Nearest = OtherItem;
-				NearestSide = static_cast<float>(FVector::DotProduct(OnTheirs - OnMine, Across.GetSafeNormal()));
+				NearestAcross = Across.GetSafeNormal();
+				// Measured along the way kept from last frame: the cross of the two lines turns over when one blade swings past
+				// lying along the other, and a side taken along it would turn over with it though neither went through.
+				if (Seen.Watched.Get() == OtherItem && FVector::DotProduct(NearestAcross, Seen.WatchedAcross) < 0.f)
+				{
+					NearestAcross = -NearestAcross;
+				}
+				NearestSide = static_cast<float>(FVector::DotProduct(OnTheirs - OnMine, NearestAcross));
+				NearestOnMine = OnMine;
+				NearestOnTheirs = OnTheirs;
 			}
 		}
 	}
 	if (Nearest && Seen.Watched.Get() == Nearest && NearestSide * Seen.WatchedSide < 0.f)
 	{
 		++BladesThroughCount;
-		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[BladeThrough] %s's %s went through %s (%.1f cm one side, %.1f the other); %d so far; welded %d/%d, solid %d/%d"), *Creature->GetName(), *Item->GetName(), *Nearest->GetName(), Seen.WatchedSide, NearestSide, BladesThroughCount,
+		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[BladeThrough] %s's %s went through %s (%.1f cm one side, %.1f the other) %.0f cm out along it, %.0f along the other; %d so far; welded %d/%d, solid %d/%d"), *Creature->GetName(), *Item->GetName(), *Nearest->GetName(), Seen.WatchedSide, NearestSide, FVector::Dist(NearestOnMine, Grip), FVector::Dist(NearestOnTheirs, Nearest->GetGripWorld()), BladesThroughCount,
 			Item->Mesh && Item->Mesh->IsWelded() ? 1 : 0, Nearest->Mesh && Nearest->Mesh->IsWelded() ? 1 : 0, Item->Mesh ? static_cast<int32>(Item->Mesh->GetCollisionEnabled()) : -1, Nearest->Mesh ? static_cast<int32>(Nearest->Mesh->GetCollisionEnabled()) : -1);
 	}
 	Seen.Watched = Nearest;
 	Seen.WatchedSide = NearestSide;
+	Seen.WatchedAcross = NearestAcross;
 }
 
 bool UAedirCombatComponent::HearBladesMeet(EAedirHand Hand, const AAedirItemActor* Item, const AAedirItemActor* OtherItem, const AActor* Holder, const FVector& Point, const FVector& Normal, const FVector& Relative, float MyAlong, float TheirAlong, float ClashSpeed)
