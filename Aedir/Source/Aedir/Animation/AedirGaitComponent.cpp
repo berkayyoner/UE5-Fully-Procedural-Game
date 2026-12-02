@@ -180,6 +180,8 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 			GaitState.FistArmBladeAimWay[Slot] = Fists->GetBladeAimWay(ArmHand);
 			GaitState.FistArmItemInHand[Slot] = GaitState.FistArmArmed[Slot] ? Blade->GetRootComponent()->GetRelativeTransform().GetRotation() : FQuat::Identity;
 			GaitState.FistArmItemPlace[Slot] = GaitState.FistArmArmed[Slot] ? Blade->GetRootComponent()->GetRelativeTransform().GetLocation() : FVector::ZeroVector;
+			GaitState.FistArmBladeGoing[Slot] = Fists->GetBladeGoing(ArmHand);
+			GaitState.FistArmItemFlat[Slot] = GaitState.FistArmArmed[Slot] && !Blade->IsHafted() ? Blade->GetFlatAxisLocal() : FVector::ZeroVector;
 		}
 		GaitState.FistArmGripAlpha = GaitState.FistArmArmed[1] ? Fists->GetGripAlpha() : 0.f;
 		const AAedirItemActor* RightBlade = Interaction ? Interaction->GetHeldItem(EAedirHand::Right) : nullptr;
@@ -197,6 +199,9 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 		GaitState.FistArmGripGapCm = Fists->GetGripGapCm(RightBlade);
 		GaitState.FistArmBladeUpShare = Fists->BladeGuardUpShare;
 		GaitState.FistArmBladeBendDegrees = Fists->BladeWristBendDegrees;
+		GaitState.FistArmEdgeLeadMaxDegrees = Fists->BladeEdgeLeadMaxDegrees;
+		GaitState.FistArmEdgeLeadSpeedMinMax = Fists->BladeEdgeLeadSpeedMinMax;
+		GaitState.FistArmEdgeLeadRate = Fists->BladeEdgeLeadRate;
 		GaitState.FistAlphaLeft = FMath::Max(GaitState.FistAlphaLeft, GaitState.FistArmGripAlpha);
 		GaitState.FistAlphaLeft = FMath::Max(GaitState.FistAlphaLeft, GaitState.FistArmAlpha[0]);
 		GaitState.FistAlphaRight = FMath::Max(GaitState.FistAlphaRight, GaitState.FistArmAlpha[1]);

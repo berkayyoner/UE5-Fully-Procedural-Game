@@ -74,6 +74,9 @@ private:
 
 	// Where each hand was turned to in the last pose, so it can only turn so fast from there.
 	mutable FQuat LastHandRotation[2] = { FQuat::Identity, FQuat::Identity };
+	// How far the wrist has a swung blade turned edge on (degrees), and the frame it was last eased in.
+	mutable uint64 EdgeRollFrame[2] = { 0, 0 };
+	mutable float EdgeRollKept[2] = { 0.f, 0.f };
 	mutable bool bLastHandValid[2] = { false, false };
 	// How far a holding hand is turned on its forearm, degrees.
 	mutable float ClutchTwistKept[2] = { 0.f, 0.f };

@@ -357,6 +357,8 @@ public:
 
 	// Which way the flat of a blade or an axe head faces, in the world; zero for a round haft that has no flat.
 	FVector GetFlatNormalWorld() const;
+	// The same in the item's own frame.
+	FVector GetFlatAxisLocal() const;
 
 	UFUNCTION(BlueprintPure, Category="Aedir|Item")
 	EAedirDamageType GetDamageType() const;

@@ -268,6 +268,14 @@ struct AEDIR_API FAedirGaitState
 	// How far up the point of a blade held up looks (share of up to ahead), and how far its wrist bends to bring it there.
 	float FistArmBladeUpShare = 0.7f;
 	float FistArmBladeBendDegrees = 45.f;
+	// The way across a held two-edged blade its flat faces, in the item's own frame (zero when it is not one), and how
+	// the wrist turns it so an edge goes first (UAedirFistArms' BladeEdgeLead*).
+	FVector FistArmItemFlat[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	// How the held blade's middle really goes across it (world, cm/s).
+	FVector FistArmBladeGoing[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	float FistArmEdgeLeadMaxDegrees = 80.f;
+	FVector2D FistArmEdgeLeadSpeedMinMax = FVector2D(150.f, 450.f);
+	float FistArmEdgeLeadRate = 18.f;
 
 	// Fighting stance blend, 0 = relaxed, 1 = fully in stance.
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")

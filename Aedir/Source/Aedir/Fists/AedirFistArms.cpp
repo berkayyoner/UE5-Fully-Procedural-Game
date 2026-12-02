@@ -44,14 +44,10 @@ bool UAedirFistArms::CanTakeBothHands() const
 	return IsOneHandBlade(Right) && !AedirFistsHeldItem(GetOwner(), 0);
 }
 
-void UAedirFistArms::LogEdgeFirst(float DeltaTime)
+void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
 {
-	// For the log: how each held blade goes across itself at its middle, against the body's own going, flat first or edge
-	// first, measured on the blade as it really moves.
-	if (CVarAedirEdgeLog.GetValueOnGameThread() == 0)
-	{
-		return;
-	}
+	// How each held blade goes across itself at its middle, against the body's own going, measured on the blade as it
+	// really moves: the wrist turns it edge on along this, and the log says how flat first it went.
 	for (int32 Slot = 0; Slot < 2; ++Slot)
 	{
 		const AAedirItemActor* Item = bArmed[Slot] ? AedirFistsHeldItem(GetOwner(), Slot) : nullptr;
@@ -59,6 +55,7 @@ void UAedirFistArms::LogEdgeFirst(float DeltaTime)
 		if (!Item || DeltaTime <= KINDA_SMALL_NUMBER || FlatNormal.IsNearlyZero())
 		{
 			EdgeItemWas[Slot].Reset();
+			BladeGoing[Slot] = FVector::ZeroVector;
 			continue;
 		}
 		const FVector Axis = Item->GetActorForwardVector();
@@ -67,8 +64,9 @@ void UAedirFistArms::LogEdgeFirst(float DeltaTime)
 		const FVector Going = FVector::VectorPlaneProject(bKnown ? (Middle - EdgeMiddleWas[Slot]) / DeltaTime - GetOwner()->GetVelocity() : FVector::ZeroVector, Axis);
 		EdgeMiddleWas[Slot] = Middle;
 		EdgeItemWas[Slot] = Item;
+		BladeGoing[Slot] = Going;
 		const float Speed = static_cast<float>(Going.Size());
-		if (Speed > 150.f)
+		if (CVarAedirEdgeLog.GetValueOnGameThread() != 0 && Speed > 150.f)
 		{
 			UE_LOG(LogAedir, Log, TEXT("[Edge] %s slot %d at %.0f cm/s: flat first %.2f, one turn %.2f"), *GetNameSafe(GetOwner()), Slot, Speed, FMath::Abs(static_cast<float>(FVector::DotProduct(Going / Speed, FlatNormal))), OneTurn);
 		}
@@ -402,7 +400,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			PeakAhead[Arm] = FMath::Max(PeakAhead[Arm], static_cast<float>(FVector::DotProduct(WristAt - ChestAt, Owner->GetActorForwardVector())));
 		}
 	}
-	LogEdgeFirst(DeltaTime);
+	MeasureBladeGoing(DeltaTime);
 	const FVector ShoulderL = Mesh ? Mesh->GetBoneLocation(TEXT("upperarm_l")) : Owner->GetActorLocation() - Right * 18.f + Up * 45.f;
 	const FVector ShoulderR = Mesh ? Mesh->GetBoneLocation(TEXT("upperarm_r")) : Owner->GetActorLocation() + Right * 18.f + Up * 45.f;
 	const FVector Chest = (ShoulderL + ShoulderR) * 0.5;

@@ -452,6 +452,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeWristBendDegrees = 45.f;
 
+	// A swung blade is turned in the hand about its own length so an edge goes first along the way its middle really goes,
+	// the wrist turning it at most this far, from no turn at the lower speed (cm/s) to all of it at the upper one, easing to
+	// that turn this quickly (a share a second).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="90"))
+	float BladeEdgeLeadMaxDegrees = 90.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector2D BladeEdgeLeadSpeedMinMax = FVector2D(80.f, 250.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.1"))
+	float BladeEdgeLeadRate = 25.f;
+
 	// Drawn across this fast (shares of the mouse's travel a second) the blade starts to cut in one turn, edge on along the
 	// way it goes, instead of first turning in and then out; from the second speed on it is all one turn.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
@@ -647,6 +659,8 @@ public:
 	FVector GetBladeLean(EAedirHand Hand) const { return BladeLean[Index(Hand)]; }
 	// Which way (world) the wrist brings a blade's point round to while it looks ahead.
 	FVector GetBladeAimWay(EAedirHand Hand) const { return BladeAimWay[Index(Hand)]; }
+	// How the held blade's middle goes across it, against the body's own going (world, cm/s).
+	FVector GetBladeGoing(EAedirHand Hand) const { return BladeGoing[Index(Hand)]; }
 
 	// Where the pose puts each arm this frame: the fist and the elbow in the world, and how far the arm is in the guard (0..1).
 	bool GetArm(EAedirHand Hand, FVector& OutFistWorld, FVector& OutElbowWorld, float& OutAlpha) const;
@@ -735,7 +749,8 @@ private:
 	// For aedir.EdgeLog: where each held blade's middle was last frame.
 	FVector EdgeMiddleWas[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	TWeakObjectPtr<const AAedirItemActor> EdgeItemWas[2];
-	void LogEdgeFirst(float DeltaTime);
+	FVector BladeGoing[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	void MeasureBladeGoing(float DeltaTime);
 	bool bArmed[2] = { false, false };
 	float BladeAhead[2] = { 0.f, 0.f };
 	float BladeAim[2] = { 0.f, 0.f };

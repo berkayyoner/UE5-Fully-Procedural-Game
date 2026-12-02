@@ -957,6 +957,11 @@ FVector AAedirItemActor::GetFlatNormalWorld() const
 	return bHasFlat ? GetActorQuat().RotateVector(FlatAxisLocal) : FVector::ZeroVector;
 }
 
+FVector AAedirItemActor::GetFlatAxisLocal() const
+{
+	return GetFlatNormalWorld().IsZero() ? FVector::ZeroVector : FlatAxisLocal;
+}
+
 EAedirDamageType AAedirItemActor::GetDamageType() const
 {
 	// The back of an axe and the hilt of a sword held by its blade strike blunt.
