@@ -1603,6 +1603,9 @@ private:
 		int32 Fast = 0;
 		int32 Spin = 0;
 		int32 Bent = 0;
+		// Frames the hand's or the forearm's middle was inside the trunk, and the deepest it went (cm under the trunk's skin).
+		int32 Inside = 0;
+		float MostInside = 0.f;
 		float MostBehind = -1000.f;
 		float Fastest = 0.f;
 		float MostSpin = 0.f;

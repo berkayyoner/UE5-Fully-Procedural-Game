@@ -918,3 +918,4 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - A body getting up whose hips cannot follow the steps for 2 s lets itself down to try again instead of hanging crouched in the air; at the last step it gives up after 3.5 s.
 - A blade's cut goes over into its one-turn way eased over a sixth of a second, not in one frame; aedir.EdgeLog measures how far a swung blade goes flat first.
 - Swung swords turn edge first: the wrist rolls the blade about its own length toward the way its middle really moves (keeping the nearer edge), the pose's wrist may turn 1800 deg/s; measured flat-first share 0.72 -> 0.53 one-handed, 0.78 -> 0.71 two-handed.
+- Dev: aedir.ClutchWatch also counts frames a holding hand or forearm is inside its own trunk and how deep (measured: at most 4 cm, standing, lying and in a sword fight).

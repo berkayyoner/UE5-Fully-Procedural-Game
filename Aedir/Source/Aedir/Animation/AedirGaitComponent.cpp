@@ -3462,6 +3462,44 @@ void UAedirGaitComponent::WatchClutch(float DeltaTime, const FTransform& BodyFra
 		W.MostBent = FMath::Max(W.MostBent, Bent);
 		W.Bent += Bent > 100.f ? 1 : 0;
 		W.OffSum += FVector::Dist(Body->GetBoneLocation(HandName), ClutchTarget[Slot]);
+		// Inside the trunk: the hand's and the forearm's middles against the trunk's own bodies, how deep under the skin.
+		{
+			float Deepest = 0.f;
+			const FVector Probes[2] = { Body->GetBoneLocation(HandName), (Body->GetBoneLocation(HandName) + Body->GetBoneLocation(ForeName)) * 0.5 };
+			for (const TCHAR* TrunkBone : { TEXT("pelvis"), TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"), TEXT("spine_04"), TEXT("spine_05") })
+			{
+				const FBodyInstance* Trunk = Body->GetBodyInstance(TrunkBone);
+				if (!Trunk || !Trunk->IsValidBodyInstance())
+				{
+					continue;
+				}
+				const FVector Centre = Trunk->GetCOMPosition();
+				for (const FVector& Probe : Probes)
+				{
+					float DistanceSquared = 0.f;
+					FVector Closest;
+					if (Trunk->GetSquaredDistanceToBody(Probe, DistanceSquared, Closest) && DistanceSquared <= 0.f)
+					{
+						// Inside: how far in from the skin, along the way out from the body's middle.
+						const FVector Out = (Probe - Centre).GetSafeNormal();
+						float Skin = 0.f;
+						for (float Step = 1.f; Step < 40.f; Step += 1.f)
+						{
+							float Gap = 0.f;
+							FVector Unused;
+							if (Trunk->GetSquaredDistanceToBody(Probe + Out * Step, Gap, Unused) && Gap > 0.f)
+							{
+								Skin = Step;
+								break;
+							}
+						}
+						Deepest = FMath::Max(Deepest, Skin);
+					}
+				}
+			}
+			W.Inside += Deepest > 2.f ? 1 : 0;
+			W.MostInside = FMath::Max(W.MostInside, Deepest);
+		}
 		if (UAedirProceduralAnimInstance* Posed = Cast<UAedirProceduralAnimInstance>(Body->GetAnimInstance()))
 		{
 			W.PoseOffSum += BalanceComponent && BalanceComponent->IsRagdoll()
@@ -3490,8 +3528,8 @@ void UAedirGaitComponent::WatchClutch(float DeltaTime, const FTransform& BodyFra
 			FAedirClutchWatch& W = ClutchWatch[Slot];
 			if (W.Frames > 0)
 			{
-				UE_LOG(LogAedir, Log, TEXT("[ClutchWatch] %s %s: %d frames, behind %d (most %.0f cm), thrown %d (most %.0f cm/s), spun %d (most %.0f deg/s), bent past %d (most %.0f deg), off its place %.1f cm on average (the pose %.1f), at %s"), *CreatureOwner->GetName(), Slot == 0 ? TEXT("left") : TEXT("right"),
-					W.Frames, W.Behind, W.MostBehind, W.Fast, W.Fastest, W.Spin, W.MostSpin, W.Bent, W.MostBent, W.OffSum / W.Frames, W.PoseOffSum / W.Frames, *ClutchTargetIn[Slot].ToCompactString());
+				UE_LOG(LogAedir, Log, TEXT("[ClutchWatch] %s %s: %d frames, inside the trunk %d (deepest %.0f cm), behind %d (most %.0f cm), thrown %d (most %.0f cm/s), spun %d (most %.0f deg/s), bent past %d (most %.0f deg), off its place %.1f cm on average (the pose %.1f), at %s"), *CreatureOwner->GetName(), Slot == 0 ? TEXT("left") : TEXT("right"),
+					W.Frames, W.Inside, W.MostInside, W.Behind, W.MostBehind, W.Fast, W.Fastest, W.Spin, W.MostSpin, W.Bent, W.MostBent, W.OffSum / W.Frames, W.PoseOffSum / W.Frames, *ClutchTargetIn[Slot].ToCompactString());
 			}
 			W = FAedirClutchWatch();
 		}
