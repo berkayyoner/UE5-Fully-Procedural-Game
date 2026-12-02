@@ -1220,6 +1220,8 @@ private:
 	TWeakObjectPtr<const AActor> LastBladeTouch;
 	double LastBladeTouchTime = -1.0;
 	double LastScrapeSoundTime = -1.0;
+	// How far the blades have slid along each other while touching since the scrape was last heard.
+	float ScrapeSlidCm = 0.f;
 	double LastSparkTime = -1.0;
 	double LastClashKnockTime = -1.0;
 	void KnockOnWorld(const AAedirItemActor* Item, const FHitResult& Hit, float KnockSpeed);

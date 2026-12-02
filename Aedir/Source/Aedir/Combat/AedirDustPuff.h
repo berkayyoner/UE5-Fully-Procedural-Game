@@ -57,6 +57,14 @@ public:
 	UPROPERTY(EditAnywhere, Category="Aedir|Dust")
 	FAedirDustLook Look;
 
+	// At night a puff is this much as thick and as bright as by day, so it does not stand out lit in the dark; between dusk
+	// and full day it goes over by the daylight.
+	UPROPERTY(EditAnywhere, Category="Aedir|Dust", meta=(ClampMin="0", ClampMax="1"))
+	float NightOpacityShare = 0.15f;
+
+	UPROPERTY(EditAnywhere, Category="Aedir|Dust", meta=(ClampMin="0", ClampMax="1"))
+	float NightColorShare = 0.3f;
+
 private:
 	void Begin(const FVector& Normal, float Strength);
 
@@ -66,6 +74,7 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<class UMaterialInstanceDynamic> Material;
 
+	float DaylightOpacity = 1.f;
 	TArray<FVector> Places;
 	TArray<FVector> Speeds;
 	TArray<float> Sizes;

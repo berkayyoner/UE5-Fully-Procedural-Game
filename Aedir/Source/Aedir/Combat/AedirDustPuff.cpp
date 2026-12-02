@@ -1,5 +1,7 @@
 #include "Combat/AedirDustPuff.h"
 
+#include "Weather/AedirWeatherManager.h"
+
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -56,8 +58,10 @@ void AAedirDustPuff::Begin(const FVector& Normal, float Strength)
 	}
 	Amount = FMath::Lerp(0.5f, 1.f, Strength);
 	Material = UMaterialInstanceDynamic::Create(Base, this);
-	Material->SetVectorParameterValue(TEXT("Color"), Look.Color);
-	Material->SetScalarParameterValue(TEXT("Strength"), Look.Opacity * Amount);
+	const float Daylight = AAedirWeatherManager::GetDaylight(GetWorld());
+	DaylightOpacity = FMath::Lerp(NightOpacityShare, 1.f, Daylight);
+	Material->SetVectorParameterValue(TEXT("Color"), Look.Color * FMath::Lerp(NightColorShare, 1.f, Daylight));
+	Material->SetScalarParameterValue(TEXT("Strength"), Look.Opacity * DaylightOpacity * Amount);
 	Puffs->SetStaticMesh(Plane);
 	Puffs->SetMaterial(0, Material);
 	// Thrown back off the skin the way the blow came, spread wide, a little rising.
@@ -86,7 +90,7 @@ void AAedirDustPuff::Tick(float DeltaSeconds)
 	}
 	const float T = Age / Life;
 	// Thick at once, thinning to nothing.
-	Material->SetScalarParameterValue(TEXT("Strength"), Look.Opacity * Amount * FMath::Square(1.f - T));
+	Material->SetScalarParameterValue(TEXT("Strength"), Look.Opacity * DaylightOpacity * Amount * FMath::Square(1.f - T));
 	FVector Eye = GetActorLocation() + FVector(100.f, 0.f, 0.f);
 	if (const APlayerController* Viewer = GetWorld()->GetFirstPlayerController(); Viewer && Viewer->PlayerCameraManager)
 	{

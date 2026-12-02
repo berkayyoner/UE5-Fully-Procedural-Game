@@ -1375,6 +1375,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", Units="cm"))
 	float TrunkWoundHipBackCm = 4.f;
 
+	// A blow on the trunk or a shoulder is not held by a hand: the muscles there draw tight against it for a moment instead.
+	// Struck in front or behind, the upper body bends forward over it as over a cut; struck on a side, it bends down to that
+	// side. From ClutchBlowMinPush up to TrunkFlinchDegreesMinMax.Y at ClutchBlowFullPush, drawn in over TrunkFlinchInSeconds,
+	// held TrunkFlinchHoldSeconds and let go over TrunkFlinchOutSeconds.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", ClampMax="60", Units="deg"))
+	FVector2D TrunkFlinchDegreesMinMax = FVector2D(15.0, 38.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0.01", Units="s"))
+	float TrunkFlinchInSeconds = 0.12f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", Units="s"))
+	float TrunkFlinchHoldSeconds = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0.01", Units="s"))
+	float TrunkFlinchOutSeconds = 0.6f;
+
 	// The slack shape the weak muscles of a body that is down pull it to (falling, knocked down, out cold): the hips and the
 	// knees a little bent, the arms down at the sides with the elbows bent, the back and the neck bowed forward. Degrees.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Limp")
@@ -1644,6 +1660,11 @@ private:
 	float SmoothedSwingTwist = 0.f;
 	float SmoothedSwingBend = 0.f;
 	float SmoothedWoundBend = 0.f;
+	// The trunk's flinch from the last blow on it: how far forward and to which side (degrees, + to the right), and since when.
+	float TrunkFlinchPitch = 0.f;
+	float TrunkFlinchRoll = 0.f;
+	float TrunkFlinchAge = 1000.f;
+	float TrunkFlinchDrawn = 0.f;
 	// The neck wound the hands were last let go for, so what they held is dropped only once for it.
 	int32 ThroatDroppedFor = INDEX_NONE;
 	float SmoothedPunchLean = 0.f;

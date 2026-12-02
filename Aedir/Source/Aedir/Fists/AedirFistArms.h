@@ -460,6 +460,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeOneTurnSpeedMax = 5.f;
 
+	// How quickly a cut goes over into the one-turn way once drawn fast, a share a second: at once, the wrist was thrown from
+	// the slow way's turn to the fast one's in a frame and the swing jerked.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.1"))
+	float BladeOneTurnRiseRate = 6.f;
+
 	// How quickly a fast cut goes back to the slow two-turn way once the mouse slows, a share a second.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeOneTurnFadeRate = 2.5f;
@@ -727,6 +732,10 @@ private:
 	float WaistYaw = 0.f;
 	float WaistYawRate = 0.f;
 	float FistTurn[2] = { 0.f, 0.f };
+	// For aedir.EdgeLog: where each held blade's middle was last frame.
+	FVector EdgeMiddleWas[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	TWeakObjectPtr<const AAedirItemActor> EdgeItemWas[2];
+	void LogEdgeFirst(float DeltaTime);
 	bool bArmed[2] = { false, false };
 	float BladeAhead[2] = { 0.f, 0.f };
 	float BladeAim[2] = { 0.f, 0.f };

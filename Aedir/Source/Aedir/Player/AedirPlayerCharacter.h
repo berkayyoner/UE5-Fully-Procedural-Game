@@ -288,6 +288,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float LockOnSteepestPitch = -35.f;
 
+	// At one lying on the ground the view looks down at the body as steeply as it really lies, down to this, the height
+	// between counted as if seen from no nearer than LockOnDownLevelDistanceCm across.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
+	float LockOnDownSteepestPitch = -60.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="1", Units="cm"))
+	float LockOnDownLevelDistanceCm = 70.f;
+
 	// Z: the camera as in Half Sword, close behind the head and moving with it, looking level.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float HeadCameraArmLengthCm = 95.f;

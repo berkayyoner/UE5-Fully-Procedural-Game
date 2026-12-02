@@ -122,6 +122,20 @@ void AAedirItemActor::BeginPlay()
 
 void AAedirItemActor::HandleMeshHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit)
 {
+	// Steel that came to be loose some other way than let go of from a hand (laid in the world, spawned, knocked out of a
+	// rack) rings too as it comes down: the speed the blow took from it is its push over its weight.
+	UWorld* World = GetWorld();
+	if (World && Mesh && Mesh->IsSimulatingPhysics() && !IsHeld() && IsSteelWeapon() && !World->GetTimerManager().IsTimerActive(DropWatchTimer) && !Cast<AAedirCreature>(OtherActor))
+	{
+		const float Lost = static_cast<float>(NormalImpulse.Size()) / FMath::Max(Mesh->GetMass(), 0.01f);
+		const double Time = World->GetTimeSeconds();
+		if (Lost > DropSoundLeastSpeedCm && Time - LastDropSoundTime > DropSoundEverySeconds)
+		{
+			LastDropSoundTime = Time;
+			UAedirSfxSubsystem::Play(this, EAedirSfx::MetalDrop, Hit.ImpactPoint, FMath::Clamp(FMath::GetRangePct(DropSoundLeastSpeedCm, DropSoundFullSpeedCm, Lost), 0.15f, 1.f));
+			UE_CLOG(CVarAedirItemSoundLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[ItemSound] %s lands on %s, losing %.0f cm/s"), *GetName(), *GetNameSafe(OtherActor), Lost);
+		}
+	}
 	// Loose on the ground and struck by a creature's swinging limb: thrown as the limb's weight against its own would throw it.
 	if (!Mesh || !Mesh->IsSimulatingPhysics() || IsHeld() || !Cast<AAedirCreature>(OtherActor) || !Cast<USkeletalMeshComponent>(OtherComp) || !OtherComp->IsSimulatingPhysics(Hit.BoneName))
 	{

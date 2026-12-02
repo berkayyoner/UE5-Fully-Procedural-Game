@@ -43,7 +43,7 @@ public:
 
 	// How wide a spark's glow is; its hot core is about a third of it.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0.01", Units="cm"))
-	float SparkWidthCm = 0.1f;
+	float SparkWidthCm = 0.2f;
 
 	// A spark is drawn as the streak it makes in this much time, never shorter than SparkLeastLengthCm.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0", Units="s"))
@@ -58,7 +58,7 @@ public:
 
 	// The colour of a hot spark (bright beyond 1 for its glow).
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks")
-	FLinearColor SparkColor = FLinearColor(18.f, 6.f, 1.3f);
+	FLinearColor SparkColor = FLinearColor(28.f, 9.5f, 2.f);
 
 private:
 	UPROPERTY(Transient)

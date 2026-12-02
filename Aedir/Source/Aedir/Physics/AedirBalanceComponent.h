@@ -400,7 +400,7 @@ public:
 	float FistWorldSoundMaxSpeed = 700.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Fist", meta=(ClampMin="0", Units="cm/s"))
-	float FistWorldHarmlessSpeed = 150.f;
+	float FistWorldHarmlessSpeed = 380.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Fist", meta=(ClampMin="0"))
 	float FistWorldWoundShare = 1.f;
@@ -600,19 +600,31 @@ public:
 	float BlowSlackMaxScale = 1.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))
-	float BlowSlackFitShare = 0.3f;
+	float BlowSlackFitShare = 0.4f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))
 	float BlowSlackWornShare = 0.8f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
-	float BlowSlackFitSeconds = 0.2f;
+	float BlowSlackFitSeconds = 0.3f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
 	float BlowSlackWornSeconds = 1.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
-	float BlowSlackReturnSeconds = 0.08f;
+	float BlowSlackReturnSeconds = 0.2f;
+
+	// The part struck (the trunk, the head or an arm) goes slacker still than the rest: by BlowPartSlackShare of what it has
+	// left for BlowPartSlackSeconds at a push of BlowSoftFullPush (in proportion, up to BlowSlackMaxScale times, as above),
+	// taking hold again over BlowPartReturnSeconds, so the blow is seen where it landed.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))
+	float BlowPartSlackShare = 0.65f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", Units="s"))
+	float BlowPartSlackSeconds = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0.01", Units="s"))
+	float BlowPartReturnSeconds = 0.35f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
 	float BlowSoftFullPush = 250.f;
@@ -1241,7 +1253,16 @@ public:
 	float HoistDoneLateUpright = 0.4f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
-	float HoistGiveUpSeconds = 5.f;
+	float HoistGiveUpSeconds = 3.5f;
+
+	// The steps wait for the hips, and a body whose hips cannot come after them (a leg caught under it, a foot that found no
+	// ground) was held by the pull half up, crouched in the air where no body could hang. Not a HoistStallProgress further on
+	// in HoistStallSeconds with the key held, it lets itself down to try again.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.01"))
+	float HoistStallProgress = 0.08f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.1", Units="s"))
+	float HoistStallSeconds = 2.f;
 
 	// Getting up the body stands on what it has on the ground, and is only as steady as its lift and strength: struck or
 	// worn, the chest leaning off where the step has it is drawn on over by its weight (HoistTipShare of what gravity would
@@ -1718,6 +1739,9 @@ private:
 	float HitRecoveryScale = 1.f;
 	float BlowSoftness = 0.f;
 	double BlowSoftUntil = -100.0;
+	// The struck part's own slack: the trunk, the head, the left arm and the right arm.
+	float PartSoftness[4] = { 0.f, 0.f, 0.f, 0.f };
+	double PartSoftUntil[4] = { -100.0, -100.0, -100.0, -100.0 };
 	double NextSlackLogTime = 0.0;
 	double RecoveryWatchSince = -1.0;
 	float RecoveryWatchLowest = 1.f;
@@ -1805,6 +1829,8 @@ private:
 	FVector HoistNeutralKey = FVector::ZeroVector;
 	float HoistLeanLogged = 0.f;
 	float HoistLastStepFor = 0.f;
+	float HoistStallFrom = 0.f;
+	float HoistStallFor = 0.f;
 	FVector HoistSelfLean = FVector::ZeroVector;
 	FVector HoistLeanSmoothed = FVector::ZeroVector;
 	// How the body lay when it started getting up.

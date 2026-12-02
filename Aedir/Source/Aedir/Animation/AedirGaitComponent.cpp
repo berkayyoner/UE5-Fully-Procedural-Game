@@ -1013,6 +1013,21 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		GaitState.SpineLeanPitch -= SmoothedWoundBend * TrunkWoundBendDegrees;
 		GaitState.HipForwardOffset -= SmoothedWoundBend * TrunkWoundHipBackCm * ActorScale;
 	}
+	// The trunk drawn tight a moment after a blow on it.
+	{
+		TrunkFlinchAge += DeltaTime;
+		const float In = FMath::SmoothStep(0.f, 1.f, TrunkFlinchAge / FMath::Max(TrunkFlinchInSeconds, 0.01f));
+		const float Out = 1.f - FMath::SmoothStep(0.f, 1.f, (TrunkFlinchAge - TrunkFlinchInSeconds - TrunkFlinchHoldSeconds) / FMath::Max(TrunkFlinchOutSeconds, 0.01f));
+		TrunkFlinchDrawn = (BalanceComponent && BalanceComponent->IsRagdoll()) || (CreatureOwner->Stats && CreatureOwner->Stats->IsDead()) ? 0.f : In * Out;
+		GaitState.SpineLeanPitch -= TrunkFlinchPitch * TrunkFlinchDrawn;
+		static const IConsoleVariable* FlinchLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+		if (FlinchLog && FlinchLog->GetInt() != 0 && TrunkFlinchAge < 1.2f && GFrameCounter % 6 == 0 && CreatureOwner->GetMesh())
+		{
+			// Where the chest has gone over the hips, forward and to the right, in the body's frame.
+			const FVector Over = CreatureOwner->GetActorTransform().InverseTransformVectorNoScale(CreatureOwner->GetMesh()->GetBoneLocation(TEXT("spine_05")) - CreatureOwner->GetMesh()->GetBoneLocation(TEXT("pelvis")));
+			UE_LOG(LogAedir, Log, TEXT("[Flinch] %s %.2f s after a blow on the trunk: drawn %.2f (%.0f forward, %.0f to the right), the chest %.1f cm ahead of the hips and %.1f to the right"), *GetNameSafe(CreatureOwner), TrunkFlinchAge, TrunkFlinchDrawn, TrunkFlinchPitch, TrunkFlinchRoll, Over.X, Over.Y);
+		}
+	}
 	const float TwistTarget = FMath::Clamp(LookYaw * SpineTwistScale, -SpineTwistLimitDegrees, SpineTwistLimitDegrees);
 	SmoothedSpineTwist = FMath::FInterpTo(SmoothedSpineTwist, TwistTarget, DeltaTime, LookInterpSpeed);
 	SmoothedSwingTwist = FMath::FInterpTo(SmoothedSwingTwist, Combat ? Combat->GetSwingTwistDegrees() : 0.f, DeltaTime, AedirSwingTwistInterpSpeed);
@@ -1221,6 +1236,8 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		GaitState.SpineTwistYaw += Fists->GetWaistYaw();
 	}
 	GaitState.SpineLeanRoll = InertiaRoll + LocalDirection.Y * SpeedAlpha * MoveDirectionLeanRollDegrees;
+	// Drawn down to the side a blow struck (set with the forward bend above).
+	GaitState.SpineLeanRoll += TrunkFlinchRoll * TrunkFlinchDrawn;
 	// The trunk leans off the broken leg while it bears, sparing it.
 	if (BrokenLeg >= 0)
 	{
@@ -2640,7 +2657,23 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				}
 				int32 PartSide = 0;
 				const EAedirClutchPart Struck = AedirClutchPartOf(Blow.Bone, PartSide);
-				if (Blow.Push >= ClutchBlowMinPush && Struck != EAedirClutchPart::None && Struck != EAedirClutchPart::Arm && Body->GetBoneIndex(Blow.Bone) != INDEX_NONE)
+				// A blow on the trunk or a shoulder draws the muscles there tight instead of a hand to it; one on an arm, as one
+				// that is blocked, does nothing. Only a cut or a break there is held.
+				if (Blow.Push >= ClutchBlowMinPush && (Struck == EAedirClutchPart::Trunk || Struck == EAedirClutchPart::Shoulder) && Body->GetBoneIndex(Blow.Bone) != INDEX_NONE)
+				{
+					const float Hard = FMath::Clamp((Blow.Push - ClutchBlowMinPush) / FMath::Max(ClutchBlowFullPush - ClutchBlowMinPush, 1.f), 0.f, 1.f);
+					const float Degrees = FMath::Lerp(static_cast<float>(TrunkFlinchDegreesMinMax.X), static_cast<float>(TrunkFlinchDegreesMinMax.Y), Hard);
+					// Where on the trunk round its middle it was struck: in front or behind it bends forward, on a side to it.
+					const FVector Round = ActorTransform.InverseTransformVectorNoScale(Blow.World - Body->GetBoneLocation(TEXT("spine_03"))).GetSafeNormal2D();
+					const float SideShare = FMath::Abs(static_cast<float>(Round.Y));
+					const float Fresh = FMath::Max(1.f - TrunkFlinchAge / FMath::Max(TrunkFlinchInSeconds + TrunkFlinchHoldSeconds + TrunkFlinchOutSeconds, 0.01f), 0.f);
+					// A new blow while still drawn in from the last one draws it in no less than it was.
+					TrunkFlinchPitch = FMath::Max(Degrees * (1.f - SideShare), TrunkFlinchPitch * Fresh);
+					TrunkFlinchRoll = Degrees * SideShare * FMath::Sign(static_cast<float>(Round.Y));
+					TrunkFlinchAge = 0.f;
+					FacePainFlash = FMath::Max(FacePainFlash, FMath::Lerp(FacePainHurtMin, 1.f, Hard));
+				}
+				else if (Blow.Push >= ClutchBlowMinPush && Struck != EAedirClutchPart::None && Struck != EAedirClutchPart::Arm && Body->GetBoneIndex(Blow.Bone) != INDEX_NONE)
 				{
 					NewHurts.Add({ Blow.Bone, Blow.Local, FMath::Clamp((Blow.Push - ClutchBlowMinPush) / FMath::Max(ClutchBlowFullPush - ClutchBlowMinPush, 1.f), 0.f, 1.f) });
 					FacePainFlash = FMath::Max(FacePainFlash, FMath::Lerp(FacePainHurtMin, 1.f, NewHurts.Last().Severity));

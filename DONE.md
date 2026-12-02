@@ -906,3 +906,14 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - LayDecal takes a fifth word, how far ahead the decal is laid.
 - Metal sparks fewer (2 to 6) and far thinner (0.1 cm glow, dimmer so the bloom no longer widens them); their speed and life unchanged.
 - Footprints are a plain shoe sole measured off the outline the user gave (broad round front, inner arch drawn in, narrower round heel) instead of a bare foot with toes.
+- Step and blow dust fades to 15% thickness and 30% brightness at night, by the daylight.
+- Metal weapons dropped on the ground ring quieter (0.75 to 0.5).
+- Blades scrape only once they have slid 6 cm along each other faster than 140 cm/s while touching, not on every touch.
+- Loose steel laid in the world or spawned (not only let go of from a hand) rings as it lands, from its hit impulse over its weight.
+- Sparks a little thicker again (0.2 cm, brighter) so they can be seen.
+- A hand put against something fixed is no longer hurt by its own hold pressing it in, and a fist on something fixed is weighed by its speed from 380 cm/s, so a touch neither wounds nor bleeds.
+- Blows on the trunk or a shoulder no longer bring a hand to them: the upper body draws tight for a moment, bending forward when struck in front or behind and down to the side struck.
+- Blows slacken the body longer (0.3 s, 0.4 of its strength) and the part struck (trunk, head or an arm) slacker still, 65% for 0.5 s, easing back over 0.35 s.
+- Lock-on finds a foe lying on the ground by its bearing and looks down at its body as steeply as 60 degrees.
+- A body getting up whose hips cannot follow the steps for 2 s lets itself down to try again instead of hanging crouched in the air; at the last step it gives up after 3.5 s.
+- A blade's cut goes over into its one-turn way eased over a sixth of a second, not in one frame; aedir.EdgeLog measures how far a swung blade goes flat first.

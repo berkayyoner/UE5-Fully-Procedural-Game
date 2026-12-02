@@ -14,6 +14,11 @@
 
 namespace
 {
+	TAutoConsoleVariable<int32> CVarAedirEdgeLog(TEXT("aedir.EdgeLog"), 0, TEXT("Logs how far a swung blade goes flat first: 0 the edge leads, 1 the flat."));
+}
+
+namespace
+{
 	const AAedirItemActor* AedirFistsHeldItem(const AActor* Owner, int32 Slot)
 	{
 		const AAedirCreature* Creature = Cast<AAedirCreature>(Owner);
@@ -37,6 +42,37 @@ bool UAedirFistArms::CanTakeBothHands() const
 {
 	const AAedirItemActor* Right = AedirFistsHeldItem(GetOwner(), 1);
 	return IsOneHandBlade(Right) && !AedirFistsHeldItem(GetOwner(), 0);
+}
+
+void UAedirFistArms::LogEdgeFirst(float DeltaTime)
+{
+	// For the log: how each held blade goes across itself at its middle, against the body's own going, flat first or edge
+	// first, measured on the blade as it really moves.
+	if (CVarAedirEdgeLog.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	for (int32 Slot = 0; Slot < 2; ++Slot)
+	{
+		const AAedirItemActor* Item = bArmed[Slot] ? AedirFistsHeldItem(GetOwner(), Slot) : nullptr;
+		const FVector FlatNormal = Item ? Item->GetFlatNormalWorld() : FVector::ZeroVector;
+		if (!Item || DeltaTime <= KINDA_SMALL_NUMBER || FlatNormal.IsNearlyZero())
+		{
+			EdgeItemWas[Slot].Reset();
+			continue;
+		}
+		const FVector Axis = Item->GetActorForwardVector();
+		const FVector Middle = Item->GetGripWorld() + Axis * (Item->GetWeaponLength() * 0.6f);
+		const bool bKnown = EdgeItemWas[Slot].Get() == Item;
+		const FVector Going = FVector::VectorPlaneProject(bKnown ? (Middle - EdgeMiddleWas[Slot]) / DeltaTime - GetOwner()->GetVelocity() : FVector::ZeroVector, Axis);
+		EdgeMiddleWas[Slot] = Middle;
+		EdgeItemWas[Slot] = Item;
+		const float Speed = static_cast<float>(Going.Size());
+		if (Speed > 150.f)
+		{
+			UE_LOG(LogAedir, Log, TEXT("[Edge] %s slot %d at %.0f cm/s: flat first %.2f, one turn %.2f"), *GetNameSafe(GetOwner()), Slot, Speed, FMath::Abs(static_cast<float>(FVector::DotProduct(Going / Speed, FlatNormal))), OneTurn);
+		}
+	}
 }
 
 void UAedirFistArms::SetTwoHand(bool bInTwoHand)
@@ -211,7 +247,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		// A blade drawn fast either way cuts in one turn; it keeps to that while the stroke lasts and lets go of it slowly.
 		const float AcrossSpeed = FMath::Abs(After - Before) / DeltaTime;
 		const float Fast = FMath::Clamp((AcrossSpeed - BladeOneTurnSpeedMin) / FMath::Max(BladeOneTurnSpeedMax - BladeOneTurnSpeedMin, KINDA_SMALL_NUMBER), 0.f, 1.f);
-		OneTurn = FMath::Max(Fast, FMath::FInterpConstantTo(OneTurn, 0.f, DeltaTime, BladeOneTurnFadeRate));
+		OneTurn = Fast > OneTurn ? FMath::FInterpConstantTo(OneTurn, Fast, DeltaTime, BladeOneTurnRiseRate) : FMath::FInterpConstantTo(OneTurn, 0.f, DeltaTime, BladeOneTurnFadeRate);
 		Inward = FMath::Max(InwardShare, 0.f) / DeltaTime;
 		if (InwardShare > 0.f)
 		{
@@ -366,6 +402,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			PeakAhead[Arm] = FMath::Max(PeakAhead[Arm], static_cast<float>(FVector::DotProduct(WristAt - ChestAt, Owner->GetActorForwardVector())));
 		}
 	}
+	LogEdgeFirst(DeltaTime);
 	const FVector ShoulderL = Mesh ? Mesh->GetBoneLocation(TEXT("upperarm_l")) : Owner->GetActorLocation() - Right * 18.f + Up * 45.f;
 	const FVector ShoulderR = Mesh ? Mesh->GetBoneLocation(TEXT("upperarm_r")) : Owner->GetActorLocation() + Right * 18.f + Up * 45.f;
 	const FVector Chest = (ShoulderL + ShoulderR) * 0.5;

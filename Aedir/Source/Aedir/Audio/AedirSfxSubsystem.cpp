@@ -33,7 +33,7 @@ namespace
 		{ TEXT("Armour"), 0.85f, 250.f, 3000.f },
 		{ TEXT("Whoosh"), 0.45f, 80.f, 900.f },
 		{ TEXT("MetalScrape"), 0.7f, 200.f, 2200.f },
-		{ TEXT("MetalDrop"), 0.75f, 200.f, 2200.f },
+		{ TEXT("MetalDrop"), 0.5f, 200.f, 2200.f },
 	};
 	static_assert(UE_ARRAY_COUNT(AedirSfxKinds) == static_cast<int32>(EAedirSfx::Count), "A volume for every kind of sound");
 	// Recorded takes chosen from the sound libraries for each kind, in the order of the kinds above. A kind with none keeps

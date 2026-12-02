@@ -174,6 +174,8 @@ public:
 	void SetTwoHandGrip(float Alpha);
 	// How far a blow just now has slackened the muscles (0..1), so it is felt through the body; it passes off by itself.
 	void SetBlowSoftness(float Share);
+	// How much slacker still the part a blow landed on is (0..1): the trunk, the head, the left arm, the right arm.
+	void SetPartBlowSoftness(const float (&Shares)[4]);
 
 	// Builds the controls on the body's bones; called again whenever the physics bodies are made anew.
 	void Setup(USkeletalMeshComponent* InMesh, UCapsuleComponent* InCapsule);
@@ -313,6 +315,7 @@ private:
 	TArray<FName> ForearmControls[2];
 	float TwoHandGrip = 0.f;
 	float BlowSoftness = 0.f;
+	float PartBlowSoftness[4] = { 0.f, 0.f, 0.f, 0.f };
 	TArray<FName> LegControls;
 	TArray<FName> LeftLegControls;
 	TArray<FName> RightLegControls;

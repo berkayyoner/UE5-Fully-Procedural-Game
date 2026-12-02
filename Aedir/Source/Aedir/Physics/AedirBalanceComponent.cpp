@@ -960,6 +960,14 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 		BlowSoftness = FMath::Max(BlowSoftness - DeltaTime / FMath::Max(BlowSlackReturnSeconds, 0.01f), 0.f);
 	}
 	BodyControl->SetBlowSoftness(BlowSoftness);
+	for (int32 Part = 0; Part < 4; ++Part)
+	{
+		if (!GetWorld() || GetWorld()->GetTimeSeconds() >= PartSoftUntil[Part])
+		{
+			PartSoftness[Part] = FMath::Max(PartSoftness[Part] - DeltaTime / FMath::Max(BlowPartReturnSeconds, 0.01f), 0.f);
+		}
+	}
+	BodyControl->SetPartBlowSoftness(PartSoftness);
 	{
 		bool bKickLeft = false;
 		FVector KickFoot = FVector::ZeroVector;
@@ -2739,6 +2747,17 @@ void UAedirBalanceComponent::MulticastBoneImpulse_Implementation(FName Bone, FVe
 		// As long as the blow was hard: in proportion to its push, longer still for one past the full push.
 		const float Hard = FMath::Clamp(static_cast<float>(Push.Size()) / FMath::Max(BlowSoftFullPush, 1.f), 0.f, FMath::Max(BlowSlackMaxScale, 1.f));
 		BlowSoftUntil = FMath::Max(BlowSoftUntil, Now + FMath::Lerp(BlowSlackFitSeconds, BlowSlackWornSeconds, Worn) * Hard);
+		// And the part it landed on most of all.
+		const FString Struck = Bone.ToString();
+		const int32 Part = Struck.StartsWith(TEXT("head")) || Struck.StartsWith(TEXT("neck")) ? 1
+			: Struck.EndsWith(TEXT("_l")) && (Struck.StartsWith(TEXT("clavicle")) || Struck.StartsWith(TEXT("upperarm")) || Struck.StartsWith(TEXT("lowerarm")) || Struck.StartsWith(TEXT("hand"))) ? 2
+			: Struck.EndsWith(TEXT("_r")) && (Struck.StartsWith(TEXT("clavicle")) || Struck.StartsWith(TEXT("upperarm")) || Struck.StartsWith(TEXT("lowerarm")) || Struck.StartsWith(TEXT("hand"))) ? 3
+			: Struck.StartsWith(TEXT("spine")) || Struck == TEXT("pelvis") ? 0 : INDEX_NONE;
+		if (Part != INDEX_NONE)
+		{
+			PartSoftness[Part] = FMath::Max(PartSoftness[Part], BlowPartSlackShare * Size);
+			PartSoftUntil[Part] = FMath::Max(PartSoftUntil[Part], Now + BlowPartSlackSeconds * Hard);
+		}
 		static const IConsoleVariable* SlackLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
 		if (SlackLog && SlackLog->GetInt() != 0 && Slack > 0.02f && Now >= NextSlackLogTime)
 		{
@@ -3493,6 +3512,8 @@ void UAedirBalanceComponent::StartHoist()
 	HoistNeutralKey = GetUpKeyWay;
 	HoistLeanLogged = 0.f;
 	HoistLastStepFor = 0.f;
+	HoistStallFrom = 0.f;
+	HoistStallFor = 0.f;
 	HoistSelfLean = FVector::ZeroVector;
 	HoistLeanSmoothed = FVector::ZeroVector;
 	HoistLeadSide = FMath::RandBool() ? 1 : 0;
@@ -3907,6 +3928,19 @@ void UAedirBalanceComponent::UpdateHoist(float FrameSeconds)
 			const bool bCrossing = StepAt > FMath::FloorToFloat(HoistProgress) && StepAt < Last;
 			HoistStepWaited = bCrossing ? HoistStepWaited + DeltaTime : 0.f;
 			HoistProgress = bCrossing && HoistTrailLogged > HoistStepArriveCm * Size && HoistStepWaited < HoistStepWaitSeconds ? StepAt - 0.001f : Next;
+			// Stuck: the hips held behind the step, the step waiting on them. Only before the last step: in it, the body
+			// stands or gives up by its own measure below.
+			if (HoistProgress - HoistStallFrom >= HoistStallProgress || HoistProgress >= Last - 1.f)
+			{
+				HoistStallFrom = HoistProgress;
+				HoistStallFor = 0.f;
+			}
+			else if ((HoistStallFor += DeltaTime) >= HoistStallSeconds)
+			{
+				UE_LOG(LogAedir, Log, TEXT("[GetUp] %s is stuck at step %.2f of %.0f, the hips %.0f cm off where it has them (lift %.2f, strength %.2f): it lets itself down to try again."), *GetNameSafe(GetOwner()), HoistProgress, Last, HoistTrailLogged, GetUpLift, Strength);
+				StopHoist(TEXT("stuck"));
+				return;
+			}
 		}
 	}
 	else
@@ -5148,6 +5182,12 @@ void UAedirBalanceComponent::HurtPartOnImpact(FName Bone, const FVector& NormalI
 		|| PartName.StartsWith(TEXT("index")) || PartName.StartsWith(TEXT("middle")) || PartName.StartsWith(TEXT("ring")) || PartName.StartsWith(TEXT("pinky")) || PartName.StartsWith(TEXT("thumb"));
 	const UAedirStatsComponent* LyingStats = FindStats();
 	const bool bAwakeDown = bIsRagdoll && FallWatchLeft <= 0.f && !(LyingStats && (LyingStats->IsDead() || LyingStats->IsDying() || LyingStats->IsKnockedOut()));
+	// On its feet, an arm put against the ground or something fixed is moved there by its own hold, which presses it in
+	// however slowly it came: its push is no measure of a blow. A fist thrown into it is weighed by the speed it came at.
+	if (bArm && !bIsRagdoll)
+	{
+		return;
+	}
 	const float Harmless = bArm && bAwakeDown ? FMath::Max(ImpactHarmlessSpeed, DownArmHarmlessSpeed) : ImpactHarmlessSpeed;
 	double& Last = LastPartImpactTime.FindOrAdd(Bone);
 	if (Speed <= Harmless || Now - Last < 0.25)
@@ -5224,7 +5264,8 @@ float UAedirBalanceComponent::KnockPart(FName Bone, FName BehindBone, float Spee
 			const FString Name = Bone.ToString();
 			const FName Front(*Name.Replace(TEXT("hand"), TEXT("middle_01")).Replace(TEXT("foot"), TEXT("ball")));
 			const FVector At = MarkAt ? *MarkAt : BodyMesh->GetBoneIndex(Front) != INDEX_NONE ? BodyMesh->GetBoneLocation(Front) : BodyMesh->GetBoneLocation(Bone);
-			Own->Wounds->AddWound(Bone, At - Away * FistWorldMarkOutCm, -Away, EAedirDamageType::Blunt, Joules, 0.f, Away);
+			// Weighed by how fast it struck as any blunt blow is, so a hand brought against a wall is not worn as a punch.
+			Own->Wounds->AddWound(Bone, At - Away * FistWorldMarkOutCm, -Away, EAedirDamageType::Blunt, Joules, 0.f, Away, Speed);
 		}
 		Damage = (Speed - FistWorldHarmlessSpeed) * FistWorldDamagePerSpeed * DamageShare;
 		if (UAedirStatsComponent* StatsComponent = FindStats())

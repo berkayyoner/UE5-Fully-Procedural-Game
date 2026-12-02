@@ -251,6 +251,25 @@ void UAedirBodyControlComponent::SetBlowSoftness(float Share)
 	}
 }
 
+void UAedirBodyControlComponent::SetPartBlowSoftness(const float (&Shares)[4])
+{
+	bool bChanged = false;
+	for (int32 Part = 0; Part < 4; ++Part)
+	{
+		const float Clamped = FMath::Clamp(Shares[Part], 0.f, 1.f);
+		if (FMath::Abs(Clamped - PartBlowSoftness[Part]) > 0.04f || (Clamped != PartBlowSoftness[Part] && Clamped == 0.f))
+		{
+			PartBlowSoftness[Part] = Clamped;
+			bChanged = true;
+		}
+	}
+	if (bChanged)
+	{
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
 void UAedirBodyControlComponent::SetTwoHandGrip(float Alpha)
 {
 	const float Clamped = FMath::Clamp(Alpha, 0.f, 1.f);
@@ -918,8 +937,10 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	const float Blow = bLimp ? 1.f : 1.f - BlowSoftness;
 	const float Soft = (bRising && !bLimp ? RisingMuscleShare : 1.f) * Blow;
 	const float Trunk = Soft * (bLimp ? 1.f : TrunkMuscleShare);
-	Apply(SpineControls, SpineHz * Body * Trunk, 0.f);
-	Apply(HeadControls, HeadStrength * (bLimp ? FMath::Lerp(Limp, HoistHeadShare, Hauled) : FMath::Lerp(HoistHeadShare, Standing, HoldEase)) * Trunk, 0.f);
+	// The part struck goes slacker still for a moment.
+	const auto PartSoft = [&](int32 Part) { return bLimp ? 1.f : 1.f - PartBlowSoftness[Part]; };
+	Apply(SpineControls, SpineHz * Body * Trunk * PartSoft(0), 0.f);
+	Apply(HeadControls, HeadStrength * (bLimp ? FMath::Lerp(Limp, HoistHeadShare, Hauled) : FMath::Lerp(HoistHeadShare, Standing, HoldEase)) * Trunk * PartSoft(1), 0.f);
 	Apply(LeftLegControls, LegStrength * LegBody, 0.f);
 	Apply(RightLegControls, LegStrength * LegBody, 0.f);
 	// A broken leg is weak only from the break down.
@@ -937,8 +958,8 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	const float RightArmHz = ArmHz * (bLimp ? LimpArm[1] : bBroken[1] ? LimpShare : FMath::Lerp(0.3f, 1.f, RightArmShare) * RightLoadShare) * (bArmBoost[1] ? ArmFreeBoost : 1.f) * (PunchArm == 1 && !bLimp ? PunchArmBoost : bLimp ? 1.f : FMath::Lerp(1.f, SwingArmBoost, SwingArm[1]));
 	// The arms keep most of their muscle through a blow.
 	const float ArmSoft = (bRising && !bLimp ? RisingMuscleShare : 1.f) * (bLimp ? 1.f : 1.f - BlowSoftness * FMath::Clamp(BlowArmSlackShare, 0.f, 1.f));
-	Apply(LeftArmControls, LeftArmHz * ArmSoft, 0.f);
-	Apply(RightArmControls, RightArmHz * ArmSoft, 0.f);
+	Apply(LeftArmControls, LeftArmHz * ArmSoft * PartSoft(2), 0.f);
+	Apply(RightArmControls, RightArmHz * ArmSoft * PartSoft(3), 0.f);
 	// A broken arm's shoulder still holds it hanging.
 	for (int32 Side = 0; Side < 2; ++Side)
 	{

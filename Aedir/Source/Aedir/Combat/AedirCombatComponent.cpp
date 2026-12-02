@@ -669,7 +669,10 @@ namespace
 	// Two blades that stay touching while they slide along each other faster than AedirScrapeLeastSpeed and come into
 	// each other slower than AedirScrapeMostIntoSpeed scrape (cm/s), heard every AedirScrapeSoundEverySeconds, its take by
 	// the sliding speed up to AedirScrapeFullSpeed; a touch more than AedirScrapeTouchSeconds after the last is a new blow.
-	constexpr float AedirScrapeLeastSpeed = 60.f;
+	constexpr float AedirScrapeLeastSpeed = 140.f;
+	// A scrape is heard only once the blades have slid this far along each other still touching (cm): a touch, or two blades
+	// only resting on each other while the hands shake, is not one.
+	constexpr float AedirScrapeLeastSlideCm = 6.f;
 	constexpr float AedirScrapeFullSpeed = 700.f;
 	constexpr float AedirScrapeMostIntoSpeed = 180.f;
 	constexpr double AedirScrapeTouchSeconds = 0.08;
@@ -1713,6 +1716,7 @@ bool UAedirCombatComponent::HearBladesMeet(EAedirHand Hand, const AAedirItemActo
 	const float Sliding = static_cast<float>(FVector::VectorPlaneProject(Relative, Way).Size());
 	const double Now = GetWorld()->GetTimeSeconds();
 	const bool bStillTouching = LastBladeTouch.Get() == OtherItem && Now - LastBladeTouchTime < AedirScrapeTouchSeconds;
+	ScrapeSlidCm = bStillTouching && Sliding > AedirScrapeLeastSpeed ? ScrapeSlidCm + Sliding * static_cast<float>(Now - LastBladeTouchTime) : 0.f;
 	LastBladeTouch = OtherItem;
 	LastBladeTouchTime = Now;
 	const bool bScrape = bStillTouching && Into < AedirScrapeMostIntoSpeed && Sliding > AedirScrapeLeastSpeed;
@@ -1720,9 +1724,10 @@ bool UAedirCombatComponent::HearBladesMeet(EAedirHand Hand, const AAedirItemActo
 	if (bScrape)
 	{
 		// Steel drawn along steel: heard at its sliding speed, a take every so often while it goes on.
-		if (!bWood && Now - LastScrapeSoundTime > AedirScrapeSoundEverySeconds)
+		if (!bWood && ScrapeSlidCm > AedirScrapeLeastSlideCm && Now - LastScrapeSoundTime > AedirScrapeSoundEverySeconds)
 		{
 			LastScrapeSoundTime = Now;
+			ScrapeSlidCm = 0.f;
 			const float SlideShare = FMath::Clamp(FMath::GetRangePct(AedirScrapeLeastSpeed, AedirScrapeFullSpeed, Sliding), 0.f, 1.f);
 			UAedirSfxSubsystem::Play(this, EAedirSfx::MetalScrape, Point, FMath::Lerp(0.4f, 1.f, SlideShare), FMath::Lerp(0.1f, 0.6f, SlideShare));
 			UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Clash] %s's %s scrapes along %s's %s at %.0f cm/s (%.0f into it)"), *Creature->GetName(), *Item->GetName(), *GetNameSafe(Holder), *OtherItem->GetName(), Sliding, Into);

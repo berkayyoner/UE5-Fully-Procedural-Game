@@ -1101,10 +1101,13 @@ AAedirCreature* AAedirPlayerCharacter::FindLockOnTarget(float ConeDegrees) const
 		{
 			continue;
 		}
-		const FVector Chest = Other->GetActorLocation() + FVector(0.f, 0.f, 40.f);
+		// One lying on the ground lies well below the level view: it is found by which way round it lies, not how far down.
+		const USkeletalMeshComponent* OtherMesh = Other->GetMesh();
+		const bool bDown = Other->Balance && Other->Balance->IsRagdoll() && OtherMesh && OtherMesh->GetBoneIndex(TEXT("spine_03")) != INDEX_NONE;
+		const FVector Chest = bDown ? OtherMesh->GetBoneLocation(TEXT("spine_03")) : Other->GetActorLocation() + FVector(0.f, 0.f, 40.f);
 		const FVector To = Chest - ViewLocation;
-		const float Distance = static_cast<float>((Other->GetActorLocation() - GetActorLocation()).Size());
-		const float Cos = static_cast<float>(FVector::DotProduct(To.GetSafeNormal(), Look));
+		const float Distance = static_cast<float>((bDown ? Chest - GetActorLocation() : Other->GetActorLocation() - GetActorLocation()).Size2D());
+		const float Cos = static_cast<float>(bDown ? FVector::DotProduct(To.GetSafeNormal2D(), Look.GetSafeNormal2D()) : FVector::DotProduct(To.GetSafeNormal(), Look));
 		if (Distance > LockOnRangeCm || Cos < MinCos)
 		{
 			continue;
@@ -1189,7 +1192,7 @@ void AAedirPlayerCharacter::UpdateLockOn(float DeltaSeconds)
 		LockOnDownAimOf.Reset();
 	}
 	const FVector ToAim = Aim - Pivot;
-	const double Across = FMath::Max(ToAim.Size2D(), static_cast<double>(LockOnLevelDistanceCm));
+	const double Across = FMath::Max(ToAim.Size2D(), static_cast<double>(bTargetDown ? LockOnDownLevelDistanceCm : LockOnLevelDistanceCm));
 	FRotator Want = ToAim.Rotation();
 	Want.Pitch = FMath::RadiansToDegrees(FMath::Atan2(ToAim.Z, Across));
 	FRotator Control = PlayerController->GetControlRotation();
@@ -1199,7 +1202,7 @@ void AAedirPlayerCharacter::UpdateLockOn(float DeltaSeconds)
 		Want.Yaw = FromFeet.Size2D() < LockOnStillYawCm ? Control.Yaw : FromFeet.Rotation().Yaw;
 	}
 	// Down at one lying on the ground, but never steeper than this.
-	const float WantPitch = FMath::Clamp(static_cast<float>(FRotator::NormalizeAxis(Want.Pitch)) + LockOnPitchLiftDegrees, LockOnSteepestPitch, LockOnHighestPitch);
+	const float WantPitch = FMath::Clamp(static_cast<float>(FRotator::NormalizeAxis(Want.Pitch)) + LockOnPitchLiftDegrees, bTargetDown ? LockOnDownSteepestPitch : LockOnSteepestPitch, LockOnHighestPitch);
 	static const IConsoleVariable* LockLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
 	UE_CLOG(GFrameCounter % 10 == 0 && LockLog && LockLog->GetInt() != 0, LogAedir, Log, TEXT("[LockOn] Looking at %s%s: wanted pitch %.1f, the view at %.1f, yaw wanted %.1f, the view at %.1f"), *GetNameSafe(Target), bTargetDown ? TEXT(" (down)") : TEXT(""), WantPitch,
 		static_cast<float>(FRotator::NormalizeAxis(Control.Pitch)), static_cast<float>(FRotator::NormalizeAxis(Want.Yaw)), static_cast<float>(FRotator::NormalizeAxis(Control.Yaw)));
