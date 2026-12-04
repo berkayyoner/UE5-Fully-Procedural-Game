@@ -1255,6 +1255,8 @@ private:
 	// other: the physics let one through.
 	void WatchBladeThrough(FAedirBladeSeen& Seen, const AAedirItemActor* Item, const FVector& Grip, const FVector& Tip);
 public:
+	// Whether the weapon in this hand has touched another's or a thing in the world within the last Seconds.
+	bool HasHeldTouchedWithin(EAedirHand Hand, double Seconds) const;
 	// How fast a place on a weapon held in one of this body's hands moves now.
 	FVector GetHeldPointVelocity(const AAedirItemActor* Item, const FVector& Point) const;
 	// The physics stopped the weapon in this hand against another (OtherItem, held by OtherHolder) or against the world

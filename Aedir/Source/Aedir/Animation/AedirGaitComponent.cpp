@@ -173,7 +173,10 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 			const FName HandBone = Slot == 0 ? FName(TEXT("hand_l")) : FName(TEXT("hand_r"));
 			const FBodyInstance* HandBody = BodyMesh ? BodyMesh->GetBodyInstance(HandBone) : nullptr;
 			FVector Wanted = FVector::ZeroVector;
-			if (HandBody && HandBody->IsValidBodyInstance() && HandBody->IsInstanceSimulatingPhysics() && GaitState.FistArmAlpha[Slot] > 0.f)
+			const EAedirHand PressHand = Slot == 0 ? EAedirHand::Left : EAedirHand::Right;
+			const bool bAgainst = (CreatureOwner->Balance && CreatureOwner->Balance->IsArmAgainstSomething(Slot))
+				|| (CreatureOwner->Combat && CreatureOwner->Combat->HasHeldTouchedWithin(PressHand, FistPressTouchSeconds));
+			if (bAgainst && HandBody && HandBody->IsValidBodyInstance() && HandBody->IsInstanceSimulatingPhysics() && GaitState.FistArmAlpha[Slot] > 0.f)
 			{
 				const FVector Hand = BodyMesh->GetBoneLocation(HandBone);
 				const FVector Ahead = GaitState.FistArmHandWorld[Slot] - Hand;

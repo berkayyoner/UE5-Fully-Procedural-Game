@@ -1202,7 +1202,7 @@ void UAedirDevTools::Help(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(TEXT("  SpawnEnemy <count 1-6> <armed 0|1>: bandits facing the player; SpawnArmedEnemy [count] [weapon]: armed ones, with that catalog weapon or random ones"));
 	DevToolsReport(TEXT("  AI [0|1]: the others wait where they are (0) or move and fight (1); toggles without a value"));
 	DevToolsReport(TEXT("  Freeze: hold the body or thing clicked in the console still where it is; again to let it go"));
-	DevToolsReport(TEXT("  Sparks [strength 0-1]: steel sparks an arm's length ahead"));
+	DevToolsReport(TEXT("  Sparks [strength 0-1] [bursts] [every s]: steel sparks an arm's length ahead, again and again"));
 	DevToolsReport(TEXT("  SetHealth <value>, SetBlood <value>: of the one clicked in the console, or else the player's"));
 	DevToolsReport(TEXT("  PhysicsRate [hz]: steps of the physics a second (30 to 480); with no number, the rate now"));
 	DevToolsReport(TEXT("  KillAll: lethal damage to every other creature"));
@@ -1453,11 +1453,32 @@ void UAedirDevTools::Freeze(AAedirPlayerCharacter* Player, const FString& Args)
 
 void UAedirDevTools::Sparks(AAedirPlayerCharacter* Player, const FString& Args)
 {
+	// Sparks [strength] [bursts] [every seconds]: steel struck an arm's length ahead of the player at chest height, as many
+	// times as asked, wherever the player then stands and faces, so they can be watched from the player's own view.
 	const TArray<FString> Tokens = DevToolsTokens(Args);
 	const float Strength = Tokens.IsEmpty() ? 1.f : FMath::Clamp(FCString::Atof(*Tokens[0]), 0.f, 1.f);
-	const FVector Ahead = Player->GetActorForwardVector();
-	AAedirSparkFlash::Spawn(Player->GetWorld(), Player->GetActorLocation() + Ahead * 70.f + FVector(0.f, 0.f, 50.f), -Ahead, Strength);
-	DevToolsReport(FString::Printf(TEXT("Sparks at strength %.2f"), Strength));
+	const int32 Bursts = Tokens.IsValidIndex(1) ? FMath::Clamp(FCString::Atoi(*Tokens[1]), 1, 200) : 1;
+	const float Every = Tokens.IsValidIndex(2) ? FMath::Clamp(FCString::Atof(*Tokens[2]), 0.05f, 10.f) : 0.5f;
+	const auto Strike = [Player, Strength]()
+	{
+		const FVector Ahead = Player->GetActorForwardVector();
+		AAedirSparkFlash::Spawn(Player->GetWorld(), Player->GetActorLocation() + Ahead * 70.f + FVector(0.f, 0.f, 50.f), -Ahead, Strength);
+	};
+	Strike();
+	if (Bursts > 1)
+	{
+		TSharedRef<int32> Left = MakeShared<int32>(Bursts - 1);
+		TSharedRef<FTimerHandle> Handle = MakeShared<FTimerHandle>();
+		Player->GetWorldTimerManager().SetTimer(*Handle, FTimerDelegate::CreateWeakLambda(Player, [Player, Strike, Left, Handle]()
+		{
+			Strike();
+			if (--(*Left) <= 0)
+			{
+				Player->GetWorldTimerManager().ClearTimer(*Handle);
+			}
+		}), Every, true);
+	}
+	DevToolsReport(FString::Printf(TEXT("Sparks at strength %.2f, %d bursts %.2f s apart"), Strength, Bursts, Every));
 }
 
 void UAedirDevTools::Knockdown(AAedirPlayerCharacter* Player, const FString& Args)
@@ -1685,7 +1706,19 @@ void UAedirDevTools::ShotCam(AAedirPlayerCharacter* Player, const FString& Args)
 			PieceCamera->GetCameraComponent()->bConstrainAspectRatio = false;
 			Controller->SetViewTarget(PieceCamera);
 		}
-		DevToolsReport(FString::Printf(TEXT("ShotCam %s at %s"), bBone ? *Tokens[1] : *Piece->GetName(), *At.ToCompactString()));
+		// For a piece: how big it is, and how high its lowest point stands over the ground under it.
+		FString Over;
+		if (bPiece)
+		{
+			const FBox Bounds = Piece->GetComponentsBoundingBox();
+			FHitResult Ground;
+			FCollisionQueryParams Query(SCENE_QUERY_STAT(ShotCamGround), false, Piece);
+			if (Player->GetWorld()->LineTraceSingleByObjectType(Ground, FVector(At.X, At.Y, Bounds.Max.Z + 5.0), FVector(At.X, At.Y, Bounds.Min.Z - 200.0), FCollisionObjectQueryParams(ECC_WorldStatic), Query))
+			{
+				Over = FString::Printf(TEXT(", size %s, lowest %.1f cm over the ground"), *Bounds.GetSize().ToCompactString(), Bounds.Min.Z - Ground.ImpactPoint.Z);
+			}
+		}
+		DevToolsReport(FString::Printf(TEXT("ShotCam %s at %s%s"), bBone ? *Tokens[1] : *Piece->GetName(), *At.ToCompactString(), *Over));
 		return;
 	}
 
@@ -2263,6 +2296,11 @@ void UAedirDevTools::JitterProbe(AAedirPlayerCharacter* Player, const FString& A
 		FVector PrevAxisStep = FVector::ZeroVector;
 		int32 AxisReversals = 0;
 		double SumAxisTurn = 0.0;
+		// The item's turn about its own length: how fast, and how often that turn goes back the other way.
+		FVector PrevSide = FVector::ZeroVector;
+		double PrevRoll = 0.0;
+		double SumRoll = 0.0;
+		int32 RollFlips = 0;
 		float Elapsed = 0.f;
 		uint64 LastFrame = 0;
 		FString Label;
@@ -2289,6 +2327,7 @@ void UAedirDevTools::JitterProbe(AAedirPlayerCharacter* Player, const FString& A
 		}
 		const FVector Axis = Item ? Body.InverseTransformVectorNoScale(Item->GetActorRotation().Vector()) : FVector::ForwardVector;
 		const double HalfLength = Item ? Item->BodyScale.X * 50.0 : 0.0;
+		const FVector Side = Item ? Body.InverseTransformVectorNoScale(Item->GetActorRightVector()) : FVector::RightVector;
 		FVector Now[ProbePoints] = {
 			Body.InverseTransformPosition(Mesh->GetBoneLocation(TEXT("hand_r"))),
 			Body.InverseTransformPosition(Mesh->GetBoneLocation(TEXT("hand_l"))),
@@ -2329,6 +2368,16 @@ void UAedirDevTools::JitterProbe(AAedirPlayerCharacter* Player, const FString& A
 				}
 			}
 			Probe->PrevAxisStep = AxisStep;
+			{
+				const FVector WasSide = FVector::VectorPlaneProject(Probe->PrevSide, Axis).GetSafeNormal();
+				const double Roll = FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(WasSide, Side), Axis), FVector::DotProduct(WasSide, Side))) / Dt;
+				Probe->SumRoll += FMath::Abs(Roll) * Dt;
+				if (Probe->bHasStep && Roll * Probe->PrevRoll < 0.0 && FMath::Abs(Roll) > 20.0 && FMath::Abs(Probe->PrevRoll) > 20.0)
+				{
+					++Probe->RollFlips;
+				}
+				Probe->PrevRoll = Roll;
+			}
 			Probe->bHasStep = true;
 			++Probe->Frames;
 		}
@@ -2337,6 +2386,7 @@ void UAedirDevTools::JitterProbe(AAedirPlayerCharacter* Player, const FString& A
 			Probe->Prev[Index] = Now[Index];
 		}
 		Probe->PrevAxis = Axis;
+		Probe->PrevSide = Side;
 		Probe->bHasPrev = true;
 
 		if (Probe->Elapsed >= Seconds)
@@ -2349,7 +2399,7 @@ void UAedirDevTools::JitterProbe(AAedirPlayerCharacter* Player, const FString& A
 			{
 				Line += FString::Printf(TEXT(" %s rev/s=%.1f shake/s=%.1f rmsAcc=%.0f maxAcc=%.0f"), Names[Index], Probe->Reversals[Index] / Probe->Elapsed, Probe->AccFlips[Index] / Probe->Elapsed, FMath::Sqrt(Probe->SumAcc[Index] / Frames), Probe->MaxAcc[Index]);
 			}
-			Line += FString::Printf(TEXT(" axis rev/s=%.1f turn deg/s=%.0f"), Probe->AxisReversals / Probe->Elapsed, Probe->SumAxisTurn / Probe->Elapsed);
+			Line += FString::Printf(TEXT(" axis rev/s=%.1f turn deg/s=%.0f roll deg/s=%.0f rollback/s=%.1f"), Probe->AxisReversals / Probe->Elapsed, Probe->SumAxisTurn / Probe->Elapsed, Probe->SumRoll / Probe->Elapsed, Probe->RollFlips / Probe->Elapsed);
 			UE_LOG(LogAedir, Display, TEXT("%s"), *Line);
 		}
 	}), 0.0001f, true);

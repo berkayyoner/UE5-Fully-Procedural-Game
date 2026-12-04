@@ -454,15 +454,16 @@ public:
 
 	// A swung blade is turned in the hand about its own length so an edge goes first along the way its middle really goes,
 	// the wrist turning it at most this far, from no turn at the lower speed (cm/s) to all of it at the upper one, easing to
-	// that turn this quickly (a share a second).
+	// that turn this quickly (a share a second). Only a real swing is that fast: below it the blade held up or moved slowly
+	// would be turned back and forth by its own small motions and the wrist would seem to shake.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="90"))
 	float BladeEdgeLeadMaxDegrees = 90.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	FVector2D BladeEdgeLeadSpeedMinMax = FVector2D(80.f, 250.f);
+	FVector2D BladeEdgeLeadSpeedMinMax = FVector2D(300.f, 700.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.1"))
-	float BladeEdgeLeadRate = 25.f;
+	float BladeEdgeLeadRate = 8.f;
 
 	// Drawn across this fast (shares of the mouse's travel a second) the blade starts to cut in one turn, edge on along the
 	// way it goes, instead of first turning in and then out; from the second speed on it is all one turn.

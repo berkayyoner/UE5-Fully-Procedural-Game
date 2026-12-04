@@ -1985,8 +1985,10 @@ private:
 	float ArmFreeLeft[2] = { 0.f, 0.f };
 	bool bArmFreeThrough[2] = { false, false };
 	void SetArmFree(int32 Side, bool bFree, bool bThrough = false);
+public:
 	// Whether something other than the body itself and what it holds is against this arm's forearm or hand.
 	bool IsArmAgainstSomething(int32 Side) const;
+private:
 	void UpdateArmFree(float DeltaTime);
 	void UpdateLegBlend(float DeltaTime);
 	float ArmPhysicsBlend = 1.f;

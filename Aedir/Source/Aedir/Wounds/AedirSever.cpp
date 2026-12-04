@@ -34,6 +34,11 @@ namespace
 	constexpr float SeverClearSeconds = 0.4f;
 	constexpr int32 SeverSpurtDrops = 14;
 	constexpr int32 SeverHullPoints = 48;
+	// Each part of a cut limb that moves on a bone of its own (the upper arm, the forearm, the hand) collides as its own hull
+	// of at most this many of its points, so a bent or slanting limb lies on the ground as it is drawn.
+	constexpr int32 SeverPartHullPoints = 40;
+	// The bones a cut limb's parts move on: a twist bone or a finger goes with the part it hangs from.
+	const TCHAR* const SeverPartBones[] = { TEXT("upperarm"), TEXT("lowerarm"), TEXT("hand"), TEXT("thigh"), TEXT("calf"), TEXT("foot"), TEXT("neck"), TEXT("head") };
 	const TCHAR* const SeverFleshPath = TEXT("/Game/Aedir/Materials/M_AedirFlesh.M_AedirFlesh");
 
 	struct FSeverJoint
@@ -169,6 +174,8 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	};
 
 	TArray<FVector> HullPoints;
+	// The limb's points by the part they move with.
+	TMap<FName, TArray<FVector>> PartPoints;
 	int32 MadeSections = 0;
 	for (USkeletalMeshComponent* Layer : Layers)
 	{
@@ -188,6 +195,28 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	for (int32 Bone = 0; Bone < Skeleton.GetNum(); ++Bone)
 	{
 		InLimb[Bone] = Bone == LayerRoot || (Skeleton.GetParentIndex(Bone) != INDEX_NONE && InLimb[Skeleton.GetParentIndex(Bone)]);
+	}
+	// The part each bone of the limb moves with: itself or the nearest bone above it that is one of the limb's parts.
+	TArray<FName> PartOf;
+	PartOf.Init(NAME_None, Skeleton.GetNum());
+	for (int32 Bone = 0; Bone < Skeleton.GetNum(); ++Bone)
+	{
+		if (!InLimb[Bone])
+		{
+			continue;
+		}
+		const FString Name = Skeleton.GetBoneName(Bone).ToString().ToLower();
+		bool bPart = !Name.Contains(TEXT("twist"));
+		if (bPart)
+		{
+			bPart = false;
+			for (const TCHAR* PartBone : SeverPartBones)
+			{
+				bPart |= Name.StartsWith(PartBone);
+			}
+		}
+		const int32 Parent = Skeleton.GetParentIndex(Bone);
+		PartOf[Bone] = bPart || Bone == LayerRoot || Parent == INDEX_NONE ? Skeleton.GetBoneName(Bone) : PartOf[Parent];
 	}
 
 	// The vertices as the body stands this very moment, put into the frame of the body.
@@ -244,8 +273,8 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 		TArray<FProcMeshTangent> Tangents;
 		TArray<int32> Triangles;
 
-		// A vertex belongs to the limb when the bone that moves it most does.
-		const auto IsInLimb = [&](int32 Vertex)
+		// The bone that moves a vertex most.
+		const auto MainBone = [&](int32 Vertex)
 		{
 			int32 BestBone = INDEX_NONE;
 			uint16 BestWeight = 0;
@@ -259,7 +288,13 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 					BestBone = Section.BoneMap.IsValidIndex(Weights.GetBoneIndex(Vertex, Influence)) ? Section.BoneMap[Weights.GetBoneIndex(Vertex, Influence)] : INDEX_NONE;
 				}
 			}
-			return LocalVertex >= 0 && BestBone != INDEX_NONE && InLimb.IsValidIndex(BestBone) && InLimb[BestBone];
+			return LocalVertex >= 0 && InLimb.IsValidIndex(BestBone) ? BestBone : INDEX_NONE;
+		};
+		// A vertex belongs to the limb when the bone that moves it most does.
+		const auto IsInLimb = [&](int32 Vertex)
+		{
+			const int32 Bone = MainBone(Vertex);
+			return Bone != INDEX_NONE && InLimb[Bone];
 		};
 
 		for (uint32 Triangle = 0; Triangle < Section.NumTriangles; ++Triangle)
@@ -275,6 +310,10 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 				int32* Known = Remap.Find(Corner);
 				if (!Known)
 				{
+					if (const int32 Bone = MainBone(Corner); Bone != INDEX_NONE && InLimb[Bone])
+					{
+						PartPoints.FindOrAdd(PartOf[Bone]).Add(FVector(Skinned[Corner]));
+					}
 					const int32 New = Vertices.Add(IsInLimb(Corner) ? FVector(Skinned[Corner]) : KeepOnBodySide(FVector(Skinned[Corner])));
 					Normals.Add(LayerToBody.TransformVectorNoScale(FVector(FVector3f(Static.VertexTangentZ(Corner)))));
 					UV.Add(FVector2D(Static.GetVertexUV(Corner, 0)));
@@ -315,17 +354,59 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	const FTransform& ToBody = PieceTransform;
 	UProceduralMeshComponent* Other = nullptr;
 	UKismetProceduralMeshLibrary::SliceProceduralMesh(Mesh, JointWorld, Normal, false, Other, EProcMeshSliceCapOption::CreateNewSectionForCap, SeverFlesh());
-	// Its collision is the box round its points, never thinner than a finger: a hull of a few hundred thinned-out points
-	// can come out flat, and a flat hull breaks the physics' queries on it.
-	FBox Bounds(HullPoints);
-	const FVector Thin = FVector(SeverMinThicknessCm) - Bounds.GetExtent() * 2.0;
-	Bounds = Bounds.ExpandBy(FVector(FMath::Max(Thin.X, 0.0), FMath::Max(Thin.Y, 0.0), FMath::Max(Thin.Z, 0.0)) * 0.5);
-	TArray<FVector> Corners;
-	for (int32 Corner = 0; Corner < 8; ++Corner)
+	// Its collision is a hull for each part that moves on a bone of its own, so a bent arm lies on the ground on its upper
+	// arm, forearm and hand as drawn, not on one box round all of it. A part that would come out thinner than a finger
+	// collides as the box round its points made that thick instead, since a flat hull breaks the physics' queries on it.
+	const auto AddHull = [&Mesh](const TArray<FVector>& Points, int32 Most)
 	{
-		Corners.Add(FVector(Corner & 1 ? Bounds.Max.X : Bounds.Min.X, Corner & 2 ? Bounds.Max.Y : Bounds.Min.Y, Corner & 4 ? Bounds.Max.Z : Bounds.Min.Z));
+		FBox Bounds(Points);
+		const FVector Size = Bounds.GetSize();
+		TArray<FVector> Hull;
+		if (Size.GetMin() >= SeverMinThicknessCm)
+		{
+			const int32 Step = FMath::Max(Points.Num() / Most, 1);
+			for (int32 Index = 0; Index < Points.Num(); Index += Step)
+			{
+				Hull.Add(Points[Index]);
+			}
+			// The part's furthest points every way, or thinning out could shave its ends off.
+			for (int32 Axis = 0; Axis < 3; ++Axis)
+			{
+				const FVector* Low = &Points[0];
+				const FVector* High = &Points[0];
+				for (const FVector& Point : Points)
+				{
+					Low = Point[Axis] < (*Low)[Axis] ? &Point : Low;
+					High = Point[Axis] > (*High)[Axis] ? &Point : High;
+				}
+				Hull.Add(*Low);
+				Hull.Add(*High);
+			}
+		}
+		else
+		{
+			const FVector Thin = FVector(SeverMinThicknessCm) - Size;
+			Bounds = Bounds.ExpandBy(FVector(FMath::Max(Thin.X, 0.0), FMath::Max(Thin.Y, 0.0), FMath::Max(Thin.Z, 0.0)) * 0.5);
+			for (int32 Corner = 0; Corner < 8; ++Corner)
+			{
+				Hull.Add(FVector(Corner & 1 ? Bounds.Max.X : Bounds.Min.X, Corner & 2 ? Bounds.Max.Y : Bounds.Min.Y, Corner & 4 ? Bounds.Max.Z : Bounds.Min.Z));
+			}
+		}
+		Mesh->AddCollisionConvexMesh(Hull);
+	};
+	int32 Hulls = 0;
+	for (const TPair<FName, TArray<FVector>>& Part : PartPoints)
+	{
+		if (Part.Value.Num() >= 8)
+		{
+			AddHull(Part.Value, SeverPartHullPoints);
+			++Hulls;
+		}
 	}
-	Mesh->AddCollisionConvexMesh(Corners);
+	if (Hulls == 0)
+	{
+		AddHull(HullPoints, SeverHullPoints);
+	}
 
 	Mesh->SetCollisionProfileName(TEXT("PhysicsActor"));
 	Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);

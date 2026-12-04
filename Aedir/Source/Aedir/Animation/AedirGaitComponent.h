@@ -1385,7 +1385,9 @@ public:
 
 	// A fist or a blade stopped against something is pressed on it, not driven through it: once the hand stands still
 	// (slower than the lower speed, cm/s, fully; not at all from the upper one) its place is kept no further than this ahead
-	// of it, the arm pushing as hard as that much way gives, drawn back so this quickly (a share a second).
+	// of it, the arm pushing as hard as that much way gives, drawn back so this quickly (a share a second). Only while the
+	// arm is against something, or what it holds touched something within FistPressTouchSeconds: a hand moving slowly
+	// through the air is left to its own way.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Fists", meta=(ClampMin="0", Units="cm"))
 	float FistPressAheadCm = 10.f;
 
@@ -1394,6 +1396,9 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Fists", meta=(ClampMin="0.1"))
 	float FistPressRate = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Fists", meta=(ClampMin="0", Units="s"))
+	float FistPressTouchSeconds = 0.25f;
 
 	// A blow on the trunk or a shoulder is not held by a hand: the muscles there draw tight against it for a moment instead.
 	// Struck in front or behind, the upper body bends forward over it as over a cut; struck on a side, it bends down to that

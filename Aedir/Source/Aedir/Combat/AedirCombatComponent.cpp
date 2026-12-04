@@ -1526,6 +1526,21 @@ void UAedirCombatComponent::ResolveHeldCollision(EAedirHand Hand, FAedirArmDynam
 	Arm.WeaponDirSpeed = FVector::ZeroVector;
 }
 
+bool UAedirCombatComponent::HasHeldTouchedWithin(EAedirHand Hand, double Seconds) const
+{
+	const UWorld* World = GetWorld();
+	const AAedirItemActor* Item = GetHeldItem(Hand);
+	if (!World || !Item)
+	{
+		return false;
+	}
+	const double Now = World->GetTimeSeconds();
+	const int32 Index = Hand == EAedirHand::Left ? 0 : 1;
+	// The second hand on the same weapon reads it where the first one keeps it.
+	const FAedirBladeSeen& Seen = BladeSeen[Index].Item.Get() == Item ? BladeSeen[Index] : BladeSeen[1 - Index];
+	return (Seen.Item.Get() == Item && Now - Seen.WorldTouchTime < Seconds) || Now - LastBladeTouchTime < Seconds;
+}
+
 FVector UAedirCombatComponent::GetHeldPointVelocity(const AAedirItemActor* Item, const FVector& Point) const
 {
 	// How fast a place on a held weapon moves now: between its grip's speed and its tip's, by how far out along it it lies.

@@ -43,7 +43,7 @@ public:
 
 	// How wide a spark's glow is; its hot core is about a third of it.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0.01", Units="cm"))
-	float SparkWidthCm = 0.2f;
+	float SparkWidthCm = 0.25f;
 
 	// A spark is drawn as the streak it makes in this much time, never shorter than SparkLeastLengthCm.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0", Units="s"))

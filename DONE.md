@@ -923,3 +923,7 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - A fist or blade stopped against something is pressed on it, not forced through: once the hand stands still its place is kept at most FistPressAheadCm ahead of it, so the muscles stop pulling ever harder (long hard presses on an armed foe: blades left on the far side 1 -> 0).
 - Sparks keep their thicker streaks but are back at their earlier brightness.
 - Held weapons drawn by a model are solid at least 2 cm across the flat (WeaponLeastSolidThicknessCm), so fast strikes no longer drive one blade through another; the blade-through watch keeps its side frame when a blade turns past the other's line and skips the hilts; PhysicsRate dev command sets the physics steps a second.
+- Sparks 0.25 cm wide; `Sparks [strength] [bursts] [every s]` dev command strikes repeated spark bursts 70 cm before the player
+- Fist press leash only pulls a hand back while its arm is against something or its held item touched something in the last FistPressTouchSeconds, so free arm moves get no leash jerks
+- Blade edge lead only on real swings (300-700 cm/s, easing at 8/s): a raised or slowly moved sword no longer rolls back and forth in the wrist (88 to 1 deg/s held still); JitterProbe measures the item's roll
+- Severed parts collide as one hull per bone part (upper arm, forearm, hand, thigh, calf, foot, head) instead of one box, so a cut limb lies on the ground; ShotCam piece reports its size and height over the ground
