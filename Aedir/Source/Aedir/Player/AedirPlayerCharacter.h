@@ -547,9 +547,10 @@ public:
 	UFUNCTION(Exec)
 	void LightningNow(float AheadCm = 0.f);
 
-	// Logs the collision filter of every physical shape of the hands, welded weapons included.
+	// Logs the collision filter of every physical shape of the hands, welded weapons included; "items" logs instead how the
+	// loose items near by collide and rest.
 	UFUNCTION(Exec)
-	void ShapeInfo();
+	void ShapeInfo(const FString& Args = TEXT(""));
 
 	// Takes a blow on the chest from the front, or on the back from behind, to see how the body answers it.
 	UFUNCTION(Exec)

@@ -18,6 +18,11 @@
 #include "Engine/World.h"
 #include "Items/AedirInteractionComponent.h"
 #include "Items/AedirItemCatalog.h"
+#include "Items/AedirItemBodyComponent.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "Rendering/PositionVertexBuffer.h"
+#include "StaticMeshResources.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
 #include "TimerManager.h"
@@ -28,6 +33,8 @@
 namespace
 {
 	constexpr float CatalogPolearmMinLengthCm = 140.f;
+
+	TAutoConsoleVariable<int32> CVarAedirItemShapeHulls(TEXT("aedir.ItemShapeHulls"), 1, TEXT("Items shown by a model collide as the model is shaped, in convex pieces (1), or as their plain box (0); for items made from now on."));
 	const FLinearColor CatalogItemSteel(0.55f, 0.57f, 0.6f);
 	const FLinearColor CatalogItemWood(0.36f, 0.22f, 0.12f);
 
@@ -490,7 +497,7 @@ void AAedirCatalogItem::BuildVisual(const FAedirItemDef& Def)
 				Model->RegisterComponent();
 				AedirScannedMaterial::Apply(Model, AedirScannedMaterial::FolderOfPath(Def.MeshPath));
 				DetailMeshes.Add(Model);
-				FitRestBox(Model);
+				TArray<UStaticMeshComponent*> Shown = { Model };
 				BuildSplitParts(Def, Model, Scale3D);
 				for (const FString& PartPath : Def.ExtraMeshPaths)
 				{
@@ -509,8 +516,14 @@ void AAedirCatalogItem::BuildVisual(const FAedirItemDef& Def)
 					Part->SetRelativeLocation(Model->GetRelativeLocation());
 					Part->RegisterComponent();
 					DetailMeshes.Add(Part);
+					Shown.Add(Part);
 				}
 				BuildSheath(Def);
+				// Solid as its model is shaped; failing that, as the box round it while it lies, so it never seems to float.
+				if (!BuildShapeHulls(Def, Shown))
+				{
+					FitRestBox(Model);
+				}
 				return;
 			}
 		}
@@ -618,6 +631,10 @@ void AAedirCatalogItem::AddDetail(EAedirCatalogShape Shape, const FVector& Cente
 
 void AAedirCatalogItem::ClearDetails()
 {
+	if (UAedirItemBodyComponent* Body = Cast<UAedirItemBodyComponent>(Mesh))
+	{
+		Body->SetShapeBody(nullptr);
+	}
 	for (const TObjectPtr<UStaticMeshComponent>& Detail : DetailMeshes)
 	{
 		if (Detail)
@@ -845,4 +862,270 @@ UMaterialInstanceDynamic* AAedirCatalogItem::CreateColorMaterial(const FLinearCo
 	}
 
 	return Material;
+}
+
+bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<UStaticMeshComponent*>& Shown)
+{
+	UAedirItemBodyComponent* Body = Cast<UAedirItemBodyComponent>(Mesh);
+	if (!bShapeHulls || !Body || CVarAedirItemShapeHulls.GetValueOnGameThread() == 0)
+	{
+		return false;
+	}
+	// One body for every item of a kind: the models, their placing and the box they sit in are the kind's own.
+	static TMap<FName, TStrongObjectPtr<UBodySetup>> Shaped;
+	if (const TStrongObjectPtr<UBodySetup>* Known = Shaped.Find(CatalogId))
+	{
+		Body->SetShapeBody(Known->Get());
+		return true;
+	}
+
+	// Every point of the shown models in the item's own frame, in cm (the root's box scale left out), with the piece of the
+	// model it belongs to: points that meet in a triangle are of one piece, so a guard or a hook made apart stays apart.
+	const FTransform Root(Mesh->GetComponentQuat(), Mesh->GetComponentLocation());
+	TArray<FVector> Points;
+	TArray<int32> PointPiece;
+	TArray<int32> Parent;
+	const auto FindRoot = [&Parent](int32 Node)
+	{
+		while (Parent[Node] != Node)
+		{
+			Parent[Node] = Parent[Parent[Node]];
+			Node = Parent[Node];
+		}
+		return Node;
+	};
+	// Long edges are walked in steps of half a slice, so a model of few, long triangles still has points in every slice.
+	const FBox Whole = [&]()
+	{
+		FBox Box(ForceInit);
+		for (const UStaticMeshComponent* Part : Shown)
+		{
+			if (const UStaticMesh* Model = Part ? Part->GetStaticMesh() : nullptr)
+			{
+				Box += Model->GetBoundingBox().TransformBy(Part->GetComponentTransform().GetRelativeTransform(Root));
+			}
+		}
+		return Box;
+	}();
+	if (!Whole.IsValid)
+	{
+		return false;
+	}
+	const double Length = FMath::Max(Whole.GetSize().X, 0.1);
+	const int32 Slices = FMath::Clamp(FMath::CeilToInt(static_cast<float>(Length / FMath::Max(ShapeHullSliceCm, 0.5f))), 1, FMath::Max(ShapeHullMaxSlices, 1));
+	const double SliceLength = Length / Slices;
+	const double EdgeStep = FMath::Max(SliceLength * 0.5, 0.25);
+	for (const UStaticMeshComponent* Part : Shown)
+	{
+		const UStaticMesh* Model = Part ? Part->GetStaticMesh() : nullptr;
+		const FStaticMeshRenderData* Render = Model ? Model->GetRenderData() : nullptr;
+		if (!Render || Render->LODResources.IsEmpty())
+		{
+			continue;
+		}
+		const FStaticMeshLODResources& Lod = Render->LODResources[0];
+		const FPositionVertexBuffer& Positions = Lod.VertexBuffers.PositionVertexBuffer;
+		if (!Positions.GetVertexData() || Positions.GetNumVertices() == 0)
+		{
+			continue;
+		}
+		const FTransform ToItem = Part->GetComponentTransform().GetRelativeTransform(Root);
+		// Corners at the same place (split for their texture) are one corner.
+		TMap<FIntVector, int32> Welded;
+		TArray<int32> CornerOf;
+		CornerOf.SetNumUninitialized(Positions.GetNumVertices());
+		for (uint32 Index = 0; Index < Positions.GetNumVertices(); ++Index)
+		{
+			const FVector At = ToItem.TransformPosition(FVector(Positions.VertexPosition(Index)));
+			const FIntVector Key(FMath::RoundToInt(At.X * 100.0), FMath::RoundToInt(At.Y * 100.0), FMath::RoundToInt(At.Z * 100.0));
+			if (const int32* Same = Welded.Find(Key))
+			{
+				CornerOf[Index] = *Same;
+				continue;
+			}
+			CornerOf[Index] = Points.Num();
+			Welded.Add(Key, Points.Num());
+			Parent.Add(Points.Num());
+			Points.Add(At);
+		}
+		const FIndexArrayView Indices = Lod.IndexBuffer.GetArrayView();
+		TArray<TPair<int32, int32>> LongEdges;
+		for (int32 Corner = 0; Corner + 2 < Indices.Num(); Corner += 3)
+		{
+			const int32 Tri[3] = { CornerOf[Indices[Corner]], CornerOf[Indices[Corner + 1]], CornerOf[Indices[Corner + 2]] };
+			for (int32 Side = 0; Side < 3; ++Side)
+			{
+				const int32 A = Tri[Side];
+				const int32 B = Tri[(Side + 1) % 3];
+				Parent[FindRoot(A)] = FindRoot(B);
+				if (FVector::Dist(Points[A], Points[B]) > EdgeStep && A < B)
+				{
+					LongEdges.Emplace(A, B);
+				}
+			}
+		}
+		for (const TPair<int32, int32>& Edge : LongEdges)
+		{
+			const int32 Steps = FMath::CeilToInt(static_cast<float>(FVector::Dist(Points[Edge.Key], Points[Edge.Value]) / EdgeStep));
+			for (int32 Step = 1; Step < Steps; ++Step)
+			{
+				Parent.Add(Points.Num());
+				Parent[Points.Num()] = Edge.Key;
+				Points.Add(FMath::Lerp(Points[Edge.Key], Points[Edge.Value], static_cast<double>(Step) / Steps));
+			}
+		}
+	}
+	if (Points.Num() < 4)
+	{
+		UE_LOG(LogAedir, Log, TEXT("[Shape] %s: its model gives no points to shape its body from; it collides as its box"), *CatalogId.ToString());
+		return false;
+	}
+	PointPiece.SetNumUninitialized(Points.Num());
+	for (int32 Index = 0; Index < Points.Num(); ++Index)
+	{
+		PointPiece[Index] = FindRoot(Index);
+	}
+
+	const double Overlap = FMath::Max(ShapeHullOverlapCm, 0.f);
+	const double Join = FMath::Max(ShapeHullJoinCm, 0.f);
+	const int32 MostHulls = FMath::Max(ShapeHullMaxCount, 1);
+	// Into the slices along the length, each piece of the model apart, the points near a cut into both, so the hulls meet.
+	// Pieces of a slice that touch or nearly do are one: a scanned model is often many shells laid over each other.
+	const auto Group = [&](int32 Count)
+	{
+		const double Along = Length / Count;
+		TArray<TMap<int32, TArray<FVector>>> InSlice;
+		InSlice.SetNum(Count);
+		for (int32 Index = 0; Index < Points.Num(); ++Index)
+		{
+			const double At = Points[Index].X - Whole.Min.X;
+			const int32 Low = FMath::Clamp(FMath::FloorToInt(static_cast<float>((At - Overlap) / Along)), 0, Count - 1);
+			const int32 High = FMath::Clamp(FMath::FloorToInt(static_cast<float>((At + Overlap) / Along)), 0, Count - 1);
+			for (int32 Slice = Low; Slice <= High; ++Slice)
+			{
+				InSlice[Slice].FindOrAdd(PointPiece[Index]).Add(Points[Index]);
+			}
+		}
+		TArray<TArray<FVector>> Groups;
+		for (TMap<int32, TArray<FVector>>& Slice : InSlice)
+		{
+			TArray<TArray<FVector>> Pieces;
+			TArray<FBox> Boxes;
+			for (TPair<int32, TArray<FVector>>& Piece : Slice)
+			{
+				Boxes.Add(FBox(Piece.Value).ExpandBy(Join * 0.5));
+				Pieces.Add(MoveTemp(Piece.Value));
+			}
+			for (bool bJoined = true; bJoined;)
+			{
+				bJoined = false;
+				for (int32 One = 0; One < Pieces.Num() && !bJoined; ++One)
+				{
+					for (int32 Other = One + 1; Other < Pieces.Num() && !bJoined; ++Other)
+					{
+						if (Boxes[One].Intersect(Boxes[Other]))
+						{
+							Pieces[One].Append(Pieces[Other]);
+							Boxes[One] += Boxes[Other];
+							Pieces.RemoveAtSwap(Other);
+							Boxes.RemoveAtSwap(Other);
+							bJoined = true;
+						}
+					}
+				}
+			}
+			Groups.Append(MoveTemp(Pieces));
+		}
+		return Groups;
+	};
+	// More pieces than a body may have: the slices are made longer until it fits.
+	int32 Used = Slices;
+	TArray<TArray<FVector>> Groups = Group(Used);
+	while (Groups.Num() > MostHulls && Used > 1)
+	{
+		Used = FMath::Max(FMath::Min(Used - 1, Used * MostHulls / Groups.Num()), 1);
+		Groups = Group(Used);
+	}
+
+	const bool bWeapon = Def.ItemClass == EAedirItemClass::Weapon;
+	const double Thinnest = bWeapon ? FMath::Max(WeaponLeastSolidThicknessCm, ShapeHullMinThicknessCm) : ShapeHullMinThicknessCm;
+	const FVector BoxScale = FVector::Max(Mesh->GetRelativeScale3D(), FVector(0.001));
+	const int32 Most = FMath::Max(ShapeHullPoints, 8);
+	UBodySetup* Setup = NewObject<UBodySetup>(GetTransientPackage(), NAME_None, RF_Transient);
+	Setup->BodySetupGuid = FGuid::NewGuid();
+	Setup->bGenerateMirroredCollision = false;
+	Setup->bDoubleSidedGeometry = true;
+	Setup->CollisionTraceFlag = CTF_UseSimpleAsComplex;
+	const auto AddHull = [&](const TArray<FVector>& Set)
+	{
+		if (Set.IsEmpty() || Setup->AggGeom.ConvexElems.Num() >= MostHulls)
+		{
+			return;
+		}
+		// The piece's furthest points every way and corner-wise, then an even share of the rest.
+		TArray<FVector> Hull;
+		static const FVector Ways[] = { FVector(1, 0, 0), FVector(-1, 0, 0), FVector(0, 1, 0), FVector(0, -1, 0), FVector(0, 0, 1), FVector(0, 0, -1),
+			FVector(1, 1, 1), FVector(1, 1, -1), FVector(1, -1, 1), FVector(1, -1, -1), FVector(-1, 1, 1), FVector(-1, 1, -1), FVector(-1, -1, 1), FVector(-1, -1, -1) };
+		for (const FVector& Way : Ways)
+		{
+			const FVector* Best = &Set[0];
+			for (const FVector& Point : Set)
+			{
+				Best = FVector::DotProduct(Point, Way) > FVector::DotProduct(*Best, Way) ? &Point : Best;
+			}
+			Hull.AddUnique(*Best);
+		}
+		const int32 Rest = Most - Hull.Num();
+		const int32 Step = Rest > 0 ? FMath::Max(Set.Num() / Rest, 1) : Set.Num();
+		for (int32 Index = Step / 2; Index < Set.Num() && Hull.Num() < Most; Index += Step)
+		{
+			Hull.AddUnique(Set[Index]);
+		}
+		// Too thin a way, it is made as thick as the least a solid piece may be, evenly about its middle: each point is
+		// set on the near face, grown out, and a twin set on the far face.
+		for (int32 Axis = 0; Axis < 3; ++Axis)
+		{
+			const FBox Bounds(Hull);
+			const double Thick = Bounds.GetSize()[Axis];
+			if (Thick >= Thinnest)
+			{
+				continue;
+			}
+			const double Middle = Bounds.GetCenter()[Axis];
+			const double Half = Thinnest * 0.5;
+			const int32 Count = Hull.Num();
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				FVector Twin = Hull[Index];
+				Hull[Index][Axis] = Middle + Half;
+				Twin[Axis] = Middle - Half;
+				Hull.Add(Twin);
+			}
+		}
+		FKConvexElem Elem;
+		Elem.VertexData.Reserve(Hull.Num());
+		for (const FVector& Point : Hull)
+		{
+			// Into the root's own units, which its box scale stretches back out.
+			Elem.VertexData.Add(Point / BoxScale);
+		}
+		Elem.UpdateElemBox();
+		Setup->AggGeom.ConvexElems.Add(MoveTemp(Elem));
+	};
+
+	for (const TArray<FVector>& Piece : Groups)
+	{
+		AddHull(Piece);
+	}
+	if (Setup->AggGeom.ConvexElems.IsEmpty())
+	{
+		return false;
+	}
+	Setup->bHasCookedCollisionData = true;
+	Setup->InvalidatePhysicsData();
+	Setup->CreatePhysicsMeshes();
+	Shaped.Add(CatalogId, TStrongObjectPtr<UBodySetup>(Setup));
+	UE_LOG(LogAedir, Log, TEXT("[Shape] %s collides as its model in %d convex pieces from %d points, %.0f cm long in %d slices"), *CatalogId.ToString(), Setup->AggGeom.ConvexElems.Num(), Points.Num(), Length, Used);
+	Body->SetShapeBody(Setup);
+	return true;
 }

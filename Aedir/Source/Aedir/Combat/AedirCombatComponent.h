@@ -520,6 +520,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Tactics", meta=(ClampMin="0", ClampMax="1"))
 	float AIWithdrawBelowBalance = 0.55f;
 
+	// Driven a step aside by a blow, the fighter only holds off its next blow: its hands stay up in their guard while the
+	// body reels, instead of dropping as they do while it lies or gets up.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Tactics")
+	bool bAIGuardWhileReeling = true;
+
 	// Bare-handed on guard, the mouse is held this share of the way from the chest (0) to the foe's head (1), and
 	// AIFistGuardLift higher still (a share of the mouse's way up), so the fists cover the face.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0", ClampMax="1"))

@@ -281,6 +281,17 @@ void UAedirBodyControlComponent::SetTwoHandGrip(float Alpha)
 	}
 }
 
+void UAedirBodyControlComponent::SetHandsArmed(bool bLeft, bool bRight)
+{
+	if (bHandArmed[0] != bLeft || bHandArmed[1] != bRight)
+	{
+		bHandArmed[0] = bLeft;
+		bHandArmed[1] = bRight;
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
 void UAedirBodyControlComponent::SetArmLoads(float Left, float Right)
 {
 	LeftLoadShare = FMath::Clamp(Left, 0.1f, 1.f);
@@ -969,12 +980,13 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 		}
 	}
 	// The wrists are looser than the arm above them, less so with both hands on one thing.
-	const float Wrist = FMath::Lerp(WristShare, TwoHandWristShare, TwoHandGrip);
+	// A hand on a weapon braces its wrist.
+	const float WristOf[2] = { FMath::Lerp(bHandArmed[0] ? ArmedWristShare : WristShare, TwoHandWristShare, TwoHandGrip), FMath::Lerp(bHandArmed[1] ? ArmedWristShare : WristShare, TwoHandWristShare, TwoHandGrip) };
 	// Down or dead, the elbows and the wrists go slacker still than the rest of the arm.
 	const float LimpForearm = FMath::Lerp(LimpForearmShare, 1.f, ArmAwake);
 	const float Slack[2] = { bBroken[0] ? LimpForearmShare : bLimp ? LimpForearm : 1.f, bBroken[1] ? LimpForearmShare : bLimp ? LimpForearm : 1.f };
-	Apply(LeftHandControls, LeftArmHz * Wrist * Slack[0], 0.f);
-	Apply(RightHandControls, RightArmHz * Wrist * Slack[1], 0.f);
+	Apply(LeftHandControls, LeftArmHz * WristOf[0] * Slack[0], 0.f);
+	Apply(RightHandControls, RightArmHz * WristOf[1] * Slack[1], 0.f);
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		if (bLimp || bBroken[Side])

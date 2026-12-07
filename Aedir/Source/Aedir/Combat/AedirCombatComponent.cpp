@@ -5382,7 +5382,17 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 		return;
 	}
 	// Getting up nobody strikes; walking after its fall it does not turn to the foe or go after it until it stands again.
-	if (Creature->Balance && (Creature->Balance->IsGettingUp() || Creature->Balance->IsRagdoll() || Creature->Balance->IsStumbling() || Creature->Balance->IsSettling() || RisingStrikeCalmLeft > 0.f))
+	const bool bLowered = Creature->Balance && (Creature->Balance->IsGettingUp() || Creature->Balance->IsRagdoll() || Creature->Balance->IsSettling() || RisingStrikeCalmLeft > 0.f);
+	if (!bLowered && bAIGuardWhileReeling && Creature->Balance && Creature->Balance->IsStumbling())
+	{
+		// Reeling from a blow on its feet: no blow of its own, no step, but the hands keep their guard.
+		if (CVarAedirHitLog.GetValueOnGameThread() != 0 && GFrameCounter % 20 == 0)
+		{
+			UE_LOG(LogAedir, Log, TEXT("[NpcWait] %s reels and holds off, its guard kept up"), *Creature->GetName());
+		}
+		return;
+	}
+	if (bLowered || (Creature->Balance && Creature->Balance->IsStumbling()))
 	{
 		if (CVarAedirHitLog.GetValueOnGameThread() != 0 && GFrameCounter % 20 == 0)
 		{

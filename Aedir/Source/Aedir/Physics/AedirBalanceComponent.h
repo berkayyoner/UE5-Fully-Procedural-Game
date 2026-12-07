@@ -246,6 +246,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
 	float DownAwakeArmShare = 0.35f;
 
+	// Going down awake, the body is looser still while it falls and lands: what it keeps lying awake is FallLooseShare of
+	// itself for FallLooseSeconds from the fall, coming back over FallLooseReturnSeconds, so it folds onto the ground instead
+	// of landing set in one shape. The arms keep FallLooseArmKeep of what the rest gives up, to catch the fall on them.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
+	float FallLooseShare = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", Units="s"))
+	float FallLooseSeconds = 1.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", Units="s"))
+	float FallLooseReturnSeconds = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
+	float FallLooseArmKeep = 0.5f;
+
 	// Starting to get up, the muscles go from what they keep lying awake to all of it over this long, eased in and out, so
 	// the body tightens into getting up little by little instead of stiffening in one frame.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.05", Units="s"))
@@ -1708,6 +1723,9 @@ private:
 	// Hands the body control what the body is down: dead, senseless or awake, and how much muscle it keeps.
 	void UpdateDownMuscles(float DeltaTime);
 	float GetWakeStrength() const { return FMath::Square(FMath::Clamp(WakeShare, 0.f, 1.f)); }
+	// How much of the muscle it keeps lying awake the body has while it falls and lands (FallLooseShare), 1 once it has lain
+	// a while, is hauling itself up, or stands.
+	float GetFallLoose() const;
 	float WakeShare = 1.f;
 	float JointsWake = 1.f;
 	// Coming up the last of the way: where each foot stands, and the step it takes there.

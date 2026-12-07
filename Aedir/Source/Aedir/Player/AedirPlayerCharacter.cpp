@@ -2770,9 +2770,9 @@ void AAedirPlayerCharacter::LightningNow(float AheadCm)
 	}
 }
 
-void AAedirPlayerCharacter::ShapeInfo()
+void AAedirPlayerCharacter::ShapeInfo(const FString& Args)
 {
-	RunDevCommand(TEXT("ShapeInfo"), FString(), false);
+	RunDevCommand(TEXT("ShapeInfo"), Args, false);
 }
 
 void AAedirPlayerCharacter::HolsterTest(int32 RightHand)

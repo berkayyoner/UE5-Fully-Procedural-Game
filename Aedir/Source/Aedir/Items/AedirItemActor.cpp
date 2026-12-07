@@ -1,4 +1,5 @@
 #include "AedirItemActor.h"
+#include "Items/AedirItemBodyComponent.h"
 
 #include "Aedir.h"
 #include "Audio/AedirSfxSubsystem.h"
@@ -82,7 +83,7 @@ AAedirItemActor::AAedirItemActor()
 	bAlwaysRelevant = false;
 	SetReplicateMovement(true);
 
-	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
+	Mesh = CreateDefaultSubobject<UAedirItemBodyComponent>(TEXT("Mesh"));
 	SetRootComponent(Mesh);
 	Mesh->SetMobility(EComponentMobility::Movable);
 	Mesh->SetCollisionProfileName(TEXT("PhysicsActor"));

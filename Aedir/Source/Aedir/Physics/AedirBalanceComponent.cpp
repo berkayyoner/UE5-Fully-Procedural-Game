@@ -854,9 +854,12 @@ void UAedirBalanceComponent::UpdateDownMuscles(float DeltaTime)
 	// Hauling itself up it puts all it has into it, tightening into it over HoistTenseSeconds rather than at once.
 	HoistTense = FMath::FInterpConstantTo(HoistTense, bHoisting ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(HoistTenseSeconds, 0.05f));
 	const float Tense = FMath::SmoothStep(0.f, 1.f, HoistTense);
-	const float Share = FMath::Lerp(DownAwakeMotorShare, 1.f, Tense);
+	// Falling and landing it is looser still, the arms less so.
+	const float Loose = GetFallLoose();
+	const float ArmLoose = FMath::Lerp(Loose, 1.f, FallLooseArmKeep);
+	const float Share = FMath::Lerp(DownAwakeMotorShare * Loose, 1.f, Tense);
 	const float Senses = Breath * (1.f - 0.6f * GetDazeFactor()) * GetWakeStrength() * GetBloodStrength();
-	BodyControl->SetDownAwake(bSenseless ? 0.f : Share * Senses, bSenseless ? 0.f : FMath::Lerp(DownAwakeArmShare, 1.f, Tense) * Senses);
+	BodyControl->SetDownAwake(bSenseless ? 0.f : Share * Senses, bSenseless ? 0.f : FMath::Lerp(DownAwakeArmShare * ArmLoose, 1.f, Tense) * Senses);
 	BodyControl->SetHoistFreeArm(bHoisting ? HoistFreeHand : -1);
 	// Just gone out on its feet the muscles let go over a moment, the way the faint has them.
 	if (FaintToneFor >= 0.f)
@@ -927,6 +930,7 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 	BodyControl->SetArmLoads(LoadShare(EAedirHand::Left), LoadShare(EAedirHand::Right));
 	const UAedirFistArms* FistArms = CharacterOwner->FindComponentByClass<UAedirFistArms>();
 	BodyControl->SetTwoHandGrip(FistArms ? FistArms->GetGripAlpha() : 0.f);
+	BodyControl->SetHandsArmed(FistArms && FistArms->IsArmed(EAedirHand::Left), FistArms && FistArms->IsArmed(EAedirHand::Right));
 	BodyControl->SetPunchArm(FistArms && FistArms->IsPunchDriving() ? FistArms->GetPunchSlot() : -1);
 	// A weapon swung hard is driven by its arm's muscles, as a punch is: read off how fast the pose throws the hand that
 	// holds it about the chest, and both arms of a two-handed grip together.
@@ -5716,7 +5720,8 @@ void UAedirBalanceComponent::UpdateMotors(float DeltaTime, bool bForce)
 	}
 	else if (bIsRagdoll)
 	{
-		Common = FMath::Max(FMath::Lerp(RagdollMotorShare, AedirLivingFallMotorShare, GetWakeStrength()), FMath::Lerp(DownAwakeMotorShare, 1.f, FMath::SmoothStep(0.f, 1.f, HoistTense)) * FMath::Lerp(TiredStrengthShare, 1.f, StaminaFraction) * (1.f - 0.6f * GetDazeFactor()) * GetWakeStrength());
+		const float Loose = GetFallLoose();
+		Common = FMath::Max(FMath::Lerp(RagdollMotorShare, AedirLivingFallMotorShare * Loose, GetWakeStrength()), FMath::Lerp(DownAwakeMotorShare * Loose, 1.f, FMath::SmoothStep(0.f, 1.f, HoistTense)) * FMath::Lerp(TiredStrengthShare, 1.f, StaminaFraction) * (1.f - 0.6f * GetDazeFactor()) * GetWakeStrength());
 	}
 
 	float Strength[5];
@@ -5797,3 +5802,14 @@ void UAedirBalanceComponent::ApplyMotorGroup(int32 GroupIndex, float Strength)
 	}
 }
 
+float UAedirBalanceComponent::GetFallLoose() const
+{
+	const UWorld* World = GetWorld();
+	if (!bIsRagdoll || bHoisting || IsGettingUp() || !World)
+	{
+		return 1.f;
+	}
+	const float Since = static_cast<float>(World->GetTimeSeconds() - RagdollStartTime) - FallLooseSeconds;
+	const float Back = Since <= 0.f ? 0.f : FMath::SmoothStep(0.f, 1.f, Since / FMath::Max(FallLooseReturnSeconds, 0.01f));
+	return FMath::Lerp(FMath::Clamp(FallLooseShare, 0.f, 1.f), 1.f, Back);
+}

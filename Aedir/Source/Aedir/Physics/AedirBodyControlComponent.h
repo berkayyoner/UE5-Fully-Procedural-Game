@@ -170,8 +170,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body")
 	float TwoHandWristShare = 0.8f;
 
+	// A wrist holding a weapon in one hand is set firmer, braced against what the blade meets: another's blow on it is held,
+	// yet still turns the wrist a little.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body")
+	float ArmedWristShare = 0.7f;
+
 	// Every frame: how far one thing is held in both hands (0..1).
 	void SetTwoHandGrip(float Alpha);
+	// Every frame: which hands hold a weapon (left, right).
+	void SetHandsArmed(bool bLeft, bool bRight);
 	// How far a blow just now has slackened the muscles (0..1), so it is felt through the body; it passes off by itself.
 	void SetBlowSoftness(float Share);
 	// How much slacker still the part a blow landed on is (0..1): the trunk, the head, the left arm, the right arm.
@@ -314,6 +321,7 @@ private:
 	// The elbows' muscles (left, right), of the arm controls above.
 	TArray<FName> ForearmControls[2];
 	float TwoHandGrip = 0.f;
+	bool bHandArmed[2] = { false, false };
 	float BlowSoftness = 0.f;
 	float PartBlowSoftness[4] = { 0.f, 0.f, 0.f, 0.f };
 	TArray<FName> LegControls;

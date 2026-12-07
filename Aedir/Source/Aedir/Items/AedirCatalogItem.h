@@ -34,6 +34,36 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0"))
 	float WeaponLeastSolidThicknessCm = 2.f;
 
+	// A thing shown by a model collides as the model is shaped, in convex pieces: cut along its length into slices
+	// ShapeHullSliceCm long (at most ShapeHullMaxSlices), each slice parted again into the model's own separate pieces, so a
+	// guard, a hook, a spike or a rim is solid where it is drawn and catches what meets it. Pieces overlap
+	// ShapeHullOverlapCm, keep at most ShapeHullPoints points, are never thinner than ShapeHullMinThicknessCm (a weapon's
+	// WeaponLeastSolidThicknessCm), and there are at most ShapeHullMaxCount of them. Off, it collides as its plain box.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape")
+	bool bShapeHulls = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="0.5", Units="cm"))
+	float ShapeHullSliceCm = 4.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="1"))
+	int32 ShapeHullMaxSlices = 28;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="0", Units="cm"))
+	float ShapeHullOverlapCm = 0.4f;
+
+	// Pieces of the model within this of each other (cm) in a slice are taken as one.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="0", Units="cm"))
+	float ShapeHullJoinCm = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="8"))
+	int32 ShapeHullPoints = 32;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="0.1", Units="cm"))
+	float ShapeHullMinThicknessCm = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="1"))
+	int32 ShapeHullMaxCount = 64;
+
 	// Server only. Spawns the item with the given catalog id. Returns null for an unknown id.
 	static AAedirCatalogItem* SpawnCatalogItem(UWorld* World, FName Id, const FTransform& Transform);
 
@@ -60,6 +90,9 @@ private:
 	void BuildDetails(FName Id);
 	void AddDetail(EAedirCatalogShape Shape, const FVector& CenterCm, const FVector& SizeCm, const FRotator& Rotation, const FLinearColor& Color);
 	void ClearDetails();
+	// The body of convex pieces shaped as the shown models are, shared by every item of the same kind. False when the models
+	// give no points to shape it from, and the item collides as its box.
+	bool BuildShapeHulls(const FAedirItemDef& Def, const TArray<UStaticMeshComponent*>& Shown);
 	UStaticMesh* GetShapeMesh(EAedirCatalogShape Shape) const;
 	UMaterialInstanceDynamic* CreateColorMaterial(const FLinearColor& Color);
 

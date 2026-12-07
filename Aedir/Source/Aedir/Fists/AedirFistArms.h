@@ -256,7 +256,7 @@ public:
 	float FistAimDamping = 1.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeAimHz = 8.5f;
+	float BladeAimHz = 7.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeAimDamping = 0.85f;
@@ -265,7 +265,7 @@ public:
 	// (a field is the travel from the middle out to one side), a heavier one slower by the same share as its spring: its
 	// weight is felt dragging behind the hand, and a foe sees it coming.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.5"))
-	float BladeAimMaxSpeed = 8.f;
+	float BladeAimMaxSpeed = 6.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeAimRefKg = 1.2f;
@@ -472,15 +472,15 @@ public:
 	// Drawn across this fast (shares of the mouse's travel a second) the blade starts to cut in one turn, edge on along the
 	// way it goes, instead of first turning in and then out; from the second speed on it is all one turn.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeOneTurnSpeedMin = 2.5f;
+	float BladeOneTurnSpeedMin = 1.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeOneTurnSpeedMax = 5.f;
+	float BladeOneTurnSpeedMax = 3.5f;
 
 	// How quickly a cut goes over into the one-turn way once drawn fast, a share a second: at once, the wrist was thrown from
 	// the slow way's turn to the fast one's in a frame and the swing jerked.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.1"))
-	float BladeOneTurnRiseRate = 6.f;
+	float BladeOneTurnRiseRate = 10.f;
 
 	// How quickly a fast cut goes back to the slow two-turn way once the mouse slows, a share a second.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")

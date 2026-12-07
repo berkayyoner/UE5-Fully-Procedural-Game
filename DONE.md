@@ -933,3 +933,8 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - A broken or cut-off limb bends the body forward as a bad trunk wound does (LimbHurtBendMinMax, LimbLostBend)
 - A blow's bend of the trunk (flinch and push sway) is taken in the lowest three spine bones (HitLeanSpineBones), at the belly and lower chest instead of the shoulders; the arms keep their strength through a blow's flinch slack
 - JitterProbe no longer crashes ending itself (it cleared its own timer before it was done with it); [GetUp] logs a body lying turning over between its back and its front
+- A fast blade cut turns the wrist up evenly over the whole way out instead of in two steps, the one-turn blend starting at a slower mouse (BladeOneTurnSpeedMin/Max 1.5-3.5, rise 10); blade aim eased back (BladeAimHz 7, BladeAimMaxSpeed 6.5)
+- A hand holding a weapon keeps a firmer wrist (ArmedWristShare 0.7) so a blade stops another's blow while the knock still shows in the wrist
+- An NPC driven a step aside by a blow keeps its guard up while it reels instead of dropping its hands (bAIGuardWhileReeling); HitMe takes "nearest" to strike the nearest person
+- A body going down awake is looser while it falls and lands (FallLooseShare 0.4 for FallLooseSeconds 1.2, back over FallLooseReturnSeconds 1, arms keep FallLooseArmKeep 0.5) so it folds onto the ground instead of landing set in one shape
+- Items shown by a model collide as the model is shaped: convex pieces cut in slices along the length, one per separate part of the model, at least as thick as a blade's solid minimum, shared per kind (bShapeHulls, ShapeHull*, aedir.ItemShapeHulls); ShapeInfo items reports how loose items collide and rest

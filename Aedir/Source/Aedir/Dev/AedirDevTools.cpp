@@ -545,16 +545,30 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	}
 	else if (Command == TEXT("HitMe"))
 	{
-		// HitMe <bone> <joules> <from yaw> [cut 0|1]: a blow on the player's own body as a weapon would land it, coming from
-		// that side (0 the front, 90 the right), for seeing how the body takes it.
+		// HitMe <bone> <joules> <from yaw> [cut 0|1] [nearest]: a blow on the player's own body, or on the living person nearest
+		// it, as a weapon would land it, coming from that side (0 the front, 90 the right), for seeing how the body takes it.
 		const TArray<FString> Tokens = DevToolsTokens(Args);
 		const FName Bone = Tokens.IsValidIndex(0) ? FName(*Tokens[0]) : FName(TEXT("spine_03"));
 		const float Joules = Tokens.IsValidIndex(1) ? FCString::Atof(*Tokens[1]) : 200.f;
 		const float FromYaw = Tokens.IsValidIndex(2) ? FCString::Atof(*Tokens[2]) : 0.f;
 		const bool bCut = Tokens.IsValidIndex(3) && FCString::Atoi(*Tokens[3]) != 0;
-		const FVector From = FRotator(0.f, Player->GetActorRotation().Yaw + FromYaw, 0.f).Vector();
-		const FVector At = Player->GetMesh()->GetBoneLocation(Bone);
-		if (Player->Balance)
+		AAedirCreature* Target = Player;
+		if (Tokens.IsValidIndex(4) && Tokens[4] == TEXT("nearest"))
+		{
+			double Best = TNumericLimits<double>::Max();
+			for (TActorIterator<AAedirNpc> It(Player->GetWorld()); It; ++It)
+			{
+				const double Dist = FVector::DistSquared(It->GetActorLocation(), Player->GetActorLocation());
+				if (It->Stats && !It->Stats->IsDead() && Dist < Best)
+				{
+					Best = Dist;
+					Target = *It;
+				}
+			}
+		}
+		const FVector From = FRotator(0.f, Target->GetActorRotation().Yaw + FromYaw, 0.f).Vector();
+		const FVector At = Target->GetMesh()->GetBoneLocation(Bone);
+		if (Target->Balance)
 		{
 			FAedirImpactInfo Impact;
 			Impact.Bone = Bone;
@@ -564,13 +578,13 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 			Impact.Location = At + From * 10.f;
 			Impact.MassKg = 3.f;
 			Impact.RelativeSpeed = FMath::Sqrt(2.f * Joules / 3.f) * 100.f;
-			Player->Balance->ApplyHitReaction(Impact);
+			Target->Balance->ApplyHitReaction(Impact);
 		}
-		if (Player->Wounds)
+		if (Target->Wounds)
 		{
-			Player->Wounds->AddWound(Bone, At + From * 10.f, From, bCut ? EAedirDamageType::Slash : EAedirDamageType::Blunt, Joules, 0.f, -From * 200.f, FMath::Sqrt(2.f * Joules / 3.f) * 100.f);
+			Target->Wounds->AddWound(Bone, At + From * 10.f, From, bCut ? EAedirDamageType::Slash : EAedirDamageType::Blunt, Joules, 0.f, -From * 200.f, FMath::Sqrt(2.f * Joules / 3.f) * 100.f);
 		}
-		DevToolsReport(FString::Printf(TEXT("Hit on %s: %.0f J from %.0f deg, balance %.2f"), *Bone.ToString(), Joules, FromYaw, Player->Balance ? Player->Balance->GetBalance() : 1.f));
+		DevToolsReport(FString::Printf(TEXT("Hit on %s of %s: %.0f J from %.0f deg, balance %.2f"), *Bone.ToString(), *Target->GetName(), Joules, FromYaw, Target->Balance ? Target->Balance->GetBalance() : 1.f));
 	}
 	else if (Command == TEXT("NpcSurrender"))
 	{
@@ -750,6 +764,28 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	}
 	else if (Command == TEXT("ShapeInfo"))
 	{
+		// ShapeInfo items: each loose item within five metres, how many pieces its body collides as, how fast it goes and how
+		// high the lowest point of its body stands over the ground under it (below 0 it sinks, well above it floats).
+		if (DevToolsTokens(Args).Contains(TEXT("items")))
+		{
+			for (TActorIterator<AAedirItemActor> It(Player->GetWorld()); It; ++It)
+			{
+				UPrimitiveComponent* Root = Cast<UPrimitiveComponent>(It->GetRootComponent());
+				FBodyInstance* Body = Root ? Root->GetBodyInstance() : nullptr;
+				if (It->IsHeld() || !Body || FVector::Dist(It->GetActorLocation(), Player->GetActorLocation()) > 500.f)
+				{
+					continue;
+				}
+				const FBox Box = Body->GetBodyBounds();
+				FHitResult Ground;
+				FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirShapeInfo), false, *It);
+				const bool bGround = Player->GetWorld()->LineTraceSingleByObjectType(Ground, FVector(Box.GetCenter().X, Box.GetCenter().Y, Box.Max.Z + 50.0), FVector(Box.GetCenter().X, Box.GetCenter().Y, Box.Min.Z - 200.0), FCollisionObjectQueryParams(ECC_WorldStatic), Params);
+				const UBodySetup* Setup = Root->GetBodySetup();
+				UE_LOG(LogAedir, Display, TEXT("[ShapeInfo] %s: %d convex, %d boxes; going %.1f cm/s; lowest point %.1f cm over the ground"), *It->GetName(),
+					Setup ? Setup->AggGeom.ConvexElems.Num() : 0, Setup ? Setup->AggGeom.BoxElems.Num() : 0, Root->GetPhysicsLinearVelocity().Size(), bGround ? Box.Min.Z - Ground.ImpactPoint.Z : -1.0);
+			}
+			return;
+		}
 		// What each physical shape of the player's hands and of the item they hold is, for collision: its own channel and the
 		// channels it blocks.
 		USkeletalMeshComponent* Mesh = Player->GetMesh();

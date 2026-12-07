@@ -549,7 +549,10 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		// Brought across to the other side it stays straight.
 		const float SideLinear = bFollows && bOwnSide ? FMath::Clamp((FMath::Abs(Across) - Split) / (1.f - Split), 0.f, 1.f) : 0.f;
 		// In both hands it bends up eased in and out too, not from the first step past the split at its full pace.
-		const float SideShare = FMath::Lerp(SideLinear, FMath::SmoothStep(0.f, 1.f, SideLinear), bBlade && bBladeTwoHandEasedTurn ? GripAlpha : 0.f);
+		const float SideStepped = FMath::Lerp(SideLinear, FMath::SmoothStep(0.f, 1.f, SideLinear), bBlade && bBladeTwoHandEasedTurn ? GripAlpha : 0.f);
+		// Cut in one turn, the wrist bends up evenly over the whole way out instead of all of it from the split on, so a fast
+		// swing does not tip its point up in a second step past the middle.
+		const float SideShare = FMath::Lerp(SideStepped, bFollows && bOwnSide ? FMath::SmoothStep(0.f, 1.f, Share) : 0.f, bBlade ? OneTurn : 0.f);
 		// Drawn round and raised at once, the larger of the two, not both on top of each other.
 		// Raised, the side's bend gives way to the raise's, so over the head the point is not thrown back.
 		// A blade moved slowly bends its wrist down as it is raised, and up (in both hands) or a little down (in one) as it is
