@@ -262,7 +262,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		{
 			const float Heavier = FMath::Sqrt(BladeAimRefKg / FMath::Max(Blade->Weight, 0.1f));
 			Hz = BladeAimHz * FMath::Clamp(Heavier, BladeAimMinShare, BladeAimMaxShare) * (bTwoHand ? TwoHandAimShare : 1.f);
-			Damping = BladeAimDamping;
+			Damping = bTwoHand ? TwoHandAimDamping : BladeAimDamping;
 			MostSpeed = BladeAimMaxSpeed * FMath::Clamp(Heavier, BladeAimMinShare, BladeAimMaxShare) * (bTwoHand ? TwoHandAimShare : 1.f);
 		}
 		// Out of breath, slower.

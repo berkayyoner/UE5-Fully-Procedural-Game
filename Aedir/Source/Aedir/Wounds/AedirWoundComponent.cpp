@@ -656,6 +656,47 @@ void UAedirWoundComponent::MulticastSever_Implementation(FName Bone, FVector Pla
 	}
 }
 
+int32 UAedirWoundComponent::RestoreSevered()
+{
+	if (!IsAuthoritative() || SeveredBones.IsEmpty())
+	{
+		return 0;
+	}
+	const TArray<FName> Bones = SeveredBones.Array();
+	SeveredBones.Reset();
+	SeverBleedPerSecond = 0.f;
+	MulticastRestoreSevered(Bones);
+	return Bones.Num();
+}
+
+void UAedirWoundComponent::MulticastRestoreSevered_Implementation(const TArray<FName>& Bones)
+{
+	SeveredBones.Reset();
+	AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
+	if (!Creature)
+	{
+		return;
+	}
+	for (const FName& Bone : Bones)
+	{
+		AedirSever::RestoreLimb(Creature->GetMesh(), Bone);
+	}
+	for (const FAedirCutPiece& Cut : CutPieces)
+	{
+		if (AActor* Piece = Cut.Piece.Get())
+		{
+			Piece->Destroy();
+		}
+	}
+	CutPieces.Reset();
+	// The bodies of the limb were taken off with it: made again, and the muscles on them.
+	if (Creature->Balance)
+	{
+		Creature->Balance->RegrowLimbs();
+	}
+	UE_LOG(LogAedir, Log, TEXT("[Sever] %s has %d cut-off limbs whole again"), *Creature->GetName(), Bones.Num());
+}
+
 void UAedirWoundComponent::UpdateArterialBleeding(float DeltaTime)
 {
 	const AActor* Owner = GetOwner();

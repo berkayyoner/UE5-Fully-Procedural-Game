@@ -263,6 +263,9 @@ public:
 	// Server only. A cut hard enough parts the limb at the joint it landed on. Says whether it did.
 	bool TrySever(FName HitBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push, float EnergyJoules, float ArmorProtection);
 	bool IsSevered(FName Bone) const { return SeveredBones.Contains(Bone); }
+	bool HasSevered() const { return !SeveredBones.IsEmpty(); }
+	// Server only. Every limb cut off is whole on the body again, and the pieces cut off are gone. Says how many came back.
+	int32 RestoreSevered();
 
 	// Server only. A blow hard enough breaks a bone of a limb, and only what lies from there out goes limp: the hand or the
 	// foot (1), from the forearm or the shin (2), the whole limb from the upper arm or the thigh (3). A hand that hangs lets
@@ -326,6 +329,9 @@ private:
 
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastSever(FName Bone, FVector PlanePoint, FVector PlaneNormal, FVector Push);
+
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastRestoreSevered(const TArray<FName>& Bones);
 
 	UPROPERTY()
 	TSet<FName> SeveredBones;

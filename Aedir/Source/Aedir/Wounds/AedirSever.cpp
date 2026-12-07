@@ -39,6 +39,8 @@ namespace
 	constexpr int32 SeverPartHullPoints = 40;
 	// The bones a cut limb's parts move on: a twist bone or a finger goes with the part it hangs from.
 	const TCHAR* const SeverPartBones[] = { TEXT("upperarm"), TEXT("lowerarm"), TEXT("hand"), TEXT("thigh"), TEXT("calf"), TEXT("foot"), TEXT("neck"), TEXT("head") };
+	// The flesh left on the body where a limb came off.
+	const FName SeverStumpTag(TEXT("AedirStump"));
 	const TCHAR* const SeverFleshPath = TEXT("/Game/Aedir/Materials/M_AedirFlesh.M_AedirFlesh");
 
 	struct FSeverJoint
@@ -473,6 +475,8 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 		{
 			Triangles.Append({ 0, Index + 1, Index + 2, 0, Index + 2, Index + 1 });
 		}
+		Stump->ComponentTags.Add(SeverStumpTag);
+		Stump->ComponentTags.Add(SeverBone);
 		Stump->SetupAttachment(Body, ParentBone);
 		Stump->RegisterComponent();
 		Stump->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -562,4 +566,26 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 		}
 	}
 	return Piece;
+}
+
+void AedirSever::RestoreLimb(USkeletalMeshComponent* Body, FName SeverBone)
+{
+	if (!Body)
+	{
+		return;
+	}
+	Body->UnHideBoneByName(SeverBone);
+	TArray<USceneComponent*> Children;
+	Body->GetChildrenComponents(false, Children);
+	for (USceneComponent* Child : Children)
+	{
+		if (USkeletalMeshComponent* Layer = Cast<USkeletalMeshComponent>(Child); Layer && Layer->GetBoneIndex(SeverBone) != INDEX_NONE)
+		{
+			Layer->UnHideBoneByName(SeverBone);
+		}
+		else if (Child && Child->ComponentHasTag(SeverStumpTag) && Child->ComponentHasTag(SeverBone))
+		{
+			Child->DestroyComponent();
+		}
+	}
 }

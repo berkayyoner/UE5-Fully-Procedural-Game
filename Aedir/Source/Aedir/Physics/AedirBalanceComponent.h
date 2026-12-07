@@ -1524,6 +1524,8 @@ public:
 
 	// A leg is gone: this body does not get up again.
 	void SetLegLost() { bLegLost = true; }
+	// Cut-off limbs are whole again: the body stands on its legs again and has the limbs' bodies and muscles back.
+	void RegrowLimbs() { bLegLost = false; if (BodyMesh) { ReshapeBodyPhysics(); } }
 	// A leg's bone broke under the body: it goes down now, and gets up again in its time.
 	void BuckleLeg() { if (IsAuthoritative() && !bIsRagdoll) { EnterRagdoll(MinRagdollSeconds); } }
 

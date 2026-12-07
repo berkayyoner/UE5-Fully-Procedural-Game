@@ -2495,7 +2495,11 @@ void UAedirBalanceComponent::UpdateServerState(float DeltaTime)
 	}
 	else if (bIsRagdoll)
 	{
+		const EAedirGetUpStyle LayBefore = LyingStyle;
 		LyingStyle = ReadLyingStyle();
+		// Turned over lying (not on the way up, where the chest coming over the feet looks down anyway).
+		UE_CLOG(LyingStyle != LayBefore && (!bHoisting || HoistProgress < 2.f) && Now - RagdollStartTime > 0.3, LogAedir, Log, TEXT("[GetUp] %s lying %s turns %s (belly up %.2f%s, %.1f s down)"), *GetNameSafe(GetOwner()),
+			LayBefore == EAedirGetUpStyle::FromFront ? TEXT("face down") : TEXT("on its back"), LyingStyle == EAedirGetUpStyle::FromFront ? TEXT("face down") : TEXT("onto its back"), ReadBellyWay().Z, bHoisting ? TEXT(", getting up") : TEXT(""), Now - RagdollStartTime);
 		const bool bWasReady = bReadyToGetUp;
 		// Giving up face down, it rolls over onto its back before it gets up.
 		const bool bRollingOver = UpdateSurrenderRoll(DeltaTime);
@@ -5692,8 +5696,11 @@ void UAedirBalanceComponent::UpdateMotors(float DeltaTime, bool bForce)
 	{
 		Common *= 0.7f;
 	}
-	// Just struck, the body gives to the blow and finds its strength again over a moment.
-	Common *= 1.f - HitFlinchMaxSlack * FMath::SmoothStep(0.f, 1.f, Flinch);
+	// Just struck, the body gives to the blow and finds its strength again over a moment; the arms keep theirs, and go on
+	// with what they were doing while the trunk gives.
+	const float FlinchGive = 1.f - HitFlinchMaxSlack * FMath::SmoothStep(0.f, 1.f, Flinch);
+	const bool bFlinchArmsKeep = !bIsRagdoll && FlinchGive > KINDA_SMALL_NUMBER;
+	Common *= FlinchGive;
 	// Coming up off the ground the limbs are still heavy and find their strength as the body rises.
 	Common *= FMath::Lerp(1.f, GetUpMuscleShare, GetGetUpShare());
 	// A limp body tenses gradually as it starts to move, instead of being snapped into the first pose of getting up.
@@ -5714,8 +5721,9 @@ void UAedirBalanceComponent::UpdateMotors(float DeltaTime, bool bForce)
 
 	float Strength[5];
 	Strength[0] = Common;
-	Strength[1] = Common * (1.f - 0.75f * (Combat ? Combat->GetLimbInjury(EAedirLimb::LeftArm) : 0.f));
-	Strength[2] = Common * (1.f - 0.75f * (Combat ? Combat->GetLimbInjury(EAedirLimb::RightArm) : 0.f));
+	const float ArmCommon = bFlinchArmsKeep && !(Stats && (Stats->IsDead() || Stats->IsDying() || Stats->IsKnockedOut())) ? Common / FlinchGive : Common;
+	Strength[1] = ArmCommon * (1.f - 0.75f * (Combat ? Combat->GetLimbInjury(EAedirLimb::LeftArm) : 0.f));
+	Strength[2] = ArmCommon * (1.f - 0.75f * (Combat ? Combat->GetLimbInjury(EAedirLimb::RightArm) : 0.f));
 	Strength[3] = Common * (1.f - 0.75f * (Combat ? Combat->GetLimbInjury(EAedirLimb::LeftLeg) : 0.f));
 	Strength[4] = Common * (1.f - 0.75f * (Combat ? Combat->GetLimbInjury(EAedirLimb::RightLeg) : 0.f));
 	// A hand held onto a weapon by the grip follows the weapon; its arm only keeps a little of its own will.

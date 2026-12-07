@@ -13,4 +13,6 @@ namespace AedirSever
 	// How much energy a cut takes at that joint.
 	AEDIR_API float GetSeverJoules(FName SeverBone);
 	AEDIR_API AActor* CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push);
+	// The limb cut off at that joint is whole on the body again: shown on it and on what it wears, its stump gone.
+	AEDIR_API void RestoreLimb(USkeletalMeshComponent* Body, FName SeverBone);
 }

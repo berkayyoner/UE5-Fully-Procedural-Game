@@ -989,27 +989,34 @@ void UAedirDevTools::SetWeather(AAedirPlayerCharacter* Player, const FString& Ar
 
 void UAedirDevTools::Heal(AAedirPlayerCharacter* Player, const FString& Args)
 {
-	if (!Player->Stats)
+	// The creature picked in the console if there is one, else the player.
+	AAedirCreature* Target = Cast<AAedirCreature>(Player->GetConsoleSelection());
+	if (!Target)
+	{
+		Target = Player;
+	}
+	if (!Target->Stats)
 	{
 		return;
 	}
 
-	Player->Stats->RestoreAll();
+	Target->Stats->RestoreAll();
 	// Fed and watered as well.
-	Player->Stats->SetNeeds(100.f, 100.f);
-	// The body too: wounds closed, broken bones whole, limbs sound.
-	if (Player->Wounds)
+	Target->Stats->SetNeeds(100.f, 100.f);
+	// The body too: wounds closed, broken bones whole, cut-off limbs back on, limbs sound.
+	if (Target->Wounds)
 	{
-		const int32 WasWounds = Player->Wounds->GetWoundCount();
-		const bool bWasBroken = Player->Wounds->IsLimbBroken(EAedirLimb::LeftArm) || Player->Wounds->IsLimbBroken(EAedirLimb::RightArm) || Player->Wounds->IsLimbBroken(EAedirLimb::LeftLeg) || Player->Wounds->IsLimbBroken(EAedirLimb::RightLeg);
-		Player->Wounds->HealAll();
-		DevToolsReport(FString::Printf(TEXT("Healed %d wounds%s, %d left"), WasWounds, bWasBroken ? TEXT(" and the broken bones") : TEXT(""), Player->Wounds->GetWoundCount()));
+		const int32 WasWounds = Target->Wounds->GetWoundCount();
+		const bool bWasBroken = Target->Wounds->IsLimbBroken(EAedirLimb::LeftArm) || Target->Wounds->IsLimbBroken(EAedirLimb::RightArm) || Target->Wounds->IsLimbBroken(EAedirLimb::LeftLeg) || Target->Wounds->IsLimbBroken(EAedirLimb::RightLeg);
+		const int32 Regrown = Target->Wounds->RestoreSevered();
+		Target->Wounds->HealAll();
+		DevToolsReport(FString::Printf(TEXT("Healed %s: %d wounds%s, %d cut-off limbs back, %d wounds left"), *Target->GetName(), WasWounds, bWasBroken ? TEXT(" and the broken bones") : TEXT(""), Regrown, Target->Wounds->GetWoundCount()));
 	}
-	if (Player->Combat)
+	if (Target->Combat)
 	{
-		Player->Combat->ClearLimbInjuries();
+		Target->Combat->ClearLimbInjuries();
 	}
-	DevToolsReport(TEXT("Health, mana, stamina, hunger and thirst restored, wounds and broken bones healed"));
+	DevToolsReport(FString::Printf(TEXT("%s: health, mana, stamina, hunger and thirst restored, wounds, broken bones and cut-off limbs healed"), *Target->GetName()));
 }
 
 void UAedirDevTools::Hurt(AAedirPlayerCharacter* Player, const FString& Args)
@@ -1207,7 +1214,7 @@ void UAedirDevTools::Help(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(TEXT("  PhysicsRate [hz]: steps of the physics a second (30 to 480); with no number, the rate now"));
 	DevToolsReport(TEXT("  KillAll: lethal damage to every other creature"));
 	DevToolsReport(TEXT("  SetWeatherType <Sunny|ExtraSunny|Cloudy|Rainy|Stormy|Thunderstorm|Snowy>"));
-	DevToolsReport(TEXT("  Heal: refill health, mana, stamina, hunger and thirst, close wounds"));
+	DevToolsReport(TEXT("  Heal: the selected creature (else you): refill health, mana, stamina, hunger and thirst, close wounds, mend bones, put cut-off limbs back"));
 	DevToolsReport(TEXT("  Hurt <amount>: damage through the stats component"));
 	DevToolsReport(TEXT("  God: toggle invulnerability"));
 	DevToolsReport(TEXT("  GiveSkill <SkillName or index> <amount>"));
@@ -2391,7 +2398,6 @@ void UAedirDevTools::JitterProbe(AAedirPlayerCharacter* Player, const FString& A
 
 		if (Probe->Elapsed >= Seconds)
 		{
-			Player->GetWorldTimerManager().ClearTimer(*Handle);
 			static const TCHAR* const Names[ProbePoints] = { TEXT("handR"), TEXT("handL"), TEXT("elbowR"), TEXT("elbowL"), TEXT("tip"), TEXT("pommel") };
 			FString Line = FString::Printf(TEXT("[Jitter] %s frames=%d"), *Probe->Label, Probe->Frames);
 			const double Frames = FMath::Max(Probe->Frames - 1, 1);
@@ -2401,6 +2407,8 @@ void UAedirDevTools::JitterProbe(AAedirPlayerCharacter* Player, const FString& A
 			}
 			Line += FString::Printf(TEXT(" axis rev/s=%.1f turn deg/s=%.0f roll deg/s=%.0f rollback/s=%.1f"), Probe->AxisReversals / Probe->Elapsed, Probe->SumAxisTurn / Probe->Elapsed, Probe->SumRoll / Probe->Elapsed, Probe->RollFlips / Probe->Elapsed);
 			UE_LOG(LogAedir, Display, TEXT("%s"), *Line);
+			// Last: clearing the timer from its own call frees this call's captures with it.
+			Player->GetWorldTimerManager().ClearTimer(*Handle);
 		}
 	}), 0.0001f, true);
 }

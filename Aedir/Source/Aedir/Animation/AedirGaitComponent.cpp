@@ -1036,6 +1036,19 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 					TrunkHurt = FMath::Max(TrunkHurt, (Severity - TrunkWoundBendFromSeverity) / FMath::Max(1.f - TrunkWoundBendFromSeverity, 0.05f));
 				}
 			}
+			// A limb broken or cut off bends the body over the same way.
+			for (int32 Limb = 0; Limb < 4; ++Limb)
+			{
+				const int32 Level = Wounds->GetBreakLevel(static_cast<EAedirLimb>(Limb));
+				if (Level > 0)
+				{
+					TrunkHurt = FMath::Max(TrunkHurt, FMath::Lerp(LimbHurtBendMinMax.X, LimbHurtBendMinMax.Y, (Level - 1) / 2.f));
+				}
+			}
+			if (Wounds->HasSevered())
+			{
+				TrunkHurt = FMath::Max(TrunkHurt, LimbLostBend);
+			}
 		}
 		SmoothedWoundBend = FMath::FInterpTo(SmoothedWoundBend, FMath::SmoothStep(0.f, 1.f, FMath::Clamp(TrunkHurt * 1.5f, 0.f, 1.f)) * (CreatureOwner->Stats && CreatureOwner->Stats->IsDead() ? 0.f : 1.f), DeltaTime, TrunkWoundBendInSpeed);
 		GaitState.SpineLeanPitch -= SmoothedWoundBend * TrunkWoundBendDegrees;
@@ -1047,7 +1060,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		const float In = FMath::SmoothStep(0.f, 1.f, TrunkFlinchAge / FMath::Max(TrunkFlinchInSeconds, 0.01f));
 		const float Out = 1.f - FMath::SmoothStep(0.f, 1.f, (TrunkFlinchAge - TrunkFlinchInSeconds - TrunkFlinchHoldSeconds) / FMath::Max(TrunkFlinchOutSeconds, 0.01f));
 		TrunkFlinchDrawn = (BalanceComponent && BalanceComponent->IsRagdoll()) || (CreatureOwner->Stats && CreatureOwner->Stats->IsDead()) ? 0.f : In * Out;
-		GaitState.SpineLeanPitch -= TrunkFlinchPitch * TrunkFlinchDrawn;
+		GaitState.HitLean = FRotator(-TrunkFlinchPitch * TrunkFlinchDrawn, 0.f, 0.f);
 		static const IConsoleVariable* FlinchLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
 		if (FlinchLog && FlinchLog->GetInt() != 0 && TrunkFlinchAge < 1.2f && GFrameCounter % 6 == 0 && CreatureOwner->GetMesh())
 		{
@@ -1265,7 +1278,8 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	}
 	GaitState.SpineLeanRoll = InertiaRoll + LocalDirection.Y * SpeedAlpha * MoveDirectionLeanRollDegrees;
 	// Drawn down to the side a blow struck (set with the forward bend above).
-	GaitState.SpineLeanRoll += TrunkFlinchRoll * TrunkFlinchDrawn;
+	GaitState.HitLean.Roll = TrunkFlinchRoll * TrunkFlinchDrawn;
+	GaitState.HitLeanSpineBones = HitLeanSpineBones;
 	// The trunk leans off the broken leg while it bears, sparing it.
 	if (BrokenLeg >= 0)
 	{
@@ -1276,9 +1290,9 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	{
 		GaitState.HeadHitSway = BalanceComponent->GetHeadSway();
 		const FRotator HitSway = BalanceComponent->GetHitSway();
-		GaitState.SpineLeanPitch += HitSway.Pitch;
-		GaitState.SpineLeanRoll += HitSway.Roll;
-		GaitState.SpineTwistYaw += HitSway.Yaw;
+		GaitState.HitLean.Pitch += HitSway.Pitch;
+		GaitState.HitLean.Roll += HitSway.Roll;
+		GaitState.HitLean.Yaw = HitSway.Yaw;
 	}
 
 	// Idle sway and weight shift only while standing still and out of the fighting stance.
@@ -3068,6 +3082,31 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 					Interaction && Interaction->GetHeldItem(EAedirHand::Left) ? *GetNameSafe(Interaction->GetHeldItem(EAedirHand::Left)) : TEXT("nothing"),
 					Interaction && Interaction->GetHeldItem(EAedirHand::Right) ? *GetNameSafe(Interaction->GetHeldItem(EAedirHand::Right)) : TEXT("nothing"));
 			}
+		}
+	}
+	// A hand cut off at the wrist: the stump is drawn in and kept close before the body, between the belly and the chest, on
+	// its own side, as one guards a wound that cannot be held out in front.
+	if (!bDown && !bLying && Body && WoundComponent && Body->GetBoneIndex(TEXT("spine_03")) != INDEX_NONE && Body->GetBoneIndex(TEXT("spine_05")) != INDEX_NONE)
+	{
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const TCHAR* const Suffix = Side == 0 ? TEXT("_l") : TEXT("_r");
+			const bool bHandOnly = WoundComponent->IsSevered(FName(FString(TEXT("hand")) + Suffix)) && !WoundComponent->IsSevered(FName(FString(TEXT("lowerarm")) + Suffix))
+				&& !WoundComponent->IsSevered(FName(FString(TEXT("upperarm")) + Suffix));
+			if (!bHandOnly || Wanted[Side] > 0.f || (BalanceComponent && BalanceComponent->IsHandGoingDown(Side))
+				|| WoundComponent->GetBreakLevel(Side == 0 ? EAedirLimb::LeftArm : EAedirLimb::RightArm) >= 2)
+			{
+				continue;
+			}
+			const float Scale = static_cast<float>(ActorTransform.GetScale3D().X);
+			const FVector Between = FMath::Lerp(Body->GetBoneLocation(TEXT("spine_03")), Body->GetBoneLocation(TEXT("spine_05")), SeveredWristHoldUpShare);
+			const FVector Ahead = ActorTransform.GetUnitAxis(EAxis::X);
+			const FVector Out = ActorTransform.GetUnitAxis(EAxis::Y) * (Side == 0 ? -1.f : 1.f);
+			const FVector Held = Between + (Ahead * SeveredWristHold.X + Out * SeveredWristHold.Y + FVector::UpVector * SeveredWristHold.Z) * Scale;
+			Wanted[Side] = ClutchWoundShare;
+			Goal[Side] = Held;
+			PlaceNow[Side] = Held;
+			OutNow[Side] = Ahead;
 		}
 	}
 	// A hand holding the other arm's forearm or hand has that arm brought to it: the hurt arm is drawn in across the belly,

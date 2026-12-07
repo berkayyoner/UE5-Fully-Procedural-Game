@@ -927,3 +927,9 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - Fist press leash only pulls a hand back while its arm is against something or its held item touched something in the last FistPressTouchSeconds, so free arm moves get no leash jerks
 - Blade edge lead only on real swings (300-700 cm/s, easing at 8/s): a raised or slowly moved sword no longer rolls back and forth in the wrist (88 to 1 deg/s held still); JitterProbe measures the item's roll
 - Severed parts collide as one hull per bone part (upper arm, forearm, hand, thigh, calf, foot, head) instead of one box, so a cut limb lies on the ground; ShotCam piece reports its size and height over the ground
+- Blade swings faster (BladeAimHz 8.5, BladeAimMaxSpeed 8 fields/s, damping 0.85) and two-handed ones run on past the mouse (TwoHandAimDamping 0.65) instead of being placed; the edge leads again from 150-400 cm/s, easing at 12/s, still with no roll when held still
+- Heal works on the creature selected in the console, else the player, and puts cut-off limbs back: shown again on the body and what it wears, stumps and cut pieces gone, bodies and muscles made anew, standing again on a lost leg
+- A hand cut off at the wrist: the stump is held close before the body between the belly and the chest on its own side (SeveredWristHold, SeveredWristHoldUpShare)
+- A broken or cut-off limb bends the body forward as a bad trunk wound does (LimbHurtBendMinMax, LimbLostBend)
+- A blow's bend of the trunk (flinch and push sway) is taken in the lowest three spine bones (HitLeanSpineBones), at the belly and lower chest instead of the shoulders; the arms keep their strength through a blow's flinch slack
+- JitterProbe no longer crashes ending itself (it cleared its own timer before it was done with it); [GetUp] logs a body lying turning over between its back and its front

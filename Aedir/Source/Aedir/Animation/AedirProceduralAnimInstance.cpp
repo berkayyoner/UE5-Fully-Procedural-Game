@@ -452,11 +452,14 @@ void FAedirProceduralAnimProxy::ApplySpine(FCSPose<FCompactPose>& CSPose, const 
 	const float Breath = GetBreathWave();
 	const float ChestPitch = Breath * BreathChestDegrees * (1.f + AedirBreathExertionScale * GaitData.BreathExertion);
 
+	// A blow's bend is taken low, in the belly and the lower chest.
+	const int32 HitBones = FMath::Clamp(GaitData.HitLeanSpineBones, 1, BoneTotal);
 	for (int32 BoneIndex = 0; BoneIndex < BoneTotal; ++BoneIndex)
 	{
-		float PitchDegrees = GaitData.SpineLeanPitch / BoneCount;
-		float RollDegrees = GaitData.SpineLeanRoll / BoneCount;
-		const float YawDegrees = GaitData.SpineTwistYaw / BoneCount;
+		const bool bHitBone = BoneIndex < HitBones;
+		float PitchDegrees = GaitData.SpineLeanPitch / BoneCount + (bHitBone ? GaitData.HitLean.Pitch / HitBones : 0.f);
+		float RollDegrees = GaitData.SpineLeanRoll / BoneCount + (bHitBone ? GaitData.HitLean.Roll / HitBones : 0.f);
+		const float YawDegrees = GaitData.SpineTwistYaw / BoneCount + (bHitBone ? GaitData.HitLean.Yaw / HitBones : 0.f);
 		if (BoneIndex >= UpperFirst)
 		{
 			PitchDegrees += ChestPitch;

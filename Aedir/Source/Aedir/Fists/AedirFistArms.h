@@ -247,7 +247,8 @@ public:
 	// The arms follow the mouse as a weight on a spring: bare fists quickly (this many times a second), a blade more slowly,
 	// the heavier the slower, and with a little give past where the mouse stopped (damping below 1). A blade of
 	// BladeAimRefKg follows at BladeAimHz; one twice as heavy at about 0.7 of it, kept within BladeAimMin/MaxShare of it.
-	// Held in both hands, it follows TwoHandAimShare times faster.
+	// Held in both hands, it follows TwoHandAimShare times faster, and with TwoHandAimDamping: two arms put more into it and it
+	// runs on further past where the mouse stopped, a swing rather than a placed blade.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
 	float FistAimHz = 14.f;
 
@@ -255,16 +256,16 @@ public:
 	float FistAimDamping = 1.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeAimHz = 6.f;
+	float BladeAimHz = 8.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeAimDamping = 0.9f;
+	float BladeAimDamping = 0.85f;
 
 	// However fast the mouse goes, a blade of BladeAimRefKg is carried round no faster than this many mouse fields a second
 	// (a field is the travel from the middle out to one side), a heavier one slower by the same share as its spring: its
 	// weight is felt dragging behind the hand, and a foe sees it coming.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.5"))
-	float BladeAimMaxSpeed = 5.f;
+	float BladeAimMaxSpeed = 8.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeAimRefKg = 1.2f;
@@ -277,6 +278,9 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float TwoHandAimShare = 1.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.3", ClampMax="1"))
+	float TwoHandAimDamping = 0.65f;
 
 	// Out of breath, below TiredFrom of the stamina, the arms swing and punch slower, down to TiredSpeedShare of their speed
 	// with none left.
@@ -460,10 +464,10 @@ public:
 	float BladeEdgeLeadMaxDegrees = 90.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	FVector2D BladeEdgeLeadSpeedMinMax = FVector2D(300.f, 700.f);
+	FVector2D BladeEdgeLeadSpeedMinMax = FVector2D(150.f, 400.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.1"))
-	float BladeEdgeLeadRate = 8.f;
+	float BladeEdgeLeadRate = 12.f;
 
 	// Drawn across this fast (shares of the mouse's travel a second) the blade starts to cut in one turn, edge on along the
 	// way it goes, instead of first turning in and then out; from the second speed on it is all one turn.

@@ -350,6 +350,14 @@ struct AEDIR_API FAedirGaitState
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	float SpineLeanRoll = 0.f;
 
+	// The bend of a blow on the trunk (pitch forward negative, roll, twist; degrees), taken in the lowest HitLeanSpineBones of
+	// the spine only, so the body gives at the belly and the lower chest and the chest and shoulders ride on it unbent.
+	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
+	FRotator HitLean = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
+	int32 HitLeanSpineBones = 3;
+
 	// How far the knees point up instead of forward, for feet drawn in towards hips sat on the ground.
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	float KneeUpShare = 0.f;
@@ -856,6 +864,14 @@ public:
 	// shoulders, out to its own side and up (cm).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	FVector ClutchCradle = FVector(24.f, -4.f, -26.f);
+
+	// An arm whose hand was cut off at the wrist holds the stump in close: the wrist this share of the way up from the belly
+	// (spine_03) to the chest (spine_05), and from there this far ahead, out to its own side and up (cm).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
+	float SeveredWristHoldUpShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
+	FVector SeveredWristHold = FVector(16.f, 6.f, 0.f);
 
 	// A hand whose own upper arm is held by the other comes this share of the way there to meet it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
@@ -1383,6 +1399,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", Units="cm"))
 	float TrunkWoundHipBackCm = 4.f;
 
+	// A broken limb bends the waist over as a trunk wound this bad would (0..1, 0.67 and up is all of the bend): from a broken
+	// hand or foot to a broken upper arm or thigh; and one with a limb cut off, this much.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds")
+	FVector2D LimbHurtBendMinMax = FVector2D(0.35f, 0.6f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", ClampMax="1"))
+	float LimbLostBend = 0.67f;
+
 	// A fist or a blade stopped against something is pressed on it, not driven through it: once the hand stands still
 	// (slower than the lower speed, cm/s, fully; not at all from the upper one) its place is kept no further than this ahead
 	// of it, the arm pushing as hard as that much way gives, drawn back so this quickly (a share a second). Only while the
@@ -1406,6 +1430,11 @@ public:
 	// held TrunkFlinchHoldSeconds and let go over TrunkFlinchOutSeconds.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", ClampMax="60", Units="deg"))
 	FVector2D TrunkFlinchDegreesMinMax = FVector2D(15.0, 38.0);
+
+	// A blow's bend of the trunk (the flinch above and the sway of the push) is taken in this many of the lowest spine bones
+	// (from spine_01): the belly and the lower chest give, not the shoulders.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="1", ClampMax="5"))
+	int32 HitLeanSpineBones = 3;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0.01", Units="s"))
 	float TrunkFlinchInSeconds = 0.12f;
