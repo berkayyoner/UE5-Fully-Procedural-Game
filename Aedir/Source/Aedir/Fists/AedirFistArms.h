@@ -222,6 +222,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
 	float PunchStaminaCost = 9.f;
 
+	// Every quick move of a raised fist (faster than PunchSlowSpeed), a swing round or a hook as well as a punch thrown in,
+	// costs this much stamina for each whole width of the mouse's field it goes.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
+	float FistFastMoveStaminaPerField = 3.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
 	float WaistBackDegrees = 8.f;
 
@@ -280,7 +285,12 @@ public:
 	float TwoHandAimShare = 1.25f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.3", ClampMax="1"))
-	float TwoHandAimDamping = 0.65f;
+	float TwoHandAimDamping = 0.5f;
+
+	// Swung in both hands the blade may run on round this share of a field past the end of the mouse's field, carried by
+	// its own weight, before the arms bring it back: a swing let go of rather than a blade set down at the side.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="0.6"))
+	float TwoHandRunOnShare = 0.3f;
 
 	// Out of breath, below TiredFrom of the stamina, the arms swing and punch slower, down to TiredSpeedShare of their speed
 	// with none left.
@@ -480,11 +490,32 @@ public:
 	// How quickly a cut goes over into the one-turn way once drawn fast, a share a second: at once, the wrist was thrown from
 	// the slow way's turn to the fast one's in a frame and the swing jerked.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.1"))
-	float BladeOneTurnRiseRate = 10.f;
+	float BladeOneTurnRiseRate = 16.f;
 
 	// How quickly a fast cut goes back to the slow two-turn way once the mouse slows, a share a second.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeOneTurnFadeRate = 2.5f;
+
+	// Cut in one turn either way, the blade is bent this share of the way to sweep round level instead of standing up
+	// over the head half way: its point from ahead (none of the way out) to BladeFlatCutRoundDegrees round towards behind
+	// (all of it), tipped up from BladeFlatCutUpStartEnd.X ahead to .Y behind, where a slow swing lays it too.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeFlatCutShare = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="180"))
+	float BladeFlatCutRoundDegrees = 165.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector2D BladeFlatCutUpStartEnd = FVector2D(0.5, -0.2);
+
+	// How much of the side's wrist bend up gives way to the level sweep.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeFlatCutWristShare = 1.f;
+
+	// The arm's own speed round counts this much as the mouse's towards a cut in one turn, so a swing still under way after the
+	// mouse has stopped keeps its one turn.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="2"))
+	float BladeOneTurnArmShare = 1.f;
 
 	// A blade swung out costs this much stamina where a fist's punch costs PunchStaminaCost, and every quick move of it
 	// (faster than PunchSlowSpeed) this much more for each whole width of the mouse's field it goes.

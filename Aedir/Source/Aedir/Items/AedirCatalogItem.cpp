@@ -35,6 +35,7 @@ namespace
 	constexpr float CatalogPolearmMinLengthCm = 140.f;
 
 	TAutoConsoleVariable<int32> CVarAedirItemShapeHulls(TEXT("aedir.ItemShapeHulls"), 1, TEXT("Items shown by a model collide as the model is shaped, in convex pieces (1), or as their plain box (0); for items made from now on."));
+	TAutoConsoleVariable<int32> CVarAedirShapeHullLog(TEXT("aedir.ShapeHullLog"), 0, TEXT("1: each item kind's convex pieces are logged as they are made, where along it and how wide and thick each is."));
 	const FLinearColor CatalogItemSteel(0.55f, 0.57f, 0.6f);
 	const FLinearColor CatalogItemWood(0.36f, 0.22f, 0.12f);
 
@@ -1124,6 +1125,15 @@ bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<U
 	Setup->bHasCookedCollisionData = true;
 	Setup->InvalidatePhysicsData();
 	Setup->CreatePhysicsMeshes();
+	if (CVarAedirShapeHullLog.GetValueOnGameThread() != 0)
+	{
+		for (const FKConvexElem& Elem : Setup->AggGeom.ConvexElems)
+		{
+			const FBox Box = Elem.ElemBox;
+			UE_LOG(LogAedir, Log, TEXT("[Shape] %s piece: along %.1f to %.1f, across %.1f to %.1f, up %.1f to %.1f cm, %d points"), *CatalogId.ToString(), Box.Min.X * BoxScale.X, Box.Max.X * BoxScale.X,
+				Box.Min.Y * BoxScale.Y, Box.Max.Y * BoxScale.Y, Box.Min.Z * BoxScale.Z, Box.Max.Z * BoxScale.Z, Elem.VertexData.Num());
+		}
+	}
 	Shaped.Add(CatalogId, TStrongObjectPtr<UBodySetup>(Setup));
 	UE_LOG(LogAedir, Log, TEXT("[Shape] %s collides as its model in %d convex pieces from %d points, %.0f cm long in %d slices"), *CatalogId.ToString(), Setup->AggGeom.ConvexElems.Num(), Points.Num(), Length, Used);
 	Body->SetShapeBody(Setup);

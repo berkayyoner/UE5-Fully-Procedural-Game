@@ -171,6 +171,8 @@ public:
 	void SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force = 1.f);
 	void SpawnSplat(const FVector& Location, const FVector& Normal, float Scale);
 	bool IsBloodAt(const FVector& Location, float RadiusCm);
+	// How many splats lie within RadiusCm of the place (each counted by its own size too): one drop is one, a pool many.
+	int32 CountBloodAt(const FVector& Location, float RadiusCm) const;
 
 private:
 	UMaterialInterface* GetDropMaterial();

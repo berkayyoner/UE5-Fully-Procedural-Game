@@ -2758,8 +2758,20 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				Hurts.Add(Hurt);
 			}
 		}
+		// In the fight both arms are in use: a hurt arm or shoulder is fought on with, not held.
+		const bool bArmsInUse = !bClutchArmsInFight && Combat && Combat->IsInFightStance();
+		const auto IsArmPart = [](FName Bone)
+		{
+			int32 PartSide = 0;
+			const EAedirClutchPart Part = AedirClutchPartOf(Bone, PartSide);
+			return Part == EAedirClutchPart::Arm || Part == EAedirClutchPart::Shoulder;
+		};
 		for (const FNewHurt& Hurt : Hurts)
 		{
+			if (bArmsInUse && IsArmPart(Hurt.Bone))
+			{
+				continue;
+			}
 			const float NewSeconds = FMath::Lerp(ClutchFlinchMinSeconds, ClutchFlinchMaxSeconds, Hurt.Severity);
 			const FVector At = Body->GetBoneTransform(Hurt.Bone).TransformPosition(Hurt.Local);
 			// A place a hand holds already stays that hand's, the longer and the worse of the two.
@@ -2808,9 +2820,9 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			{
 				continue;
 			}
-			if (Body->GetBoneIndex(Flinch.Bone) == INDEX_NONE)
+			if (Body->GetBoneIndex(Flinch.Bone) == INDEX_NONE || (bArmsInUse && IsArmPart(Flinch.Bone)))
 			{
-				// The place is gone (cut off): the hand is back in the fight at once.
+				// The place is gone (cut off), or is an arm the fight needs: the hand is back in the fight at once.
 				Flinch.Left = 0.f;
 				SetFlinch(FlinchSlot, 0.f);
 				continue;

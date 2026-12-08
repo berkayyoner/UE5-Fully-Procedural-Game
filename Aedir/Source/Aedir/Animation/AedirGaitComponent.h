@@ -798,6 +798,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="1"))
 	float ClutchKeepBonus = 1.5f;
 
+	// In the fight stance both arms are in use, on guard or with what they hold: a hurt hand, forearm, upper arm or shoulder is
+	// not held by the other hand there, and a hand already going to one comes back to the fight. False: held as anywhere.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
+	bool bClutchArmsInFight = false;
+
 	// How fast the hand goes to a blow just taken, to a wound that goes on hurting, and comes away again, in shares a second.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	float ClutchInSpeed = 5.f;

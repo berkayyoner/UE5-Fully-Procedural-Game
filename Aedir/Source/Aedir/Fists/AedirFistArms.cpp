@@ -234,16 +234,20 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		const FVector2D AimBefore(Before, MouseAim.Y);
 		MouseAim.Y = FMath::Clamp(MouseAim.Y + MouseNow.Y / FMath::Max(MouseFieldUpDown, 1.f), -1.0, 1.0);
 		const float After = static_cast<float>(MouseAim.X);
-		// A blade moved quickly, any way, takes breath.
+		// A blade or a fist moved quickly, any way, takes breath: a blade more.
 		const float Travel = static_cast<float>(FVector2D::Distance(AimBefore, MouseAim));
-		if (((HeldNow(0) && bArmed[0]) || (HeldNow(1) && bArmed[1])) && Travel / DeltaTime > PunchSlowSpeed)
+		const bool bBladeUp = (HeldNow(0) && bArmed[0]) || (HeldNow(1) && bArmed[1]);
+		const bool bFistUp = (HeldNow(0) && !bArmed[0]) || (HeldNow(1) && !bArmed[1]);
+		if ((bBladeUp || bFistUp) && Travel / DeltaTime > PunchSlowSpeed)
 		{
-			SpendStamina(Travel * 0.5f * BladeFastMoveStaminaPerField);
+			SpendStamina(Travel * 0.5f * (bBladeUp ? BladeFastMoveStaminaPerField : FistFastMoveStaminaPerField));
 		}
 		// Through the middle, only the way in to it counts as coming in.
 		const float InwardShare = FMath::Sign(Before) == FMath::Sign(After) ? FMath::Abs(Before) - FMath::Abs(After) : FMath::Abs(Before);
 		// A blade drawn fast either way cuts in one turn; it keeps to that while the stroke lasts and lets go of it slowly.
-		const float AcrossSpeed = FMath::Abs(After - Before) / DeltaTime;
+		// The arm's own pace counts as well as the mouse's: the mouse thrown and stopped, the arm is still on its way round
+		// behind it, and the cut goes on in its one turn until the arm has got there instead of turning back to two steps.
+		const float AcrossSpeed = FMath::Max(FMath::Abs(After - Before) / DeltaTime, FMath::Abs(static_cast<float>(AimSpeed.X)) * BladeOneTurnArmShare);
 		const float Fast = FMath::Clamp((AcrossSpeed - BladeOneTurnSpeedMin) / FMath::Max(BladeOneTurnSpeedMax - BladeOneTurnSpeedMin, KINDA_SMALL_NUMBER), 0.f, 1.f);
 		OneTurn = Fast > OneTurn ? FMath::FInterpConstantTo(OneTurn, Fast, DeltaTime, BladeOneTurnRiseRate) : FMath::FInterpConstantTo(OneTurn, 0.f, DeltaTime, BladeOneTurnFadeRate);
 		Inward = FMath::Max(InwardShare, 0.f) / DeltaTime;
@@ -281,7 +285,9 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			}
 			Aim += AimSpeed * Step;
 		}
-		Aim.X = FMath::Clamp(Aim.X, -1.0, 1.0);
+		// Swung in both hands the blade runs on round past the end of the mouse's field before the arms bring it back.
+		const double RunOn = 1.0 + (bBladeHeld ? FMath::Max(TwoHandRunOnShare, 0.f) * GripAlpha : 0.f);
+		Aim.X = FMath::Clamp(Aim.X, -RunOn, RunOn);
 		Aim.Y = FMath::Clamp(Aim.Y, -1.0, 1.0);
 	}
 	PendingMouse = FVector2D::ZeroVector;
@@ -517,7 +523,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		// In both hands the second step comes later.
 		const float Split = FMath::Clamp(FMath::Lerp(BladeSideTurnSplit, BladeTwoHandTurnSplit, bBlade ? GripAlpha : 0.f), 0.01f, 0.99f);
 		const bool bOwnSide = AimSide == Side;
-		const float Share = bFollows && AimSide != 0.f ? FMath::Abs(Across) : 0.f;
+		const float Share = bFollows && AimSide != 0.f ? FMath::Min(FMath::Abs(Across), 1.f) : 0.f;
 		if (bBlade)
 		{
 			// Past the middle of the way to its own side the turn in is left quickly, so the point swings out from the head.
@@ -577,6 +583,21 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			}
 		}
 		BladeAimWay[Slot] = Look((Forward + Up * BladeGuardUpShare).GetSafeNormal());
+		// Cut in one turn, the blade sweeps round level: its point goes from ahead out to the side it is drawn to and on round
+		// behind as the arm goes there (and back again coming in), the wrist bending it that way the whole way instead of
+		// letting the turn about the forearm stand it up over the head half way.
+		if (bBlade && bFollows && AimSide != 0.f)
+		{
+			const float Flat = OneTurn * FMath::Clamp(BladeFlatCutShare, 0.f, 1.f) * (1.f - Raise) * (1.f - Lower);
+			if (Flat > 0.f)
+			{
+				const float Round = FMath::DegreesToRadians(Share * BladeFlatCutRoundDegrees);
+				const FVector FlatWay = Look((Forward * FMath::Cos(Round) + Right * (AimSide * FMath::Sin(Round)) + Up * FMath::Lerp(BladeFlatCutUpStartEnd.X, BladeFlatCutUpStartEnd.Y, Share)).GetSafeNormal());
+				BladeAimWay[Slot] = FMath::Lerp(BladeAimWay[Slot], FlatWay, Flat).GetSafeNormal();
+				BladeAim[Slot] = FMath::Lerp(BladeAim[Slot], 1.f, Flat);
+				BladeWristUp[Slot] *= 1.f - Flat * BladeFlatCutWristShare;
+			}
+		}
 		ElbowWorld[Slot] = (Shoulder + FistWorld[Slot]) * 0.5 + Pole * (40.f * BodyScale);
 		// Round at the side the fist alone goes on up or down with the mouse; the elbow stays where it was.
 		FistWorld[Slot] += Up * (FMath::Abs(SinT) * (UpDown > 0.f ? UpDown * SideFistRiseCm : UpDown * SideFistDropCm) * BodyScale);

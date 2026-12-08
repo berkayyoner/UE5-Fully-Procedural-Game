@@ -68,10 +68,7 @@ namespace
 		TEXT("GrassClumps/SM_GrassClumps_A"), TEXT("GrassClumps/SM_GrassClumps_B"), TEXT("GrassClumps/SM_GrassClumps_C") };
 	// A scanned clump is wider than a tuft of the older grass, but thinner: most of the places keep one.
 	constexpr float FoliageScannedKeepShare = 0.8f;
-	constexpr float FoliageScannedWidthScale = 1.f;
-	constexpr float FoliageGrassMinCm = 14.f;
 	constexpr float FoliageGrassMaxCm = 34.f;
-	constexpr float FoliageFlowerMinCm = 22.f;
 	constexpr float FoliageFlowerMaxCm = 40.f;
 	const TCHAR* const FoliageTreeRoot = TEXT("/Game/Megaplant_Library/Tree_Norway_Spruce/Tree_Norway_Spruce_01/");
 	const TCHAR* const FoliageTreeName = TEXT("Tree_Norway_Spruce_01");
@@ -434,11 +431,11 @@ void UAedirFoliageSubsystem::PlantMeadow(const FVector& Around, float HalfSizeCm
 		const TArray<UStaticMesh*>& Pool = bFlower ? Flowers : Grasses;
 		UStaticMesh* Mesh = Pool[Random.RandHelper(Pool.Num())];
 		const FRotator Turn(0.f, Random.FRandRange(0.f, 360.f), 0.f);
-		// A meadow that has been grazed and walked: shin-high at most, whatever height the model was made at.
+		// Every plant at the one size it was made at, as wide as it is tall: only one made taller than a grazed meadow's
+		// grows (FoliageGrassMaxCm, a flower FoliageFlowerMaxCm) is made smaller, all of it alike, so no flower head or leaf
+		// is left at its full size on a shortened stem.
 		const float MadeHeight = FMath::Max(static_cast<float>(Mesh->GetBoundingBox().GetSize().Z), 1.f);
-		const float WantedHeight = bFlower ? Random.FRandRange(FoliageFlowerMinCm, FoliageFlowerMaxCm) : FoliageGrassMinCm + (FoliageGrassMaxCm - FoliageGrassMinCm) * FMath::Square(Random.FRand());
-		const float Spread = Random.FRandRange(0.85f, 1.15f);
-		const FVector Scale(Spread, Spread, FMath::Clamp(WantedHeight / MadeHeight, 0.25f, 1.1f));
+		const FVector Scale(FMath::Min(1.f, (bFlower ? FoliageFlowerMaxCm : FoliageGrassMaxCm) / MadeHeight));
 		const FQuat ToSlope = FQuat::FindBetweenNormals(FVector::UpVector, Hit.ImpactNormal);
 		PatchOf(Mesh)->AddInstance(FTransform(ToSlope * Turn.Quaternion(), Hit.ImpactPoint, Scale), true);
 		++Planted;
@@ -729,7 +726,6 @@ void UAedirFoliageSubsystem::ReplantWithScannedGrass(AActor* Meadow)
 		{
 			continue;
 		}
-		const float OldHeight = FMath::Max(static_cast<float>(OldMesh->GetBoundingBox().GetSize().Z), 1.f);
 		for (int32 Index = 0; Index < Patch->GetInstanceCount(); ++Index)
 		{
 			FTransform Where;
@@ -754,11 +750,9 @@ void UAedirFoliageSubsystem::ReplantWithScannedGrass(AActor* Meadow)
 				Meadow->AddInstanceComponent(NewPatch);
 				Patches.Add(NewPatch);
 			}
-			// As tall as the blade it takes the place of, never taller than shin-high.
-			const float Height = FMath::Min(static_cast<float>(Where.GetScale3D().Z) * OldHeight, FoliageGrassMaxCm);
+			// At the one size it was made at, all of it alike, never taller than shin-high.
 			const float MadeHeight = FMath::Max(static_cast<float>(Mesh->GetBoundingBox().GetSize().Z), 1.f);
-			const float Spread = static_cast<float>(Where.GetScale3D().X) * FoliageScannedWidthScale;
-			Where.SetScale3D(FVector(Spread, Spread, FMath::Clamp(Height / MadeHeight, 0.15f, 1.2f)));
+			Where.SetScale3D(FVector(FMath::Min(1.f, FoliageGrassMaxCm / MadeHeight)));
 			Where.SetRotation(Where.GetRotation() * FQuat(FVector::UpVector, Random.FRandRange(0.f, UE_TWO_PI)));
 			NewPatch->AddInstance(Where, true);
 			++Replanted;

@@ -344,6 +344,19 @@ bool UAedirBloodSubsystem::IsBloodAt(const FVector& Location, float RadiusCm)
 	return false;
 }
 
+int32 UAedirBloodSubsystem::CountBloodAt(const FVector& Location, float RadiusCm) const
+{
+	int32 Count = 0;
+	for (const TWeakObjectPtr<UDecalComponent>& Splat : Splats)
+	{
+		if (const UDecalComponent* Decal = Splat.Get(); Decal && FVector::DistSquared(Decal->GetComponentLocation(), Location) < FMath::Square(RadiusCm + Decal->DecalSize.Y))
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
 void UAedirBloodSubsystem::SpawnSplat(const FVector& Location, const FVector& Normal, float Scale)
 {
 	UWorld* World = GetWorld();

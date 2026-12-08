@@ -34,8 +34,6 @@ static TAutoConsoleVariable<int32> CVarAedirWhitePrints(TEXT("aedir.WhitePrints"
 
 namespace
 {
-	constexpr float AedirStepBloodRadiusCm = 12.f;
-	constexpr float AedirStepBloodReachCm = 30.f;
 	constexpr float AedirStepCarryShare = 0.78f;
 	constexpr float AedirStepDirtStrength = 0.5f;
 	// How deep a print is projected: just the ground's own unevenness, so it does not climb plants and stones beside it.
@@ -248,7 +246,8 @@ void UAedirFootstepComponent::LeaveStepMarks(int32 FootIndex, const FVector& Poi
 
 	// Stepping in it wets the sole, and each step leaves less of it.
 	UAedirBloodSubsystem* Blood = World->GetSubsystem<UAedirBloodSubsystem>();
-	if (Blood && Blood->IsBloodAt(Point, AedirStepBloodRadiusCm + AedirStepBloodReachCm))
+	// A lone drop or two stepped on leave nothing on the sole; a pool where drops ran together does.
+	if (Blood && Blood->CountBloodAt(Point, BloodPoolStepRadiusCm) >= FMath::Max(BloodPoolLeastDrops, 1))
 	{
 		BloodOnFoot[Foot] = 1.f;
 	}

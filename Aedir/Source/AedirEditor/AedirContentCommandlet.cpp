@@ -895,6 +895,11 @@ int32 UAedirContentCommandlet::Main(const FString& Params)
 		ContentSplitPauldrons(ToSave);
 		return !ToSave.IsEmpty() && UEditorLoadingAndSavingUtils::SavePackages(ToSave, false) ? 0 : 1;
 	}
+	if (Only == TEXT("GroundSameSize"))
+	{
+		AedirTestMap::FixLandscapeTiling(ToSave);
+		return !ToSave.IsEmpty() && UEditorLoadingAndSavingUtils::SavePackages(ToSave, false) ? 0 : 1;
+	}
 	if (Only == TEXT("GroundHeight"))
 	{
 		AedirTestMap::FixLandscapeDisplacement(ToSave);

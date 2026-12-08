@@ -26,6 +26,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface", meta=(ClampMin=0))
 	float DefaultWetnessDryRatePerSecond = 0.03f;
 
+	// A foot comes out bloody only off a pool: at least BloodPoolLeastDrops splats lying within BloodPoolStepRadiusCm of
+	// where it came down (each reaching that much further by its own size). A drop or two stepped on leave no print.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Blood", meta=(ClampMin=0, Units="cm"))
+	float BloodPoolStepRadiusCm = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Blood", meta=(ClampMin=1))
+	int32 BloodPoolLeastDrops = 4;
+
 	// Dust or spray kicked up by a step, low about the foot: the puff of a walking step and of a running one, between which
 	// the pace chooses, and the share of walking and running steps that throw any up (every one by default). A landing
 	// always does, StepDustLandingShare stronger. The colour is the ground's: dirt, grass, snow or water.
