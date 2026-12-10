@@ -34,11 +34,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0"))
 	float WeaponLeastSolidThicknessCm = 2.f;
 
-	// A thing shown by a model collides as the model is shaped, in convex pieces: cut along its length into slices
+	// A thing shown by a model collides as the model is shaped, in convex pieces: cut along its length into slices at most
 	// ShapeHullSliceCm long (at most ShapeHullMaxSlices), each slice parted again into the model's own separate pieces, so a
-	// guard, a hook, a spike or a rim is solid where it is drawn and catches what meets it. Pieces overlap
-	// ShapeHullOverlapCm, keep at most ShapeHullPoints points, are never thinner than ShapeHullMinThicknessCm (a weapon's
-	// WeaponLeastSolidThicknessCm), and there are at most ShapeHullMaxCount of them. Off, it collides as its plain box.
+	// guard, a hook, a spike or a rim is solid where it is drawn and catches what meets it. A slice is also cut wherever the
+	// model's cross section grows or shrinks by more than ShapeHullStepCm on any side within ShapeHullBinCm along it, so a
+	// guard is a slab of its own with its faces square to the blade and no slope from the blade up to it that a blade
+	// pressed along could ride over. Pieces overlap ShapeHullOverlapCm (never across such a step), keep at most
+	// ShapeHullPoints points, are never thinner than ShapeHullMinThicknessCm (a weapon's WeaponLeastSolidThicknessCm), and
+	// there are at most ShapeHullMaxCount of them. Off, it collides as its plain box.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape")
 	bool bShapeHulls = true;
 
@@ -50,6 +53,12 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="0", Units="cm"))
 	float ShapeHullOverlapCm = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="0.2", Units="cm"))
+	float ShapeHullStepCm = 1.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="0.2", Units="cm"))
+	float ShapeHullBinCm = 0.5f;
 
 	// Pieces of the model within this of each other (cm) in a slice are taken as one.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Shape", meta=(ClampMin="0", Units="cm"))

@@ -764,7 +764,7 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	}
 	else if (Command == TEXT("ShapeInfo"))
 	{
-		// ShapeInfo items: each loose item within five metres, how many pieces its body collides as, how fast it goes and how
+		// ShapeInfo items: each item within five metres, loose or held, how many pieces its body collides as, how fast it goes and how
 		// high the lowest point of its body stands over the ground under it (below 0 it sinks, well above it floats).
 		if (DevToolsTokens(Args).Contains(TEXT("items")))
 		{
@@ -772,7 +772,7 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 			{
 				UPrimitiveComponent* Root = Cast<UPrimitiveComponent>(It->GetRootComponent());
 				FBodyInstance* Body = Root ? Root->GetBodyInstance() : nullptr;
-				if (It->IsHeld() || !Body || FVector::Dist(It->GetActorLocation(), Player->GetActorLocation()) > 500.f)
+				if (!Body || FVector::Dist(It->GetActorLocation(), Player->GetActorLocation()) > 500.f)
 				{
 					continue;
 				}
@@ -781,8 +781,8 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 				FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirShapeInfo), false, *It);
 				const bool bGround = Player->GetWorld()->LineTraceSingleByObjectType(Ground, FVector(Box.GetCenter().X, Box.GetCenter().Y, Box.Max.Z + 50.0), FVector(Box.GetCenter().X, Box.GetCenter().Y, Box.Min.Z - 200.0), FCollisionObjectQueryParams(ECC_WorldStatic), Params);
 				const UBodySetup* Setup = Root->GetBodySetup();
-				UE_LOG(LogAedir, Display, TEXT("[ShapeInfo] %s: %d convex, %d boxes; going %.1f cm/s; lowest point %.1f cm over the ground"), *It->GetName(),
-					Setup ? Setup->AggGeom.ConvexElems.Num() : 0, Setup ? Setup->AggGeom.BoxElems.Num() : 0, Root->GetPhysicsLinearVelocity().Size(), bGround ? Box.Min.Z - Ground.ImpactPoint.Z : -1.0);
+				UE_LOG(LogAedir, Display, TEXT("[ShapeInfo] %s%s: %d convex, %d boxes, root scale %s, body %s cm; going %.1f cm/s; lowest point %.1f cm over the ground"), *It->GetName(), It->IsHeld() ? TEXT(" (held)") : TEXT(""),
+					Setup ? Setup->AggGeom.ConvexElems.Num() : 0, Setup ? Setup->AggGeom.BoxElems.Num() : 0, *Root->GetComponentScale().ToCompactString(), *Box.GetSize().ToCompactString(), Root->GetPhysicsLinearVelocity().Size(), bGround ? Box.Min.Z - Ground.ImpactPoint.Z : -1.0);
 			}
 			return;
 		}

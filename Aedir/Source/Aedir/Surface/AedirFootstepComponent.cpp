@@ -256,23 +256,30 @@ void UAedirFootstepComponent::LeaveStepMarks(int32 FootIndex, const FVector& Poi
 		WaterOnFoot[Foot] = 1.f;
 	}
 
+	// What the sole carries is laid over the dirt by how much of it is left, so a bloody or wet print fades step by step back
+	// into a plain one instead of turning plain all at once.
 	FLinearColor Color(0.11f, 0.085f, 0.06f);
 	float Strength = AedirStepDirtStrength;
 	float Roughness = 0.95f;
-	if (BloodOnFoot[Foot] > 0.02f)
+	const auto LayOver = [&](float& OnFoot, const FLinearColor& Its, float Most, float ItsRoughness)
 	{
-		Color = FLinearColor(0.2f, 0.006f, 0.006f);
-		Strength = FMath::Lerp(0.2f, 0.95f, BloodOnFoot[Foot]);
-		Roughness = 0.35f;
-		BloodOnFoot[Foot] *= AedirStepCarryShare;
-	}
-	else if (WaterOnFoot[Foot] > 0.02f)
-	{
-		Color = FLinearColor(0.02f, 0.02f, 0.022f);
-		Strength = FMath::Lerp(0.15f, 0.6f, WaterOnFoot[Foot]);
-		Roughness = 0.12f;
-		WaterOnFoot[Foot] *= AedirStepCarryShare;
-	}
+		if (OnFoot <= KINDA_SMALL_NUMBER)
+		{
+			return;
+		}
+		const float Share = FMath::Clamp(OnFoot, 0.f, 1.f);
+		const float Showing = FMath::Clamp(Share * BloodFadeShowScale, 0.f, 1.f);
+		Color = FMath::Lerp(Color, Its, Showing);
+		Strength = FMath::Lerp(Strength, Most, Share);
+		Roughness = FMath::Lerp(Roughness, ItsRoughness, Showing);
+		OnFoot = OnFoot * AedirStepCarryShare;
+		if (OnFoot < BloodFadeGoneShare)
+		{
+			OnFoot = 0.f;
+		}
+	};
+	LayOver(WaterOnFoot[Foot], FLinearColor(0.02f, 0.02f, 0.022f), 0.6f, 0.12f);
+	LayOver(BloodOnFoot[Foot], FLinearColor(0.2f, 0.006f, 0.006f), 0.95f, 0.35f);
 
 	// The print lies under the foot as the body has it: from the heel to past the toes, the way the foot points, its middle
 	// found on the ground straight under the middle of the sole.

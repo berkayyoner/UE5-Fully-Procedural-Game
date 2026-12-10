@@ -269,7 +269,9 @@ void AedirTestMap::BuildLandscapeMaterial(TArray<UPackage*>& ToSave)
 	}
 
 	// Each painted layer is read only where it is painted, twice: at its own tiling, and at the same size turned and moved
-	// along, mixed by patches of noise so no tile repeats while every leaf and pebble in it stays the one size it is. The layers meet by their own heights, so stones stand out of the mud rather than
+	// along, mixed by patches of noise so no tile repeats while every leaf and pebble in it stays the one size it is. Two
+	// heights mixed flatten each other out, so the mixed height is drawn back out to the spread one alone has, and the ground
+	// stands up as much everywhere. The layers meet by their own heights, so stones stand out of the mud rather than
 	// fading into it. The scans come grey and are coloured by the layer's tint, as much as its tint amount says.
 	FString Code = TEXT(R"(
 float2x2 turn = float2x2(0.8, -0.6, 0.6, 0.8);
@@ -291,7 +293,7 @@ float2 uvA, uvB, dxA, dyA, dxB, dyB;
 		col[I] = lerp(d, saturate(dot(d, float3(0.3, 0.59, 0.11)) * TINT * 2.4), saturate(TAMT)); \
 		float2 nn = AEDIR_SMP(TN).rg * 2.0 - 1.0; nrm[I] = float3(nn, sqrt(saturate(1.0 - dot(nn, nn)))); \
 		rough[I] = saturate(pow(saturate(AEDIR_SMP(TR).r), 0.4545) * RSC); \
-		h[I] = saturate(0.5 + (saturate(AEDIR_SMP(TD).r) - 0.5) * DSC); \
+		h[I] = saturate(0.5 + (saturate(AEDIR_SMP(TD).r) - 0.5) * DSC * rsqrt(mixB * mixB + (1.0 - mixB) * (1.0 - mixB))); \
 		ao[I] = AEDIR_SMP(TO).r; metal[I] = AEDIR_SMP(TM).r; }
 )");
 	for (int32 Layer = 0; Layer < TestLayerCount; ++Layer)
@@ -356,18 +358,22 @@ return outColor;
 	UE_LOG(LogAedirEditor, Display, TEXT("Built %s with %d expressions and %d paint layers."), *Material->GetPathName(), Material->GetExpressions().Num(), TestLayerCount);
 }
 
-void AedirTestMap::FixLandscapeTiling(TArray<UPackage*>& ToSave)
+void AedirTestMap::FixLandscapeCode(TArray<UPackage*>& ToSave)
 {
-	// The ground's second reading of each layer at the same size as the first, turned and moved along, in the material as it
-	// stands: nothing else in it is touched.
+	// The ground's reading of its layers brought up to date in the material as it stands, nothing else in it touched: the
+	// second reading at the same size as the first, and the height of the two mixed as high as one alone.
 	UMaterial* Material = LoadObject<UMaterial>(nullptr, *FString::Printf(TEXT("%s.M_AedirLandscape"), TestMaterialPath));
 	if (!Material)
 	{
 		UE_LOG(LogAedirEditor, Error, TEXT("No M_AedirLandscape to fix."));
 		return;
 	}
-	const FString Larger = TEXT("uvB = mul(turn, WP.xy / (til * 2.7)) + float2(0.37, 0.71); dxB = mul(turn, dx / (til * 2.7)); dyB = mul(turn, dy / (til * 2.7));");
-	const FString Same = TEXT("uvB = mul(turn, WP.xy / til) + float2(0.37, 0.71); dxB = mul(turn, dx / til); dyB = mul(turn, dy / til);");
+	const TPair<const TCHAR*, const TCHAR*> Changes[] = {
+		{ TEXT("uvB = mul(turn, WP.xy / (til * 2.7)) + float2(0.37, 0.71); dxB = mul(turn, dx / (til * 2.7)); dyB = mul(turn, dy / (til * 2.7));"),
+			TEXT("uvB = mul(turn, WP.xy / til) + float2(0.37, 0.71); dxB = mul(turn, dx / til); dyB = mul(turn, dy / til);") },
+		{ TEXT("h[I] = saturate(0.5 + (AEDIR_SMP(TD).r - 0.5) * DSC);"),
+			TEXT("h[I] = saturate(0.5 + (saturate(AEDIR_SMP(TD).r) - 0.5) * DSC * rsqrt(mixB * mixB + (1.0 - mixB) * (1.0 - mixB)));") },
+	};
 	for (UMaterialExpression* Expression : Material->GetExpressions())
 	{
 		UMaterialExpressionCustom* Blend = Cast<UMaterialExpressionCustom>(Expression);
@@ -375,16 +381,33 @@ void AedirTestMap::FixLandscapeTiling(TArray<UPackage*>& ToSave)
 		{
 			continue;
 		}
-		if (!Blend->Code.Contains(Larger))
+		int32 Made = 0;
+		for (const TPair<const TCHAR*, const TCHAR*>& Change : Changes)
 		{
-			UE_LOG(LogAedirEditor, Display, TEXT("M_AedirLandscape already reads its layers at one size."));
+			if (Blend->Code.Contains(Change.Key))
+			{
+				Blend->Code = Blend->Code.Replace(Change.Key, Change.Value);
+				++Made;
+			}
+		}
+		if (Made == 0)
+		{
+			TArray<FString> Lines;
+			Blend->Code.ParseIntoArrayLines(Lines);
+			for (const FString& Line : Lines)
+			{
+				if (Line.Contains(TEXT("h[I]")) || Line.Contains(TEXT("uvB =")))
+				{
+					UE_LOG(LogAedirEditor, Display, TEXT("M_AedirLandscape reads: %s"), *Line.TrimStartAndEnd());
+				}
+			}
+			UE_LOG(LogAedirEditor, Display, TEXT("M_AedirLandscape reads its layers as it should already."));
 			return;
 		}
-		Blend->Code = Blend->Code.Replace(*Larger, *Same);
 		UMaterialEditingLibrary::RecompileMaterial(Material);
 		Material->MarkPackageDirty();
 		ToSave.Add(Material->GetPackage());
-		UE_LOG(LogAedirEditor, Display, TEXT("M_AedirLandscape reads each layer at one size now."));
+		UE_LOG(LogAedirEditor, Display, TEXT("M_AedirLandscape: %d changes to how it reads its layers."), Made);
 		return;
 	}
 	UE_LOG(LogAedirEditor, Error, TEXT("M_AedirLandscape has no AedirGroundLayers node."));

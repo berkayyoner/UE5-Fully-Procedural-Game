@@ -34,6 +34,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Blood", meta=(ClampMin=1))
 	int32 BloodPoolLeastDrops = 4;
 
+	// Blood or water on a sole shows in its print by its share left, colour reaching full at 1 / BloodFadeShowScale of it, and
+	// is gone once less than BloodFadeGoneShare is left: each step carries AedirStepCarryShare of it on.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Blood", meta=(ClampMin="1", ClampMax="10"))
+	float BloodFadeShowScale = 2.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Surface|Blood", meta=(ClampMin="0", ClampMax="0.5"))
+	float BloodFadeGoneShare = 0.01f;
+
 	// Dust or spray kicked up by a step, low about the foot: the puff of a walking step and of a running one, between which
 	// the pace chooses, and the share of walking and running steps that throw any up (every one by default). A landing
 	// always does, StepDustLandingShare stronger. The colour is the ground's: dirt, grass, snow or water.

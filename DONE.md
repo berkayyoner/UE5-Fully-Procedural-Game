@@ -945,3 +945,10 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - Bloody footprints only from pools: at least BloodPoolLeastDrops (4) splats within BloodPoolStepRadiusCm (10) of the foot, not any single drop within 42 cm
 - In the fight stance a hurt hand, arm or shoulder is not held by the other hand, and a hand already going to one returns to the fight (bClutchArmsInFight)
 - aedir.ShapeHullLog logs each item kind's convex pieces as they are made (where along it, how wide and thick), showing guards are part of the hulls (longsword guard 24 cm across)
+- Model items collide in convex pieces cut wherever the cross section steps (guards are flat slabs of their own, no ramp up from the blade), held at a root scale of one so Chaos gets no non-uniformly scaled convexes.
+- Landscape height of the two mixed readings is drawn back out to one reading's spread (commandlet -Only=GroundCode), so relief stands as high everywhere.
+- Joint guard: elbows and knees bent the wrong way (or knees off to the side) are measured each frame against the way they fold and turned back, arms with a muscle boost (aedir.JointGuard).
+- A wound on an arm whose hand is in use (button held or holding something) is not clutched or flinched to.
+- Blade aim slower (5.5 Hz, 5 fields/s, two-hand 1.0) and limited in acceleration (BladeAimMaxAccel, TwoHandAccelShare) so a swing has weight and runs on.
+- Loose steel touching a body makes no drop ring, and a worn or carried item is not struck as steel on steel.
+- Bloody and wet footprints fade step by step into plain ones (BloodFadeShowScale, BloodFadeGoneShare).

@@ -632,16 +632,16 @@ void AAedirCatalogItem::AddDetail(EAedirCatalogShape Shape, const FVector& Cente
 
 void AAedirCatalogItem::ClearDetails()
 {
-	if (UAedirItemBodyComponent* Body = Cast<UAedirItemBodyComponent>(Mesh))
-	{
-		Body->SetShapeBody(nullptr);
-	}
 	for (const TObjectPtr<UStaticMeshComponent>& Detail : DetailMeshes)
 	{
 		if (Detail)
 		{
 			Detail->DestroyComponent();
 		}
+	}
+	if (UAedirItemBodyComponent* Body = Cast<UAedirItemBodyComponent>(Mesh))
+	{
+		Body->SetShapeBody(nullptr);
 	}
 
 	DetailMeshes.Reset();
@@ -895,7 +895,6 @@ bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<U
 		}
 		return Node;
 	};
-	// Long edges are walked in steps of half a slice, so a model of few, long triangles still has points in every slice.
 	const FBox Whole = [&]()
 	{
 		FBox Box(ForceInit);
@@ -913,9 +912,9 @@ bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<U
 		return false;
 	}
 	const double Length = FMath::Max(Whole.GetSize().X, 0.1);
-	const int32 Slices = FMath::Clamp(FMath::CeilToInt(static_cast<float>(Length / FMath::Max(ShapeHullSliceCm, 0.5f))), 1, FMath::Max(ShapeHullMaxSlices, 1));
-	const double SliceLength = Length / Slices;
-	const double EdgeStep = FMath::Max(SliceLength * 0.5, 0.25);
+	// Long edges are walked in steps of a bin, so the cross section is known all along even where a model has few triangles.
+	const double BinCm = FMath::Max(static_cast<double>(ShapeHullBinCm), 0.2);
+	const double EdgeStep = BinCm;
 	for (const UStaticMeshComponent* Part : Shown)
 	{
 		const UStaticMesh* Model = Part ? Part->GetStaticMesh() : nullptr;
@@ -990,21 +989,86 @@ bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<U
 	const double Overlap = FMath::Max(ShapeHullOverlapCm, 0.f);
 	const double Join = FMath::Max(ShapeHullJoinCm, 0.f);
 	const int32 MostHulls = FMath::Max(ShapeHullMaxCount, 1);
-	// Into the slices along the length, each piece of the model apart, the points near a cut into both, so the hulls meet.
-	// Pieces of a slice that touch or nearly do are one: a scanned model is often many shells laid over each other.
-	const auto Group = [&](int32 Count)
+	// The cross section all along, bin by bin: how far out it reaches on each side across and up. A bin no point fell in
+	// takes the one before it.
+	const int32 Bins = FMath::Max(FMath::CeilToInt(static_cast<float>(Length / BinCm)), 1);
+	const auto BinOf = [&](double X) { return FMath::Clamp(FMath::FloorToInt(static_cast<float>((X - Whole.Min.X) / BinCm)), 0, Bins - 1); };
+	TArray<FBox> Section;
+	Section.Init(FBox(ForceInit), Bins);
+	for (const FVector& Point : Points)
 	{
-		const double Along = Length / Count;
+		Section[BinOf(Point.X)] += FVector(0.0, Point.Y, Point.Z);
+	}
+	for (int32 Bin = 1; Bin < Bins; ++Bin)
+	{
+		if (!Section[Bin].IsValid && Section[Bin - 1].IsValid)
+		{
+			Section[Bin] = Section[Bin - 1];
+		}
+	}
+	for (int32 Bin = Bins - 2; Bin >= 0; --Bin)
+	{
+		if (!Section[Bin].IsValid && Section[Bin + 1].IsValid)
+		{
+			Section[Bin] = Section[Bin + 1];
+		}
+	}
+	const double StepCm = FMath::Max(static_cast<double>(ShapeHullStepCm), 0.2);
+	const auto Steps = [&](const FBox& Slice, const FBox& Next)
+	{
+		return Slice.IsValid && Next.IsValid && (FMath::Abs(Next.Min.Y - Slice.Min.Y) > StepCm || FMath::Abs(Next.Max.Y - Slice.Max.Y) > StepCm
+			|| FMath::Abs(Next.Min.Z - Slice.Min.Z) > StepCm || FMath::Abs(Next.Max.Z - Slice.Max.Z) > StepCm);
+	};
+	// The cuts along the length for slices at most Longest long: one wherever the section steps out or in (a hard cut, which
+	// nothing overlaps across), others where a slice has grown long enough. A slice measures a step against the bins it has
+	// so far, so a blade narrowing slowly to its point is not cut at every bin.
+	struct FAedirCut
+	{
+		double At = 0.0;
+		bool bHard = false;
+	};
+	const auto CutsFor = [&](double Longest)
+	{
+		TArray<FAedirCut> Cuts;
+		int32 First = 0;
+		FBox Slice = Section[0];
+		for (int32 Bin = 1; Bin < Bins; ++Bin)
+		{
+			const bool bStep = Steps(Slice, Section[Bin]);
+			if (bStep || (Bin - First) * BinCm >= Longest - KINDA_SMALL_NUMBER)
+			{
+				Cuts.Add({ Whole.Min.X + Bin * BinCm, bStep });
+				First = Bin;
+				Slice = Section[Bin];
+				continue;
+			}
+			Slice += Section[Bin];
+		}
+		return Cuts;
+	};
+	// Into the slices, each piece of the model apart; the points near a soft cut go into both, so the hulls meet.
+	// Pieces of a slice that touch or nearly do are one: a scanned model is often many shells laid over each other.
+	const auto Group = [&](const TArray<FAedirCut>& Cuts)
+	{
+		const int32 Count = Cuts.Num() + 1;
 		TArray<TMap<int32, TArray<FVector>>> InSlice;
 		InSlice.SetNum(Count);
 		for (int32 Index = 0; Index < Points.Num(); ++Index)
 		{
-			const double At = Points[Index].X - Whole.Min.X;
-			const int32 Low = FMath::Clamp(FMath::FloorToInt(static_cast<float>((At - Overlap) / Along)), 0, Count - 1);
-			const int32 High = FMath::Clamp(FMath::FloorToInt(static_cast<float>((At + Overlap) / Along)), 0, Count - 1);
-			for (int32 Slice = Low; Slice <= High; ++Slice)
+			const double At = Points[Index].X;
+			int32 Slice = 0;
+			while (Slice < Cuts.Num() && At >= Cuts[Slice].At)
 			{
-				InSlice[Slice].FindOrAdd(PointPiece[Index]).Add(Points[Index]);
+				++Slice;
+			}
+			InSlice[Slice].FindOrAdd(PointPiece[Index]).Add(Points[Index]);
+			if (Slice > 0 && !Cuts[Slice - 1].bHard && At - Cuts[Slice - 1].At < Overlap)
+			{
+				InSlice[Slice - 1].FindOrAdd(PointPiece[Index]).Add(Points[Index]);
+			}
+			if (Slice < Cuts.Num() && !Cuts[Slice].bHard && Cuts[Slice].At - At < Overlap)
+			{
+				InSlice[Slice + 1].FindOrAdd(PointPiece[Index]).Add(Points[Index]);
 			}
 		}
 		TArray<TArray<FVector>> Groups;
@@ -1039,18 +1103,25 @@ bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<U
 		}
 		return Groups;
 	};
-	// More pieces than a body may have: the slices are made longer until it fits.
-	int32 Used = Slices;
-	TArray<TArray<FVector>> Groups = Group(Used);
-	while (Groups.Num() > MostHulls && Used > 1)
+	// More pieces than a body may have: the slices are let grow longer until it fits; the steps stay cut.
+	double Longest = FMath::Max(static_cast<double>(ShapeHullSliceCm), BinCm);
+	TArray<FAedirCut> Cuts = CutsFor(Longest);
+	TArray<TArray<FVector>> Groups = Group(Cuts);
+	for (int32 Tries = 0; (Groups.Num() > MostHulls || Cuts.Num() + 1 > ShapeHullMaxSlices) && Tries < 12; ++Tries)
 	{
-		Used = FMath::Max(FMath::Min(Used - 1, Used * MostHulls / Groups.Num()), 1);
-		Groups = Group(Used);
+		Longest *= 1.35;
+		Cuts = CutsFor(Longest);
+		Groups = Group(Cuts);
+	}
+	const int32 Used = Cuts.Num() + 1;
+	int32 HardCuts = 0;
+	for (const FAedirCut& Cut : Cuts)
+	{
+		HardCuts += Cut.bHard ? 1 : 0;
 	}
 
 	const bool bWeapon = Def.ItemClass == EAedirItemClass::Weapon;
 	const double Thinnest = bWeapon ? FMath::Max(WeaponLeastSolidThicknessCm, ShapeHullMinThicknessCm) : ShapeHullMinThicknessCm;
-	const FVector BoxScale = FVector::Max(Mesh->GetRelativeScale3D(), FVector(0.001));
 	const int32 Most = FMath::Max(ShapeHullPoints, 8);
 	UBodySetup* Setup = NewObject<UBodySetup>(GetTransientPackage(), NAME_None, RF_Transient);
 	Setup->BodySetupGuid = FGuid::NewGuid();
@@ -1105,11 +1176,8 @@ bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<U
 		}
 		FKConvexElem Elem;
 		Elem.VertexData.Reserve(Hull.Num());
-		for (const FVector& Point : Hull)
-		{
-			// Into the root's own units, which its box scale stretches back out.
-			Elem.VertexData.Add(Point / BoxScale);
-		}
+		// In cm: the root carries no scale once it has this body (SetShapeBody), so nothing stretches the pieces.
+		Elem.VertexData.Append(Hull);
 		Elem.UpdateElemBox();
 		Setup->AggGeom.ConvexElems.Add(MoveTemp(Elem));
 	};
@@ -1130,12 +1198,12 @@ bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<U
 		for (const FKConvexElem& Elem : Setup->AggGeom.ConvexElems)
 		{
 			const FBox Box = Elem.ElemBox;
-			UE_LOG(LogAedir, Log, TEXT("[Shape] %s piece: along %.1f to %.1f, across %.1f to %.1f, up %.1f to %.1f cm, %d points"), *CatalogId.ToString(), Box.Min.X * BoxScale.X, Box.Max.X * BoxScale.X,
-				Box.Min.Y * BoxScale.Y, Box.Max.Y * BoxScale.Y, Box.Min.Z * BoxScale.Z, Box.Max.Z * BoxScale.Z, Elem.VertexData.Num());
+			UE_LOG(LogAedir, Log, TEXT("[Shape] %s piece: along %.1f to %.1f, across %.1f to %.1f, up %.1f to %.1f cm, %d points"), *CatalogId.ToString(), Box.Min.X, Box.Max.X,
+				Box.Min.Y, Box.Max.Y, Box.Min.Z, Box.Max.Z, Elem.VertexData.Num());
 		}
 	}
 	Shaped.Add(CatalogId, TStrongObjectPtr<UBodySetup>(Setup));
-	UE_LOG(LogAedir, Log, TEXT("[Shape] %s collides as its model in %d convex pieces from %d points, %.0f cm long in %d slices"), *CatalogId.ToString(), Setup->AggGeom.ConvexElems.Num(), Points.Num(), Length, Used);
+	UE_LOG(LogAedir, Log, TEXT("[Shape] %s collides as its model in %d convex pieces from %d points, %.0f cm long in %d slices, %d of them cut where its section steps"), *CatalogId.ToString(), Setup->AggGeom.ConvexElems.Num(), Points.Num(), Length, Used, HardCuts);
 	Body->SetShapeBody(Setup);
 	return true;
 }

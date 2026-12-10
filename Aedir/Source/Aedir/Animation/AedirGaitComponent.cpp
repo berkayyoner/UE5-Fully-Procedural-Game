@@ -2758,17 +2758,24 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				Hurts.Add(Hurt);
 			}
 		}
-		// In the fight both arms are in use: a hurt arm or shoulder is fought on with, not held.
+		// An arm in use is fought or worked on with, not held: in the fight both arms, elsewhere one whose button is held down
+		// or that holds something.
 		const bool bArmsInUse = !bClutchArmsInFight && Combat && Combat->IsInFightStance();
-		const auto IsArmPart = [](FName Bone)
+		const UAedirFistArms* UsedFists = CreatureOwner->FindComponentByClass<UAedirFistArms>();
+		const auto IsUsedArmPart = [&](FName Bone)
 		{
 			int32 PartSide = 0;
 			const EAedirClutchPart Part = AedirClutchPartOf(Bone, PartSide);
-			return Part == EAedirClutchPart::Arm || Part == EAedirClutchPart::Shoulder;
+			if (Part != EAedirClutchPart::Arm && Part != EAedirClutchPart::Shoulder)
+			{
+				return false;
+			}
+			const EAedirHand Hand = PartSide < 0 ? EAedirHand::Left : EAedirHand::Right;
+			return bArmsInUse || (PartSide != 0 && ((UsedFists && UsedFists->IsButtonHeld(Hand)) || (Interaction && Interaction->GetHeldItem(Hand))));
 		};
 		for (const FNewHurt& Hurt : Hurts)
 		{
-			if (bArmsInUse && IsArmPart(Hurt.Bone))
+			if (IsUsedArmPart(Hurt.Bone))
 			{
 				continue;
 			}
@@ -2820,7 +2827,7 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			{
 				continue;
 			}
-			if (Body->GetBoneIndex(Flinch.Bone) == INDEX_NONE || (bArmsInUse && IsArmPart(Flinch.Bone)))
+			if (Body->GetBoneIndex(Flinch.Bone) == INDEX_NONE || IsUsedArmPart(Flinch.Bone))
 			{
 				// The place is gone (cut off), or is an arm the fight needs: the hand is back in the fight at once.
 				Flinch.Left = 0.f;
@@ -2909,7 +2916,9 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				const FString WoundBone = Wound.Bone.ToString();
 				const bool bOnHand = WoundBone.StartsWith(TEXT("hand")) || WoundBone.StartsWith(TEXT("lowerarm")) || WoundBone.StartsWith(TEXT("thumb")) || WoundBone.StartsWith(TEXT("index"))
 					|| WoundBone.StartsWith(TEXT("middle")) || WoundBone.StartsWith(TEXT("ring")) || WoundBone.StartsWith(TEXT("pinky"));
+				// Nor one on an arm whose hand is in use.
 				if (Severity < ClutchWoundMinSeverity || (bOnHand && Severity < ClutchCradleLeastSeverity) || AedirClutchPartOf(Wound.Bone, PartSide) == EAedirClutchPart::None || Body->GetBoneIndex(Wound.Bone) == INDEX_NONE
+					|| IsUsedArmPart(Wound.Bone)
 					|| UAedirWoundComponent::ComputeBleedRate(Wound.Type, Severity, static_cast<float>(Now - Wound.StartServerTime)) <= 0.f)
 				{
 					continue;
@@ -2968,7 +2977,7 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				// A broken bone is held where it broke: the middle of the upper arm, of the forearm, or the wrist; of the thigh, of the
 				// shin, or the ankle.
 				const int32 ArmBreak = WoundComponent->GetBreakLevel(bLeft ? EAedirLimb::LeftArm : EAedirLimb::RightArm);
-				if (ArmBreak > 0 && !WoundComponent->HasLostArm(bLeft))
+				if (ArmBreak > 0 && !WoundComponent->HasLostArm(bLeft) && !IsUsedArmPart(bLeft ? FName(TEXT("lowerarm_l")) : FName(TEXT("lowerarm_r"))))
 				{
 					const FName From = ArmBreak == 3 ? FName(bLeft ? TEXT("upperarm_l") : TEXT("upperarm_r")) : ArmBreak == 2 ? FName(bLeft ? TEXT("lowerarm_l") : TEXT("lowerarm_r")) : FName(bLeft ? TEXT("hand_l") : TEXT("hand_r"));
 					const FName To = ArmBreak == 3 ? FName(bLeft ? TEXT("lowerarm_l") : TEXT("lowerarm_r")) : ArmBreak == 2 ? FName(bLeft ? TEXT("hand_l") : TEXT("hand_r")) : FName(bLeft ? TEXT("middle_01_l") : TEXT("middle_01_r"));

@@ -262,9 +262,11 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		float Hz = FistAimHz;
 		float Damping = FistAimDamping;
 		float MostSpeed = 0.f;
+		float MostAccel = 0.f;
 		if (bBladeHeld && Blade)
 		{
 			const float Heavier = FMath::Sqrt(BladeAimRefKg / FMath::Max(Blade->Weight, 0.1f));
+			MostAccel = BladeAimMaxAccel * FMath::Clamp(Heavier, BladeAimMinShare, BladeAimMaxShare) * FMath::Lerp(1.f, TwoHandAccelShare, GripAlpha);
 			Hz = BladeAimHz * FMath::Clamp(Heavier, BladeAimMinShare, BladeAimMaxShare) * (bTwoHand ? TwoHandAimShare : 1.f);
 			Damping = bTwoHand ? TwoHandAimDamping : BladeAimDamping;
 			MostSpeed = BladeAimMaxSpeed * FMath::Clamp(Heavier, BladeAimMinShare, BladeAimMaxShare) * (bTwoHand ? TwoHandAimShare : 1.f);
@@ -278,7 +280,14 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		const float Step = DeltaTime / Steps;
 		for (int32 Index = 0; Index < Steps; ++Index)
 		{
-			AimSpeed += ((MouseAim - Aim) * (W * W) - AimSpeed * (2.f * Damping * W)) * Step;
+			// A blade's weight is felt as how fast it can be got going or stopped: no faster than MostAccel either way, so it
+			// starts slowly, and once going it runs on past where the mouse stopped before the arms have it back.
+			FVector2D Accel = (MouseAim - Aim) * (W * W) - AimSpeed * (2.f * Damping * W);
+			if (MostAccel > 0.f)
+			{
+				Accel = Accel.GetClampedToMaxSize(MostAccel * FMath::Lerp(1.f, TiredSpeedShare, Tired));
+			}
+			AimSpeed += Accel * Step;
 			if (MostSpeed > 0.f)
 			{
 				AimSpeed = AimSpeed.GetClampedToMaxSize(MostSpeed * FMath::Lerp(1.f, TiredSpeedShare, Tired));

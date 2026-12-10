@@ -126,6 +126,11 @@ void AAedirItemActor::HandleMeshHit(UPrimitiveComponent* HitComponent, AActor* O
 	// Steel that came to be loose some other way than let go of from a hand (laid in the world, spawned, knocked out of a
 	// rack) rings too as it comes down: the speed the blow took from it is its push over its weight.
 	UWorld* World = GetWorld();
+	// Lying against a body or slid along one it makes no ring: flesh and cloth do not ring steel.
+	if (World && Cast<AAedirCreature>(OtherActor))
+	{
+		LastBodyTouchTime = World->GetTimeSeconds();
+	}
 	if (World && Mesh && Mesh->IsSimulatingPhysics() && !IsHeld() && IsSteelWeapon() && !World->GetTimerManager().IsTimerActive(DropWatchTimer) && !Cast<AAedirCreature>(OtherActor))
 	{
 		const float Lost = static_cast<float>(NormalImpulse.Size()) / FMath::Max(Mesh->GetMass(), 0.01f);
@@ -566,7 +571,7 @@ void AAedirItemActor::Tick(float DeltaSeconds)
 	const float Angle = static_cast<float>(HangSwing.Size());
 	const FQuat Swing = Angle > KINDA_SMALL_NUMBER ? FQuat(HangSwing / Angle, Angle) : FQuat::Identity;
 	const FQuat Rotation = Swing * HangRotation;
-	SetActorRelativeTransform(FTransform(Rotation, HangSlot - Rotation.RotateVector(FVector(HangPivotCm, 0.f, 0.f)), BodyScale));
+	SetActorRelativeTransform(FTransform(Rotation, HangSlot - Rotation.RotateVector(FVector(HangPivotCm, 0.f, 0.f)), GetRootScale()));
 }
 
 void AAedirItemActor::UpdateHangContact(const FTransform& BoneWorld, float DeltaSeconds)
@@ -854,7 +859,8 @@ void AAedirItemActor::WatchDropSound()
 		const float Lost = static_cast<float>((Velocity - DropWatchVelocity).Size());
 		const bool bStruck = Velocity.SizeSquared() < DropWatchVelocity.SizeSquared();
 		const double Time = Now->GetTimeSeconds();
-		if (bStruck && Lost > DropSoundLeastSpeedCm && Time - LastDropSoundTime > DropSoundEverySeconds)
+		const bool bOnBody = Time - LastBodyTouchTime < DropSoundBodyQuietSeconds;
+		if (bStruck && !bOnBody && Lost > DropSoundLeastSpeedCm && Time - LastDropSoundTime > DropSoundEverySeconds)
 		{
 			LastDropSoundTime = Time;
 			UAedirSfxSubsystem::Play(this, EAedirSfx::MetalDrop, Mesh->Bounds.Origin - FVector(0.f, 0.f, Mesh->Bounds.BoxExtent.Z), FMath::Clamp(FMath::GetRangePct(DropSoundLeastSpeedCm, DropSoundFullSpeedCm, Lost), 0.15f, 1.f));
@@ -887,8 +893,9 @@ float AAedirItemActor::GetHoldRadiusCm() const
 		return 0.f;
 	}
 
-	// From the mesh itself: the box around a turned item in the world is larger than the item.
-	const FVector Extent = Mesh->GetStaticMesh()->GetBounds().BoxExtent * Mesh->GetComponentScale().GetAbs();
+	// From the body itself: the box around a turned item in the world is larger than the item.
+	const UAedirItemBodyComponent* Body = Cast<UAedirItemBodyComponent>(Mesh);
+	const FVector Extent = Body ? Body->GetLocalBox().GetExtent() : Mesh->GetStaticMesh()->GetBounds().BoxExtent * Mesh->GetComponentScale().GetAbs();
 	return static_cast<float>(FMath::Max(Extent.X, Extent.Y));
 }
 
@@ -1295,11 +1302,17 @@ void AAedirItemActor::ApplyItemMass()
 	}
 }
 
+FVector AAedirItemActor::GetRootScale() const
+{
+	const UAedirItemBodyComponent* Body = Cast<UAedirItemBodyComponent>(Mesh);
+	return Body && Body->HasShapeBody() ? FVector::OneVector : BodyScale;
+}
+
 FTransform AAedirItemActor::ComputeHoldTransform(const FTransform& HoldOffset) const
 {
 	// The root transform maps mesh-local space to the parent, so the bounds center lands on the hold offset translation.
 	const FVector CenterOffset = GetStaticBoundsCenter();
-	return FTransform(HoldOffset.GetRotation(), HoldOffset.TransformPosition(-CenterOffset), HoldOffset.GetScale3D() * BodyScale);
+	return FTransform(HoldOffset.GetRotation(), HoldOffset.TransformPosition(-CenterOffset), HoldOffset.GetScale3D() * GetRootScale());
 }
 
 FVector AAedirItemActor::GetStaticBoundsCenter() const

@@ -180,6 +180,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Item|Hold")
 	FVector BodyScale = FVector::OneVector;
 
+	// The scale the root is put at: BodyScale, or one once it collides as its model (whose body is made in cm).
+	FVector GetRootScale() const;
+
 	// Armor only. Body zone that the worn armor protects.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Item|Armor")
 	EAedirBodyZone ArmorZone = EAedirBodyZone::Torso;
@@ -315,12 +318,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0", Units="s"))
 	float DropSoundEverySeconds = 0.15f;
 
+	// Within this long of touching a body it makes no ring: lying on one, or slid along one, is flesh and cloth, not ground.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0", Units="s"))
+	float DropSoundBodyQuietSeconds = 0.3f;
+
 	// Let fall, it is listened to this long for the knocks of coming down.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0", Units="s"))
 	float DropSoundWatchSeconds = 4.f;
 private:
 	void WatchDropSound();
 	double LastDropSoundTime = -1.0;
+	double LastBodyTouchTime = -1.0;
 	double DropWatchUntil = 0.0;
 	FVector DropWatchVelocity = FVector::ZeroVector;
 	FTimerHandle DropWatchTimer;

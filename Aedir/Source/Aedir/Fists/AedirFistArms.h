@@ -261,7 +261,7 @@ public:
 	float FistAimDamping = 1.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeAimHz = 7.f;
+	float BladeAimHz = 5.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeAimDamping = 0.85f;
@@ -270,7 +270,15 @@ public:
 	// (a field is the travel from the middle out to one side), a heavier one slower by the same share as its spring: its
 	// weight is felt dragging behind the hand, and a foe sees it coming.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.5"))
-	float BladeAimMaxSpeed = 6.5f;
+	float BladeAimMaxSpeed = 5.f;
+
+	// A blade of BladeAimRefKg is got going or stopped no faster than this many mouse fields a second each second, a heavier
+	// one slower by its spring's share, in both hands TwoHandAccelShare of it: the weight in a swing.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="1"))
+	float BladeAimMaxAccel = 28.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.2", ClampMax="2"))
+	float TwoHandAccelShare = 0.7f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeAimRefKg = 1.2f;
@@ -282,7 +290,7 @@ public:
 	float BladeAimMaxShare = 1.4f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandAimShare = 1.25f;
+	float TwoHandAimShare = 1.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.3", ClampMax="1"))
 	float TwoHandAimDamping = 0.5f;

@@ -12,8 +12,9 @@ namespace AedirTestMap
 
 	// Sets how far the ground's heights lift it in the saved landscape material, leaving the rest of it as it is.
 	void FixLandscapeDisplacement(TArray<UPackage*>& ToSave);
-	// Each ground layer read twice at the one same size, in the landscape material as it stands.
-	void FixLandscapeTiling(TArray<UPackage*>& ToSave);
+	// Each ground layer read twice at the one same size, the mixed height as high as one alone, in the landscape material as
+	// it stands.
+	void FixLandscapeCode(TArray<UPackage*>& ToSave);
 
 	// The test level: rolling land around a flat clearing and a stream bed, painted with a first pass of the layers, the sky
 	// and light, and everything that stands on it saved in the level so it can be edited there.

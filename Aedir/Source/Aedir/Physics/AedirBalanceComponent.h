@@ -1637,6 +1637,30 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
 	float ArmFreeSeconds = 0.5f;
 
+	// Elbows and knees only fold one way. Which way is taken from the skeleton and, for an arm, from the pose (always folded
+	// the right way) in the upper arm's and the thigh's own frame; a physical forearm or shin bent more than
+	// JointGuardBackDegrees the other way, or a shin turned more than JointGuardSideDegrees off to the side, is past its range. It is turned back at
+	// JointGuardReturnDegPerDegree a second for each degree past it (at most JointGuardMaxReturnDeg a second), and an arm's
+	// muscles pull JointGuard boost harder (the arm-free boost) for JointGuardBoostSeconds after.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|JointGuard", meta=(ClampMin="0", ClampMax="60", Units="Degrees"))
+	float JointGuardBackDegrees = 8.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|JointGuard", meta=(ClampMin="10", ClampMax="90", Units="Degrees"))
+	float JointGuardSideDegrees = 40.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|JointGuard", meta=(ClampMin="0"))
+	float JointGuardReturnDegPerDegree = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|JointGuard", meta=(ClampMin="0", Units="Degrees"))
+	float JointGuardMaxReturnDeg = 720.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|JointGuard", meta=(ClampMin="0", Units="s"))
+	float JointGuardBoostSeconds = 0.4f;
+
+	// The pose must fold a joint at least this far for the way it folds to be learned from it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|JointGuard", meta=(ClampMin="2", ClampMax="90", Units="Degrees"))
+	float JointGuardLearnFromDegrees = 20.f;
+
 	// How far round the hand and the forearm's middle (cm) something counts as having stopped the arm, so the arm is not
 	// taken to be caught against its own joints and goes on pushing it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
@@ -1996,6 +2020,10 @@ private:
 	void SetupMotors();
 	void UpdateMotors(float DeltaTime, bool bForce);
 	void UpdateArmTraps(float DeltaTime);
+	void UpdateJointGuard(float DeltaTime);
+	// For the two elbows and the two knees: the way each folds, in its upper bone's frame, and whether it is known yet.
+	FVector JointFoldWay[4] = { FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector };
+	float JointGuardLogTime = 0.f;
 	void LimitArmSpin();
 	void UpdatePosedArms();
 	float ArmTrapSeconds[2] = { 0.f, 0.f };

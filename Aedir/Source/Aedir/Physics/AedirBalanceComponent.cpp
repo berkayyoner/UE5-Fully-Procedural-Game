@@ -147,6 +147,7 @@ namespace
 	constexpr float HitReactionKnockdownExtraSeconds = 0.8f;
 	// The blow moves the part it lands on, not the whole body through the air.
 	TAutoConsoleVariable<float> CVarAedirGrippedArmShare(TEXT("aedir.GrippedArmShare"), 0.3f, TEXT("How much of its own will the arm of a hand held onto a weapon's grip keeps."));
+	TAutoConsoleVariable<int32> CVarAedirJointGuard(TEXT("aedir.JointGuard"), 1, TEXT("Elbows and knees bent the wrong way or far off to the side are turned back and their muscles pulled harder (1), logged too (2), or left (0)."));
 	TAutoConsoleVariable<int32> CVarAedirArmTrapRelease(TEXT("aedir.ArmTrapRelease"), 1, TEXT("An arm caught far off its pose against its joint limits is put back on it (1) or left (0)."));
 	// How fast a forearm and a hand can turn, in degrees a second: a hard swing turns the hand at about this much.
 	constexpr float AedirForearmMaxSpinDegrees = 1100.f;
@@ -548,6 +549,7 @@ void UAedirBalanceComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	}
 	UpdatePosedArms();
 	UpdateArmTraps(DeltaTime);
+	UpdateJointGuard(DeltaTime);
 	LimitArmSpin();
 	UpdateLegBlend(DeltaTime);
 
@@ -5128,7 +5130,10 @@ void UAedirBalanceComponent::OnMeshHit(UPrimitiveComponent* HitComponent, AActor
 			}
 			else if (const AAedirItemActor* Thing = Cast<AAedirItemActor>(OtherActor))
 			{
-				OtherItem = Thing->IsHeld() ? Thing : nullptr;
+				// Only a thing in a hand is struck as steel on steel: what a body wears or carries on it is the body.
+				const AAedirCreature* ThingHolder = Cast<AAedirCreature>(Thing->Holder.Get());
+				const bool bInHand = ThingHolder && ThingHolder->Interaction && (ThingHolder->Interaction->GetHeldItem(EAedirHand::Left) == Thing || ThingHolder->Interaction->GetHeldItem(EAedirHand::Right) == Thing);
+				OtherItem = bInHand ? Thing : nullptr;
 				OtherHolder = Thing->Holder.Get();
 				bHeard = OtherItem != nullptr;
 			}
@@ -5557,6 +5562,131 @@ void UAedirBalanceComponent::UpdateArmTraps(float DeltaTime)
 		SetArmFree(Side, true);
 		ArmFreeLeft[Side] = ArmFreeSeconds;
 		UE_LOG(LogTemp, Log, TEXT("[ArmTrap] %s arm of %s let go to pull itself back"), Side == 0 ? TEXT("left") : TEXT("right"), *GetNameSafe(CharacterOwner));
+	}
+}
+
+void UAedirBalanceComponent::UpdateJointGuard(float DeltaTime)
+{
+	// The elbows and the knees, which fold one way only. The joints of the physics give them room every way, so a blow, the
+	// ground or a weapon caught on something can press one back over; the muscles, pulling to the pose by the shortest
+	// way, can then hold it there. Measured each frame by the bones themselves, past its range it is turned back.
+	const int32 Mode = CVarAedirJointGuard.GetValueOnGameThread();
+	UAedirProceduralAnimInstance* Pose = BodyMesh ? Cast<UAedirProceduralAnimInstance>(BodyMesh->GetAnimInstance()) : nullptr;
+	if (Mode == 0 || !BodyMesh || !Pose || DeltaTime <= KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
+	const UAedirStatsComponent* Stats = FindStats();
+	const bool bLimp = bIsRagdoll || (Stats && (Stats->IsDead() || Stats->IsKnockedOut()));
+	JointGuardLogTime = FMath::Max(JointGuardLogTime - DeltaTime, 0.f);
+	static const FName Chains[4][3] = {
+		{ TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l") },
+		{ TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r") },
+		{ TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l") },
+		{ TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r") },
+	};
+	// Along the upper bone, and the lower one's way off that line, in the upper bone's frame.
+	const auto Fold = [](const FTransform& Upper, const FVector& Joint, const FVector& End, FVector& OutAlong, FVector& OutLower)
+	{
+		OutAlong = Upper.InverseTransformVectorNoScale(Joint - Upper.GetLocation()).GetSafeNormal();
+		OutLower = Upper.InverseTransformVectorNoScale(End - Joint).GetSafeNormal();
+	};
+	for (int32 Limb = 0; Limb < 4; ++Limb)
+	{
+		const bool bArm = Limb < 2;
+		const int32 UpperIndex = BodyMesh->GetBoneIndex(Chains[Limb][0]);
+		const int32 JointIndex = BodyMesh->GetBoneIndex(Chains[Limb][1]);
+		const int32 EndIndex = BodyMesh->GetBoneIndex(Chains[Limb][2]);
+		if (UpperIndex == INDEX_NONE || JointIndex == INDEX_NONE || EndIndex == INDEX_NONE)
+		{
+			continue;
+		}
+		// The way it folds: first as the skeleton is made (a little folded the right way), then, for an arm, learned from the
+		// pose wherever the pose folds it well.
+		if (JointFoldWay[Limb].IsNearlyZero() && BodyMesh->GetSkeletalMeshAsset())
+		{
+			const USkeletalMesh* Asset = BodyMesh->GetSkeletalMeshAsset();
+			const FTransform RefUpper(Asset->GetComposedRefPoseMatrix(UpperIndex));
+			FVector Along;
+			FVector Lower;
+			Fold(RefUpper, Asset->GetComposedRefPoseMatrix(JointIndex).GetOrigin(), Asset->GetComposedRefPoseMatrix(EndIndex).GetOrigin(), Along, Lower);
+			const FVector Off = Lower - Along * FVector::DotProduct(Lower, Along);
+			if (Off.Size() > 0.01)
+			{
+				JointFoldWay[Limb] = Off.GetSafeNormal();
+			}
+		}
+		// An arm's pose turns the upper arm about its length as it likes, so the way its elbow folds in the upper arm's frame is
+		// the pose's own of this frame wherever the pose folds it well, and the last such otherwise.
+		if (bArm)
+		{
+			FVector Along;
+			FVector Lower;
+			Fold(Pose->GetPoseArmWorld(Limb, 0), Pose->GetPoseArmWorld(Limb, 1).GetLocation(), Pose->GetPoseArmWorld(Limb, 2).GetLocation(), Along, Lower);
+			const FVector Off = Lower - Along * FVector::DotProduct(Lower, Along);
+			if (FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(Along, Lower)), -1.f, 1.f))) >= JointGuardLearnFromDegrees && Off.SizeSquared() > KINDA_SMALL_NUMBER)
+			{
+				JointFoldWay[Limb] = Off.GetSafeNormal();
+			}
+		}
+		FBodyInstance* UpperBody = BodyMesh->GetBodyInstance(Chains[Limb][0]);
+		FBodyInstance* LowerBody = BodyMesh->GetBodyInstance(Chains[Limb][1]);
+		if (JointFoldWay[Limb].IsNearlyZero() || !UpperBody || !LowerBody || !LowerBody->IsInstanceSimulatingPhysics() || bLimp)
+		{
+			continue;
+		}
+		const FTransform Upper = BodyMesh->GetBoneTransform(UpperIndex);
+		const FVector JointAt = BodyMesh->GetBoneLocation(Chains[Limb][1]);
+		const FVector EndAt = BodyMesh->GetBoneLocation(Chains[Limb][2]);
+		FVector Along;
+		FVector Lower;
+		Fold(Upper, JointAt, EndAt, Along, Lower);
+		const FVector Way = (JointFoldWay[Limb] - Along * FVector::DotProduct(JointFoldWay[Limb], Along)).GetSafeNormal();
+		const FVector Side = FVector::CrossProduct(Along, Way);
+		// How far the lower bone is turned forward along its fold (positive), back over it (negative), and to the side.
+		const float Folded = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(FVector::DotProduct(Lower, Way)), static_cast<float>(FVector::DotProduct(Lower, Along))));
+		const float Sideways = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(static_cast<float>(FVector::DotProduct(Lower, Side)), -1.f, 1.f)));
+		const float Back = FMath::Max(-Folded - JointGuardBackDegrees, 0.f);
+		// A knee does not bend to the side; an elbow's side is the upper arm's turn, which the shoulder may give it.
+		const float Aside = bArm ? 0.f : FMath::Max(FMath::Abs(Sideways) - JointGuardSideDegrees, 0.f);
+		UE_CLOG(Mode >= 3 && GFrameCounter % 60 == 0, LogAedir, Log, TEXT("[JointGuard] %s %s folds towards %s in the world, folded %.0f deg, %.0f to the side"), *GetNameSafe(GetOwner()), *Chains[Limb][1].ToString(),
+			*GetOwner()->GetActorTransform().InverseTransformVectorNoScale(Upper.TransformVectorNoScale(Way)).ToCompactString(), Folded, Sideways);
+		if (Back <= 0.f && Aside <= 0.f)
+		{
+			continue;
+		}
+		// Turned back: the lower bone is spun about the joint, relative to the upper one, towards its fold and in from the side.
+		const FVector Toward = (Way * (Back > 0.f ? 1.0 : 0.0) - Side * (Aside > 0.f ? FMath::Sign(Sideways) : 0.0)).GetSafeNormal();
+		const FVector AxisLocal = FVector::CrossProduct(Lower, Toward).GetSafeNormal();
+		if (AxisLocal.IsNearlyZero())
+		{
+			continue;
+		}
+		const FVector Axis = Upper.TransformVectorNoScale(AxisLocal);
+		const float Excess = FMath::Max(Back, Aside);
+		const float Rate = FMath::DegreesToRadians(FMath::Min(Excess * JointGuardReturnDegPerDegree, JointGuardMaxReturnDeg));
+		const FVector UpperSpin = UpperBody->GetUnrealWorldAngularVelocityInRadians();
+		const FVector LowerSpin = LowerBody->GetUnrealWorldAngularVelocityInRadians();
+		const float Going = static_cast<float>(FVector::DotProduct(LowerSpin - UpperSpin, Axis));
+		if (Going < Rate)
+		{
+			LowerBody->SetAngularVelocityInRadians(LowerSpin + Axis * (Rate - Going), false);
+		}
+		// An arm's muscles pull harder to the pose for a moment, so it is held where it is put back.
+		if (bArm && !(BodyControl && BodyControl->IsArmPosed(Limb == 1)))
+		{
+			if (ArmFreeLeft[Limb] <= 0.f)
+			{
+				SetArmFree(Limb, true);
+			}
+			ArmFreeLeft[Limb] = FMath::Max(ArmFreeLeft[Limb], JointGuardBoostSeconds);
+		}
+		UE_CLOG(Mode >= 2 && JointGuardLogTime <= 0.f, LogAedir, Log, TEXT("[JointGuard] %s %s folded %.0f deg, %.0f to the side: %.0f deg past its range, turned back at %.0f deg/s"),
+			*GetNameSafe(GetOwner()), *Chains[Limb][1].ToString(), Folded, Sideways, Excess, FMath::RadiansToDegrees(Rate - FMath::Min(Going, Rate)));
+		if (Mode >= 2 && JointGuardLogTime <= 0.f)
+		{
+			JointGuardLogTime = 0.1f;
+		}
 	}
 }
 
