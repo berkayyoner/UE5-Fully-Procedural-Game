@@ -97,6 +97,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc", meta=(ClampMin="0", ClampMax="1"))
 	float FightLootShare = 0.5f;
 
+	// A weapon or anything else let go of lies at least this long (seconds, from the first to the second, each body its own)
+	// before a person goes to take it up.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc")
+	FVector2D DroppedItemWaitSeconds = FVector2D(2.0, 3.5);
+
+	bool HasLainLongEnough(const AAedirItemActor* Item) const;
+
 	bool IsLooter() const { return Looter > 0; }
 
 	// Aggression 0 to 1, and how long it waits between swings that comes from it.

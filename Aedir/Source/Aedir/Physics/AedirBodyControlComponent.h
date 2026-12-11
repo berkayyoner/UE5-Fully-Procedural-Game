@@ -108,6 +108,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
 	float HoistLegShare = 0.45f;
 
+	// Down but awake, the legs keep this share of the strength the rest of the body keeps: enough to draw them in, not to
+	// straighten them against the ground and push the body along.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
+	float DownAwakeLegShare = 0.3f;
+
 	// Just hauled up, the legs' share of their strength they come in from (to all of it as the hold comes in).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
 	float SettleLegStartShare = 0.85f;

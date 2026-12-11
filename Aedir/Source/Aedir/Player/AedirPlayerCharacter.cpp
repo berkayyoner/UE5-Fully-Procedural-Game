@@ -2888,6 +2888,11 @@ void AAedirPlayerCharacter::ElbowCheck(const FString& CheckArgs)
 	RunDevCommand(TEXT("ElbowCheck"), CheckArgs, false);
 }
 
+void AAedirPlayerCharacter::ClutchTest(const FString& TestArgs)
+{
+	RunDevCommand(TEXT("ClutchTest"), TestArgs, true);
+}
+
 void AAedirPlayerCharacter::HitMe(const FString& HitArgs)
 {
 	RunDevCommand(TEXT("HitMe"), HitArgs, false);

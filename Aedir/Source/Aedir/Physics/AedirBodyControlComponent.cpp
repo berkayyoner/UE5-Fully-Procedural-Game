@@ -924,7 +924,10 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	const float LimpBase = bDead ? DeadNow : FMath::Lerp(LimpShare, 1.f, Awake);
 	// Just gone out on its feet the muscles let go over a moment, the legs as fast as the faint has them.
 	const float Limp = bLimp ? FMath::Lerp(LimpBase, FMath::Max(FaintTone, LimpBase), FaintBodyWeight) : LimpBase;
-	const float LegLimp = bLimp ? FMath::Lerp(LimpBase, FMath::Max(FaintTone, LimpBase), FaintLegWeight) : LimpBase;
+	// Down but awake, the legs keep less still: pulled to the pose as hard as the trunk, they straightened out as the body came
+	// down and pushed it along the ground and off it.
+	const float LegBase = bDead ? DeadNow : FMath::Lerp(LimpShare, 1.f, Awake * DownAwakeLegShare);
+	const float LegLimp = bLimp ? FMath::Lerp(LegBase, FMath::Max(FaintTone, LegBase), FaintLegWeight) : LimpBase;
 	const float Hauled = bLimp && !bDead ? Hoist : 0.f;
 	// Just hauled up, the muscles come from the strength they lifted with to all of it (HoldEase), taking the body into the
 	// standing pose over a moment rather than straightening the legs from kneeling in a step or two.
@@ -954,8 +957,9 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	Apply(HeadControls, HeadStrength * (bLimp ? FMath::Lerp(Limp, HoistHeadShare, Hauled) : FMath::Lerp(HoistHeadShare, Standing, HoldEase)) * Trunk * PartSoft(1), 0.f);
 	Apply(LeftLegControls, LegStrength * LegBody, 0.f);
 	Apply(RightLegControls, LegStrength * LegBody, 0.f);
-	// A broken leg is weak only from the break down.
-	for (int32 Limb = 2; Limb < 4 && !bLimp; ++Limb)
+	// A broken leg is weak only from the break down, down on the ground as well as standing: there, as strong as the other, a
+	// broken knee straightened and threw the body along.
+	for (int32 Limb = 2; Limb < 4; ++Limb)
 	{
 		Apply(BrokenControls[Limb], LegStrength * LegBody * BrokenShare, 0.f);
 	}

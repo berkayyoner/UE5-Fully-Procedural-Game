@@ -147,6 +147,7 @@ namespace
 	constexpr float HitReactionKnockdownExtraSeconds = 0.8f;
 	// The blow moves the part it lands on, not the whole body through the air.
 	TAutoConsoleVariable<float> CVarAedirGrippedArmShare(TEXT("aedir.GrippedArmShare"), 0.3f, TEXT("How much of its own will the arm of a hand held onto a weapon's grip keeps."));
+	TAutoConsoleVariable<int32> CVarAedirDownLegLog(TEXT("aedir.DownLegLog"), 0, TEXT("Logs, ten times a second while down, how fast the hips go up and how bent and how strong each leg is (1)."));
 	TAutoConsoleVariable<int32> CVarAedirJointGuard(TEXT("aedir.JointGuard"), 1, TEXT("Elbows and knees bent the wrong way or far off to the side are turned back and their muscles pulled harder (1), logged too (2), or left (0)."));
 	TAutoConsoleVariable<int32> CVarAedirArmTrapRelease(TEXT("aedir.ArmTrapRelease"), 1, TEXT("An arm caught far off its pose against its joint limits is put back on it (1) or left (0)."));
 	// How fast a forearm and a hand can turn, in degrees a second: a hard swing turns the hand at about this much.
@@ -550,6 +551,19 @@ void UAedirBalanceComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	UpdatePosedArms();
 	UpdateArmTraps(DeltaTime);
 	UpdateJointGuard(DeltaTime);
+	if (CVarAedirDownLegLog.GetValueOnGameThread() != 0 && bIsRagdoll && BodyMesh && GFrameCounter % 6 == 0)
+	{
+		const FBodyInstance* Hips = BodyMesh->GetBodyInstance(TEXT("pelvis"));
+		const auto Knee = [this](const TCHAR* Thigh, const TCHAR* Calf, const TCHAR* Foot)
+		{
+			const FVector A = BodyMesh->GetBoneLocation(Thigh);
+			const FVector B = BodyMesh->GetBoneLocation(Calf);
+			const FVector C = BodyMesh->GetBoneLocation(Foot);
+			return 180.f - FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct((A - B).GetSafeNormal(), (C - B).GetSafeNormal())), -1.f, 1.f)));
+		};
+		UE_LOG(LogAedir, Log, TEXT("[DownLeg] %s hips up %.0f cm/s at %.0f cm; knees bent %.0f / %.0f deg; leg motors %.2f / %.2f, body %.2f"), *GetNameSafe(GetOwner()), Hips ? Hips->GetUnrealWorldVelocity().Z : 0.0,
+			Hips ? Hips->GetUnrealWorldTransform().GetLocation().Z : 0.0, Knee(TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l")), Knee(TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r")), AppliedMotorStrength[3], AppliedMotorStrength[4], AppliedMotorStrength[0]);
+	}
 	LimitArmSpin();
 	UpdateLegBlend(DeltaTime);
 
@@ -5591,9 +5605,16 @@ void UAedirBalanceComponent::UpdateJointGuard(float DeltaTime)
 		OutAlong = Upper.InverseTransformVectorNoScale(Joint - Upper.GetLocation()).GetSafeNormal();
 		OutLower = Upper.InverseTransformVectorNoScale(End - Joint).GetSafeNormal();
 	};
+	const UAedirWoundComponent* Wounds = GetOwner() ? GetOwner()->FindComponentByClass<UAedirWoundComponent>() : nullptr;
 	for (int32 Limb = 0; Limb < 4; ++Limb)
 	{
 		const bool bArm = Limb < 2;
+		// A limb broken at or above the joint, or cut off below it, has no range left to keep: it hangs as it falls.
+		const EAedirLimb Which = Limb == 0 ? EAedirLimb::LeftArm : Limb == 1 ? EAedirLimb::RightArm : Limb == 2 ? EAedirLimb::LeftLeg : EAedirLimb::RightLeg;
+		if (Wounds && (Wounds->GetBreakLevel(Which) >= 2 || Wounds->IsSevered(Chains[Limb][1]) || Wounds->IsSevered(Chains[Limb][2]) || Wounds->IsSevered(Chains[Limb][0])))
+		{
+			continue;
+		}
 		const int32 UpperIndex = BodyMesh->GetBoneIndex(Chains[Limb][0]);
 		const int32 JointIndex = BodyMesh->GetBoneIndex(Chains[Limb][1]);
 		const int32 EndIndex = BodyMesh->GetBoneIndex(Chains[Limb][2]);

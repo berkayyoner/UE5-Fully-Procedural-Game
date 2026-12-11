@@ -345,6 +345,19 @@ bool AAedirNpc::CanSeeItem(const AAedirItemActor* Item) const
 	return !GetWorld()->LineTraceTestByChannel(GetPawnViewLocation(), Center, ECC_Visibility, Params);
 }
 
+bool AAedirNpc::HasLainLongEnough(const AAedirItemActor* Item) const
+{
+	// A thing just let fall is not snatched up at once: it lies a moment first, longer for one than another (each body and
+	// thing its own wait between the two ends of DroppedItemWaitSeconds).
+	if (!Item)
+	{
+		return false;
+	}
+	const uint32 Hash = HashCombine(GetTypeHash(GetUniqueID()), GetTypeHash(Item->GetUniqueID()));
+	const float Wait = FMath::Lerp(DroppedItemWaitSeconds.X, FMath::Max(DroppedItemWaitSeconds.Y, DroppedItemWaitSeconds.X), static_cast<float>(Hash % 1000) / 999.f);
+	return Item->GetSecondsSinceReleased() >= Wait;
+}
+
 void AAedirNpc::UpdateFightLoot(float DeltaSeconds)
 {
 	const AAedirCreature* Foe = Combat ? Combat->GetAITarget() : nullptr;
@@ -379,7 +392,7 @@ void AAedirNpc::UpdateFightLoot(float DeltaSeconds)
 	{
 		AAedirItemActor* Item = *It;
 		const float Distance = static_cast<float>(FVector::Dist2D(Item->GetActorLocation(), GetActorLocation()));
-		if (Distance < BestDistance && AAedirItemActor::IsPickable(Item) && LacksItem(Item) && CanSeeItem(Item))
+		if (Distance < BestDistance && AAedirItemActor::IsPickable(Item) && HasLainLongEnough(Item) && LacksItem(Item) && CanSeeItem(Item))
 		{
 			Best = Item;
 			BestDistance = Distance;
@@ -503,7 +516,7 @@ void AAedirNpc::UpdateItemSearch(float DeltaSeconds)
 		AAedirItemActor* Item = *It;
 		const double* GivenUpAt = ItemsGivenUp.Find(Item);
 		const double Distance = FVector::DistSquared(Item->GetActorLocation(), GetActorLocation());
-		if (Distance < BestDistance && AAedirItemActor::IsPickable(Item) && LacksItem(Item) && (!GivenUpAt || Now > *GivenUpAt + NpcItemGiveUpSeconds) && CanSeeItem(Item))
+		if (Distance < BestDistance && AAedirItemActor::IsPickable(Item) && HasLainLongEnough(Item) && LacksItem(Item) && (!GivenUpAt || Now > *GivenUpAt + NpcItemGiveUpSeconds) && CanSeeItem(Item))
 		{
 			Best = Item;
 			BestDistance = Distance;

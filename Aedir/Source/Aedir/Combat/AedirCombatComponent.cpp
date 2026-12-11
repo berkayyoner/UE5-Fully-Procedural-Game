@@ -653,7 +653,7 @@ namespace
 	const FVector2f AedirSliceSeverityMinMax(0.02f, 0.2f);
 	const FVector2f AedirSliceGlanceSeverityMinMax(0.12f, 0.35f);
 	// A glancing edge opens the skin only past AedirGlanceCutLeastJoules, as deep as the glance can at AedirGlanceCutFullJoules.
-	constexpr float AedirGlanceCutLeastJoules = 18.f;
+	constexpr float AedirGlanceCutLeastJoules = 30.f;
 	constexpr float AedirGlanceCutFullJoules = 150.f;
 	// A blade another holds is watched for going through this one while it lies within AedirBladeWatchCm of it, the other
 	// body within AedirBladeWatchReachCm.
@@ -5210,10 +5210,7 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		}
 		// A fist sounds by where it landed, the face, a forearm (wrist and hand with it) or the rest of the body, and by how fast
 		// it came in.
-		const FString StruckBone = Bone.ToString();
-		const bool bForearm = StruckBone.Contains(TEXT("lowerarm")) || StruckBone.StartsWith(TEXT("hand_")) || StruckBone.StartsWith(TEXT("thumb_"))
-			|| StruckBone.StartsWith(TEXT("index_")) || StruckBone.StartsWith(TEXT("middle_")) || StruckBone.StartsWith(TEXT("ring_")) || StruckBone.StartsWith(TEXT("pinky_"));
-		const EAedirSfx FistSound = Zone == EAedirBodyZone::Head ? EAedirSfx::PunchFace : bForearm ? EAedirSfx::PunchForearm : EAedirSfx::PunchBody;
+		const EAedirSfx FistSound = FistSoundAt(Bone, Zone);
 		const float FistSpeedShare = FMath::Clamp((RelativeSpeed - PunchSoundSpeedMin) / FMath::Max(PunchSoundSpeedMax - PunchSoundSpeedMin, 1.f), 0.f, 1.f);
 		// A punch is as loud as it is fast, not as the weight behind it: even a light one is clearly heard.
 		const float FistLoud = FMath::Lerp(PunchSoundLoudMin, PunchSoundLoudMax, FistSpeedShare);
@@ -5350,6 +5347,7 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 
 	if (!AITarget)
 	{
+		SetAIFleeing(false);
 		ReleaseAIFistArms();
 		CancelSwing(EAedirHand::Left);
 		CancelSwing(EAedirHand::Right);
@@ -5448,16 +5446,19 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 	const bool bCanRearm = Creature->Interaction && Creature->Interaction->FindWaistWeaponSlot() != INDEX_NONE;
 	if ((bLeftGone && bRightGone) || (bAIHadWeapon && !bArmed && !bCanRearm) || ((bLeftGone || bRightGone) && !bArmed && !bCanRearm))
 	{
-		// Disarmed or maimed: it turns and runs from the one it was fighting.
+		// Disarmed or maimed: it turns and runs from the one it was fighting and every friend of that one it can see, running
+		// on as long as any of them is in sight; afraid, it runs further on its breath than it would otherwise.
 		ReleaseAIFistArms();
 		CancelSwing(EAedirHand::Left);
 		CancelSwing(EAedirHand::Right);
 		SetGuardInternal(EAedirHand::Left, false);
 		SetGuardInternal(EAedirHand::Right, false);
+		SetAIFleeing(true);
 		Creature->SetWantsToRun(true);
-		Creature->WalkTowards(OwnerLocation + (OwnerLocation - TargetLocation).GetSafeNormal2D() * AedirAIFleeCm, DeltaTime, AedirAITurnSpeed);
+		Creature->WalkTowards(OwnerLocation + GetFleeWay(TargetLocation) * AedirAIFleeCm, DeltaTime, AedirAITurnSpeed);
 		return;
 	}
+	SetAIFleeing(false);
 	const float Scale = static_cast<float>(Creature->GetActorScale3D().X);
 	const float Reach = (AedirAIArmReachCm + (bArmed ? Weapon->GetWeaponLength() * AedirAIWeaponReachShare : 0.f)) * Scale;
 
@@ -5661,7 +5662,16 @@ void UAedirCombatComponent::KeepFromFriends(float Reach, bool bArmed)
 		{
 			Away -= To / Apart * (1.f - Apart / Room);
 		}
-		if (!InWay && Apart < Reach + Bodies + AIFriendSwingSlackCm * Scale && Apart > KINDA_SMALL_NUMBER && FVector::DotProduct(To / Apart, Facing) > ArcCos)
+		// A friend beyond the foe, where it stands behind it from here, is not in the way: the blow stops on the foe first.
+		bool bBehindFoe = false;
+		if (AITarget)
+		{
+			const FVector ToFoe = (AITarget->GetActorLocation() - Self) * FVector(1.0, 1.0, 0.0);
+			const float FoeApart = static_cast<float>(ToFoe.Size());
+			bBehindFoe = FoeApart > KINDA_SMALL_NUMBER && Apart > FoeApart + Bodies * 0.5f
+				&& FVector::DotProduct(To / FMath::Max(Apart, KINDA_SMALL_NUMBER), ToFoe / FoeApart) > FMath::Cos(FMath::DegreesToRadians(AIFriendBehindFoeDegrees));
+		}
+		if (!InWay && !bBehindFoe && Apart < Reach + Bodies + AIFriendSwingSlackCm * Scale && Apart > KINDA_SMALL_NUMBER && FVector::DotProduct(To / Apart, Facing) > ArcCos)
 		{
 			InWay = Friend;
 		}
@@ -6451,7 +6461,13 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 		const bool bGrudge = Candidate == AIGrudge && Now < AIGrudgeUntil;
 		// The foe it fights, lying awake on the ground, is not lost sight of for having been turned from: it knows where it lies.
 		const bool bKeptDown = Candidate == AITarget && IsKeptDown(Candidate) && FVector::Dist(OwnerLocation, GetBodyLocation(Candidate)) <= AIKeepDownFoeCm;
-		if ((Groups->GetRelation(Creature->GroupId, Candidate->GroupId) != EAedirRelation::Enemy && !bGrudge) || (!bKeptDown && !CanSeeTarget(Candidate) && !CanHearTarget(Candidate)))
+		// A foe right at hand is felt there, seen or not: one stepping in from the side or behind is not left to strike freely.
+		const double Raw = FVector::Dist(OwnerLocation, Candidate->GetActorLocation());
+		const double Scale = Creature->GetActorScale3D().X;
+		const bool bAtHand = Raw <= AIFeelFoeCm * Scale;
+		// Running off, it looks back over its shoulder: a foe in the open behind it within AIFleeWatchCm is still seen.
+		const bool bLookedBack = bAIFleeing && Raw <= AIFleeWatchCm * Scale && HasClearLineTo(Candidate);
+		if ((Groups->GetRelation(Creature->GroupId, Candidate->GroupId) != EAedirRelation::Enemy && !bGrudge) || (!bKeptDown && !bAtHand && !bLookedBack && !CanSeeTarget(Candidate) && !CanHearTarget(Candidate)))
 		{
 			continue;
 		}
@@ -6459,10 +6475,12 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 		const bool bDown = Candidate->Balance && (Candidate->Balance->IsRagdoll() || Candidate->Balance->IsGettingUp());
 		const bool bOut = Candidate->Stats && (Candidate->Stats->IsKnockedOut() || Candidate->Stats->IsDying());
 		double Distance = FVector::Dist(OwnerLocation, Candidate->GetActorLocation()) + (bDown ? AITargetDownExtraCm : 0.f) + (bOut ? AISenselessFoeExtraCm : 0.f);
-		// Each pairs off with a foe of its own and keeps to it; one striking it is not set aside for that.
+		// Each pairs off with a foe of its own and keeps to it; one striking it is not set aside for that, nor one come within
+		// striking reach: that one is fought whoever else fights it, the pairing counting less the nearer it is.
 		if (!bGrudge)
 		{
-			Distance += FoughtByFriends.FindRef(Candidate) * AIPairUpExtraCm;
+			const double Near = FMath::Clamp((Raw - AICloseFoeCm * Scale) / FMath::Max(AICloseFoeCm * Scale, 1.0), 0.0, 1.0);
+			Distance += FoughtByFriends.FindRef(Candidate) * AIPairUpExtraCm * Near;
 		}
 		if (Candidate == AITarget && !bOut)
 		{
@@ -6506,6 +6524,61 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 	}
 }
 
+bool UAedirCombatComponent::HasClearLineTo(const AAedirCreature* Target) const
+{
+	UWorld* World = GetWorld();
+	if (!World || !Creature || !Target)
+	{
+		return false;
+	}
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirCombatLookBack), false);
+	Params.AddIgnoredActor(Creature);
+	Params.AddIgnoredActor(Target);
+	FHitResult Hit;
+	return !World->LineTraceSingleByChannel(Hit, Creature->GetPawnViewLocation(), Target->GetPawnViewLocation(), ECC_Visibility, Params);
+}
+
+FVector UAedirCombatComponent::GetFleeWay(const FVector& From) const
+{
+	// Away from the one it runs from and from every friend of that one near enough to see, the nearer the more.
+	const FVector Here = Creature->GetActorLocation();
+	FVector Away = (Here - From).GetSafeNormal2D();
+	UWorld* World = GetWorld();
+	if (World && AITarget)
+	{
+		const double Watch = AIFleeWatchCm * Creature->GetActorScale3D().X;
+		for (TActorIterator<AAedirCreature> It(World); It; ++It)
+		{
+			const AAedirCreature* Other = *It;
+			if (Other == Creature || Other == AITarget || !AITarget->IsFriendOf(Other) || (Other->Stats && (Other->Stats->IsDead() || Other->Stats->IsKnockedOut())))
+			{
+				continue;
+			}
+			const FVector To = (Here - Other->GetActorLocation()) * FVector(1.0, 1.0, 0.0);
+			const double Apart = To.Size();
+			if (Apart > KINDA_SMALL_NUMBER && Apart < Watch && HasClearLineTo(Other))
+			{
+				Away += To / Apart * (1.0 - Apart / Watch);
+			}
+		}
+	}
+	return Away.IsNearlyZero() ? Creature->GetActorForwardVector() : Away.GetSafeNormal2D();
+}
+
+void UAedirCombatComponent::SetAIFleeing(bool bFleeing)
+{
+	if (bAIFleeing == bFleeing)
+	{
+		return;
+	}
+	bAIFleeing = bFleeing;
+	if (UAedirCharacterMovementComponent* Movement = Cast<UAedirCharacterMovementComponent>(Creature->GetCharacterMovement()))
+	{
+		Movement->SetRunStaminaShare(bFleeing ? AIFleeRunStaminaShare : 1.f);
+	}
+	UE_LOG(LogAedir, Log, TEXT("[NpcFlee] %s %s"), *Creature->GetName(), bFleeing ? TEXT("runs for it") : TEXT("stops running away"));
+}
+
 void UAedirCombatComponent::KeepAwayGivenUp(float DeltaTime)
 {
 	UWorld* World = GetWorld();
@@ -6519,12 +6592,14 @@ void UAedirCombatComponent::KeepAwayGivenUp(float DeltaTime)
 	if (Creature->Gesture && Creature->Gesture->IsFleeing())
 	{
 		const FVector Away = (Here - Creature->Gesture->GetFleeFrom()).GetSafeNormal2D();
+		SetAIFleeing(true);
 		Creature->SetWantsToRun(true);
 		Creature->TurnBodyTo(static_cast<float>(Away.Rotation().Yaw), DeltaTime, AedirAITurnSpeed);
 		Creature->AddMovementInput(Away, 1.f);
 		AIKeepingAway = nullptr;
 		return;
 	}
+	SetAIFleeing(false);
 	// Hands up, it keeps its distance: a foe on its feet coming too near, it backs away from, facing it.
 	const AAedirCreature* Nearest = nullptr;
 	double NearestCm = AISurrenderKeepAwayCm * Creature->GetActorScale3D().X;
@@ -7042,7 +7117,7 @@ void UAedirCombatComponent::ResolveKickSweep(const FVector& From, const FVector&
 			if (FootSpeed >= KickSoundMinSpeed)
 			{
 				const float SpeedShare = FMath::Clamp((FootSpeed - PunchSoundSpeedMin) / FMath::Max(PunchSoundSpeedMax - PunchSoundSpeedMin, 1.f), 0.f, 1.f);
-				UAedirSfxSubsystem::Play(this, EAedirSfx::PunchForearm, Hit.ImpactPoint, FMath::Lerp(PunchSoundLoudMin, PunchSoundLoudMax, SpeedShare), KickSoundTake);
+				UAedirSfxSubsystem::Play(this, EAedirSfx::PunchBody, Hit.ImpactPoint, FMath::Lerp(PunchSoundLoudMin, PunchSoundLoudMax, SpeedShare), SpeedShare);
 			}
 			UE_LOG(LogAedir, Log, TEXT("[Kick] %s kicks %s along at %.0f cm/s"), *Creature->GetName(), *GetNameSafe(Hit.GetActor()), FootSpeed);
 			bKickStruck = true;
@@ -7117,8 +7192,16 @@ void UAedirCombatComponent::ApplyKickImpact(AAedirCreature* Victim, const FHitRe
 	const float RelativeSpeed = FMath::Min(FMath::Max(0.f, static_cast<float>(FVector::DotProduct(FootVelocity - Victim->GetVelocity(), -Hit.ImpactNormal))), AedirKickMaxFootSpeed);
 	// Heard by how fast the foot went, even met glancing.
 	const float Heard = FMath::Max(RelativeSpeed, static_cast<float>((FootVelocity - Victim->GetVelocity()).Size()) * 0.6f);
-	ApplyBodyPartBlow(Victim, Hit, FootMotion, RelativeSpeed, Heard, KickBlowMassKg, KickPushShare, EAedirSfx::PunchForearm, KickSoundTake, TEXT("Kick"));
+	ApplyBodyPartBlow(Victim, Hit, FootMotion, RelativeSpeed, Heard, KickBlowMassKg, KickPushShare, EAedirSfx::PunchBody, -1.f, TEXT("Kick"));
 	OnKick.Broadcast(Victim);
+}
+
+EAedirSfx UAedirCombatComponent::FistSoundAt(FName Bone, EAedirBodyZone Zone)
+{
+	const FString StruckBone = Bone.ToString();
+	const bool bForearm = StruckBone.Contains(TEXT("lowerarm")) || StruckBone.StartsWith(TEXT("hand_")) || StruckBone.StartsWith(TEXT("thumb_"))
+		|| StruckBone.StartsWith(TEXT("index_")) || StruckBone.StartsWith(TEXT("middle_")) || StruckBone.StartsWith(TEXT("ring_")) || StruckBone.StartsWith(TEXT("pinky_"));
+	return Zone == EAedirBodyZone::Head ? EAedirSfx::PunchFace : bForearm ? EAedirSfx::PunchForearm : EAedirSfx::PunchBody;
 }
 
 void UAedirCombatComponent::ApplyBodyPartBlow(AAedirCreature* Victim, const FHitResult& Hit, const FVector& Motion, float RelativeSpeed, float SoundSpeed, float MassKg, float PushShare, EAedirSfx Sound, float SoundTake, const TCHAR* Label)
@@ -7132,7 +7215,10 @@ void UAedirCombatComponent::ApplyBodyPartBlow(AAedirCreature* Victim, const FHit
 	if (SoundSpeed >= KickSoundMinSpeed)
 	{
 		const float SpeedShare = FMath::Clamp((SoundSpeed - PunchSoundSpeedMin) / FMath::Max(PunchSoundSpeedMax - PunchSoundSpeedMin, 1.f), 0.f, 1.f);
-		UAedirSfxSubsystem::Play(this, Sound, Hit.ImpactPoint, FMath::Lerp(PunchSoundLoudMin, PunchSoundLoudMax, SpeedShare), SoundTake);
+		// With no take of its own (a kick) it sounds as a fist landing there would: on the face, on a forearm or hand, or on the
+		// rest of the body, the take the one of its speed.
+		const EAedirSfx Heard = SoundTake >= 0.f ? Sound : FistSoundAt(Bone, Zone);
+		UAedirSfxSubsystem::Play(this, Heard, Hit.ImpactPoint, FMath::Lerp(PunchSoundLoudMin, PunchSoundLoudMax, SpeedShare), SoundTake >= 0.f ? SoundTake : SpeedShare);
 	}
 	if (Creature->IsFriendOf(Victim))
 	{

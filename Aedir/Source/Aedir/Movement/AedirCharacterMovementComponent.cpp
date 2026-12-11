@@ -176,7 +176,7 @@ void UAedirCharacterMovementComponent::TickComponent(float DeltaTime, ELevelTick
 		return;
 	}
 
-	if (!Stats->ConsumeStamina(RunStaminaPerSecond * DeltaTime))
+	if (!Stats->ConsumeStamina(RunStaminaPerSecond * RunStaminaShare * DeltaTime))
 	{
 		bWantsToRun = false;
 	}

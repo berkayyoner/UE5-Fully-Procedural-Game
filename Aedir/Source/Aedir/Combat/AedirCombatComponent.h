@@ -393,6 +393,26 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
 	float AIFocusKeepCm = 300.f;
 
+	// A foe nearer than AICloseFoeCm is fought whoever else fights it: the pairing above counts nothing there, all of it from
+	// twice as far. One within AIFeelFoeCm is felt there even unseen and unheard.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AICloseFoeCm = 180.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AIFeelFoeCm = 140.f;
+
+	// Running away it looks back: a foe, or a friend of the foe, within AIFleeWatchCm with nothing between is seen behind it
+	// and it runs on. Afraid, a run costs it only AIFleeRunStaminaShare of the breath it would.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AIFleeWatchCm = 2500.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", ClampMax="1"))
+	float AIFleeRunStaminaShare = 0.3f;
+
+	// A friend standing beyond the foe within this many degrees of it, seen from here, does not hold back a blow.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", ClampMax="90", Units="Degrees"))
+	float AIFriendBehindFoeDegrees = 35.f;
+
 	// A foe lying senseless or dying counts as this much further off still: every foe still fighting comes first, and only
 	// with none left does it go back to the one it laid out.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
@@ -419,7 +439,7 @@ public:
 	float AIFistArcDegrees = 45.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", ClampMax="180", Units="deg"))
-	float AIWeaponArcDegrees = 110.f;
+	float AIWeaponArcDegrees = 70.f;
 
 	// Close in, now and then a hand takes hold of the one fought by an arm and holds on for a while, the other hand striking:
 	// tried every AIGrabEverySeconds, taken AIGrabChance of the time, held AIGrabHoldSeconds. Bare-handed either hand; with a
@@ -815,9 +835,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Kick", meta=(ClampMin="0", ClampMax="1"))
 	float KickFixedGroundNormal = 0.6f;
 
-	// Which take of the fist-on-forearm sound a kick that harms makes, by the share of the full speed it belongs to.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Kick", meta=(ClampMin="0", ClampMax="1"))
-	float KickSoundTake = 0.3f;
 
 	// At the end of its swing the foot is this far above the level 90 cm below the hip, with the view level; looking up
 	// lifts it up to KickMaxLiftCm more.
@@ -1175,6 +1192,8 @@ private:
 	void OnRep_HeadbuttCount();
 	// A blow of some part of the body (a foot, the head) landing on another, as a fist does: by how fast it came in where it
 	// met it, with that much weight behind it, heard as that take of that sound.
+	// The fist sound for a blow landing on this bone: the face, a forearm or hand, or the rest of the body.
+	static EAedirSfx FistSoundAt(FName Bone, EAedirBodyZone Zone);
 	void ApplyBodyPartBlow(AAedirCreature* Victim, const FHitResult& Hit, const FVector& Motion, float Speed, float SoundSpeed, float MassKg, float PushShare, EAedirSfx Sound, float SoundTake, const TCHAR* Label);
 
 	bool CanStartKick() const;
@@ -1428,6 +1447,11 @@ private:
 	// Resting, it has the breath to strike a foe who has come within reach.
 	bool CanAIStrikeWhileResting() const;
 	bool bAIStandAside = false;
+	// Running away from its foes now (disarmed, maimed or given up).
+	bool bAIFleeing = false;
+	void SetAIFleeing(bool bFleeing);
+	bool HasClearLineTo(const AAedirCreature* Target) const;
+	FVector GetFleeWay(const FVector& From) const;
 	bool bAIResting = false;
 	// A friend stands where a blow would go this frame: none is thrown.
 	bool bAIFriendInWay = false;

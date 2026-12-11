@@ -165,6 +165,11 @@ public:
 	UPROPERTY(EditAnywhere, Category="Aedir|Wounds", meta=(ClampMin="0.5"))
 	float PunctureBloodRadiusCm = 1.5f;
 
+	// An edge touching the skin slower than this (cm/s) does not cut it: a light touch of a blade only presses, as a blunt
+	// thing does, and is counted as such.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds", meta=(ClampMin="0", Units="cm/s"))
+	float EdgeCutLeastSpeed = 420.f;
+
 	UPROPERTY(EditAnywhere, Category="Aedir|Wounds|Blunt")
 	float BluntBruiseJoules = 90.f;
 

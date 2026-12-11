@@ -448,6 +448,10 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		Wound(Player, Args);
 	}
+	else if (Command == TEXT("ClutchTest"))
+	{
+		ClutchTest(Player, Args);
+	}
 	else if (Command == TEXT("BloodTest"))
 	{
 		BloodTest(Player, Args);
@@ -1204,6 +1208,111 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(bOpened ? FString::Printf(TEXT("%s wound on %s"), *TypeToken, *Bone.ToString()) : TEXT("The wound was not created"));
 }
 
+void UAedirDevTools::ClutchTest(AAedirPlayerCharacter* Player, const FString& Args)
+{
+	// ClutchTest <place> [joules=<n>] [nearest|selected]: an open, bleeding cut on that place of the body, to watch a hand go
+	// to it and hold it. Places: head, face, ear_l, ear_r, backhead, neck, throat, shoulder_l, shoulder_r, upperarm_l,
+	// upperarm_r, forearm_l, forearm_r, hand_l, hand_r, chest, belly, side_l, side_r, back, thigh_l, thigh_r, calf_l, calf_r.
+	struct FAedirClutchPlace
+	{
+		const TCHAR* Name;
+		const TCHAR* Bone;
+		FVector From;
+	};
+	static const FAedirClutchPlace Places[] = {
+		{ TEXT("head"), TEXT("head"), FVector(1.0, 0.0, 0.4) },
+		{ TEXT("face"), TEXT("head"), FVector(1.0, 0.0, 0.0) },
+		{ TEXT("ear_l"), TEXT("head"), FVector(0.0, -1.0, 0.0) },
+		{ TEXT("ear_r"), TEXT("head"), FVector(0.0, 1.0, 0.0) },
+		{ TEXT("backhead"), TEXT("head"), FVector(-1.0, 0.0, 0.2) },
+		{ TEXT("neck"), TEXT("neck_01"), FVector(0.0, 1.0, 0.0) },
+		{ TEXT("throat"), TEXT("neck_01"), FVector(1.0, 0.0, 0.0) },
+		{ TEXT("shoulder_l"), TEXT("clavicle_l"), FVector(0.0, -0.5, 1.0) },
+		{ TEXT("shoulder_r"), TEXT("clavicle_r"), FVector(0.0, 0.5, 1.0) },
+		{ TEXT("upperarm_l"), TEXT("upperarm_l"), FVector(0.0, -1.0, 0.0) },
+		{ TEXT("upperarm_r"), TEXT("upperarm_r"), FVector(0.0, 1.0, 0.0) },
+		{ TEXT("forearm_l"), TEXT("lowerarm_l"), FVector(0.0, -1.0, 0.3) },
+		{ TEXT("forearm_r"), TEXT("lowerarm_r"), FVector(0.0, 1.0, 0.3) },
+		{ TEXT("hand_l"), TEXT("hand_l"), FVector(0.0, -1.0, 0.5) },
+		{ TEXT("hand_r"), TEXT("hand_r"), FVector(0.0, 1.0, 0.5) },
+		{ TEXT("chest"), TEXT("spine_04"), FVector(1.0, 0.0, 0.0) },
+		{ TEXT("belly"), TEXT("spine_02"), FVector(1.0, 0.0, 0.0) },
+		{ TEXT("side_l"), TEXT("spine_02"), FVector(0.0, -1.0, 0.0) },
+		{ TEXT("side_r"), TEXT("spine_02"), FVector(0.0, 1.0, 0.0) },
+		{ TEXT("back"), TEXT("spine_03"), FVector(-1.0, 0.0, 0.0) },
+		{ TEXT("thigh_l"), TEXT("thigh_l"), FVector(1.0, -0.3, 0.0) },
+		{ TEXT("thigh_r"), TEXT("thigh_r"), FVector(1.0, 0.3, 0.0) },
+		{ TEXT("calf_l"), TEXT("calf_l"), FVector(1.0, -0.3, 0.0) },
+		{ TEXT("calf_r"), TEXT("calf_r"), FVector(1.0, 0.3, 0.0) },
+	};
+	const TArray<FString> Tokens = DevToolsTokens(Args);
+	const FAedirClutchPlace* Place = nullptr;
+	float Joules = 90.f;
+	AAedirCreature* Target = Player;
+	for (const FString& Token : Tokens)
+	{
+		if (Token.StartsWith(TEXT("joules=")))
+		{
+			Joules = FMath::Max(FCString::Atof(*Token.RightChop(7)), 1.f);
+			continue;
+		}
+		if (DevToolsIsToken(Token, TEXT("selected")))
+		{
+			Target = Cast<AAedirCreature>(Player->GetConsoleSelection());
+			continue;
+		}
+		if (DevToolsIsToken(Token, TEXT("nearest")))
+		{
+			Target = nullptr;
+			for (TActorIterator<AAedirCreature> It(Player->GetWorld()); It; ++It)
+			{
+				if (*It != Player && !(It->Stats && It->Stats->IsDead()) && (!Target || FVector::DistSquared(It->GetActorLocation(), Player->GetActorLocation()) < FVector::DistSquared(Target->GetActorLocation(), Player->GetActorLocation())))
+				{
+					Target = *It;
+				}
+			}
+			continue;
+		}
+		for (const FAedirClutchPlace& Each : Places)
+		{
+			if (Token.Equals(Each.Name, ESearchCase::IgnoreCase))
+			{
+				Place = &Each;
+			}
+		}
+	}
+	if (!Place)
+	{
+		FString Names;
+		for (const FAedirClutchPlace& Each : Places)
+		{
+			Names += FString(Each.Name) + TEXT(" ");
+		}
+		DevToolsReport(FString::Printf(TEXT("Usage: ClutchTest <place> [joules=90] [nearest|selected]. Places: %s"), *Names));
+		return;
+	}
+	USkeletalMeshComponent* BodyMesh = Target ? Target->GetMesh() : nullptr;
+	const FName Bone(Place->Bone);
+	if (!BodyMesh || !Target->Wounds || BodyMesh->GetBoneIndex(Bone) == INDEX_NONE)
+	{
+		DevToolsReport(FString::Printf(TEXT("No body with a bone %s to wound"), Place->Bone));
+		return;
+	}
+	// On the skin of that side of the bone, found by a line in from outside the body.
+	const FVector Normal = Target->GetActorTransform().TransformVectorNoScale(Place->From.GetSafeNormal());
+	FVector Location = BodyMesh->GetBoneLocation(Bone);
+	FHitResult Skin;
+	if (BodyMesh->LineTraceComponent(Skin, Location + Normal * 40.f, Location, FCollisionQueryParams(SCENE_QUERY_STAT(AedirDevClutch), false)))
+	{
+		Location = Skin.ImpactPoint;
+	}
+	const bool bOpened = Target->Wounds->AddWound(Bone, Location, Normal, EAedirDamageType::Slash, Joules, 0.f, Normal);
+	const int32 Count = Target->Wounds->ActiveWounds.Num();
+	const float Severity = bOpened && Count > 0 ? Target->Wounds->ActiveWounds.Last().GetSeverity() : 0.f;
+	DevToolsReport(bOpened ? FString::Printf(TEXT("A bleeding cut on %s's %s (%s), severity %.2f: watch a hand go to it (aedir.ClutchWatch 1 logs it)"), *Target->GetName(), Place->Name, Place->Bone, Severity)
+		: FString::Printf(TEXT("No wound opened on %s's %s"), *Target->GetName(), Place->Name));
+}
+
 void UAedirDevTools::BloodTest(AAedirPlayerCharacter* Player, const FString& Args)
 {
 	UWorld* World = Player->GetWorld();
@@ -1257,6 +1366,7 @@ void UAedirDevTools::Help(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(TEXT("  ChooseRace <Human|Elf|DarkElf|Dwarf>: change the player's race and starting stats"));
 	DevToolsReport(TEXT("  CharacterCreation: open the race picker (console command on the player)"));
 	DevToolsReport(TEXT("  Wound <Bruise|Cut|Puncture> [bone=upperarm_l]"));
+	DevToolsReport(TEXT("  ClutchTest <head|face|ear_l|ear_r|backhead|neck|throat|shoulder_l|...|thigh_r|calf_r> [joules=90] [nearest|selected]"));
 	DevToolsReport(TEXT("  BloodTest: blood spray in front of the player"));
 	DevToolsReport(TEXT("  DebugBody: toggle centre of mass, support margin and hand drawing"));
 	DevToolsReport(TEXT("  SetStat <Strength|Athletism|Health|Blood|Stamina|Mana> <value>: change a stat to see how the body reacts"));

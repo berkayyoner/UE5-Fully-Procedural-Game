@@ -307,6 +307,9 @@ public:
 	// A weapon of steel (not a wooden club, staff, cudgel or stick).
 	bool IsSteelWeapon() const;
 
+	// How long since a hand last let go of it (a very long time if none ever held it).
+	double GetSecondsSinceReleased() const;
+
 	// Loose steel losing more than DropSoundLeastSpeedCm at once as it comes down rings, loudest from DropSoundFullSpeedCm,
 	// at most once every DropSoundEverySeconds.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0", Units="cm/s"))

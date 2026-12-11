@@ -1302,6 +1302,12 @@ void AAedirItemActor::ApplyItemMass()
 	}
 }
 
+double AAedirItemActor::GetSecondsSinceReleased() const
+{
+	const UWorld* World = GetWorld();
+	return World ? World->GetTimeSeconds() - LastReleaseTime : 1000.0;
+}
+
 FVector AAedirItemActor::GetRootScale() const
 {
 	const UAedirItemBodyComponent* Body = Cast<UAedirItemBodyComponent>(Mesh);

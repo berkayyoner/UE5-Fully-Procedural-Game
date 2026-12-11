@@ -606,6 +606,11 @@ public:
 	UFUNCTION(Exec)
 	void ElbowCheck(const FString& CheckArgs);
 
+	// ClutchTest <place> [joules=90] [nearest|selected]: a bleeding cut on the head, an ear, the neck, a shoulder and so on,
+	// to watch a hand go to it and hold it (ClutchTest alone lists the places).
+	UFUNCTION(Exec)
+	void ClutchTest(const FString& TestArgs);
+
 	// MenuRow <name>: opens the pause menu if it is closed and picks the row starting with that name, for screenshots.
 	UFUNCTION(Exec)
 	void MenuRow(const FString& RowName);

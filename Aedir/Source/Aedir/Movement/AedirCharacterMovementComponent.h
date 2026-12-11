@@ -119,6 +119,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category="Aedir|Movement")
 	void SetWantsToRun(bool bNewWantsToRun);
+	// The share of RunStaminaPerSecond a run costs now (less for one running for its life).
+	void SetRunStaminaShare(float Share) { RunStaminaShare = FMath::Clamp(Share, 0.f, 1.f); }
+	float RunStaminaShare = 1.f;
 
 	UFUNCTION(BlueprintCallable, Category="Aedir|Movement")
 	void SetWantsFightStance(bool bNewWantsFightStance);

@@ -952,3 +952,12 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - Blade aim slower (5.5 Hz, 5 fields/s, two-hand 1.0) and limited in acceleration (BladeAimMaxAccel, TwoHandAccelShare) so a swing has weight and runs on.
 - Loose steel touching a body makes no drop ring, and a worn or carried item is not struck as steel on steel.
 - Bloody and wet footprints fade step by step into plain ones (BloodFadeShowScale, BloodFadeGoneShare).
+- Down but awake, the legs keep only DownAwakeLegShare of the body's strength and a broken leg stays weak on the ground too, so a fall no longer straightens the legs and pushes the body along (aedir.DownLegLog measures it).
+- ClutchTest <place> dev command opens a bleeding cut on the head, an ear, the neck, a shoulder, an arm, the trunk or a leg to watch a hand go to it.
+- Kicks sound as a fist landing on that place would (face, forearm or body), the take chosen by the foot's speed.
+- The joint guard leaves elbows and knees alone on a limb broken at or above the joint or cut off.
+- An edge touching skin slower than EdgeCutLeastSpeed (420 cm/s) presses as a blunt blow instead of cutting; glancing cuts need 30 J.
+- Blade aim brought back up between the old and the slow settings (6.5 Hz, 6 fields/s, acceleration 48, two-hand 1.1).
+- NPCs leave a dropped item lying 2-3.5 s (DroppedItemWaitSeconds) before going to take it.
+- NPC foe choice: a foe within AICloseFoeCm is fought whoever else fights it, one within AIFeelFoeCm is sensed unseen, and a friend standing beyond the foe or outside a 70 degree arc no longer holds a blow back.
+- Fleeing NPCs look back for their foe and its friends within AIFleeWatchCm, run away from all of them, and run on a third of the breath while afraid.

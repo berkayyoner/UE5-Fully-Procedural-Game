@@ -333,6 +333,11 @@ float UAedirWoundComponent::ComputeAge01(EAedirWoundType Type, float Severity, f
 
 bool UAedirWoundComponent::AddWound(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirDamageType DamageType, float EnergyJoules, float ArmorProtection, const FVector& SprayDirection, float SpeedCmPerSec)
 {
+	// An edge laid on slower than EdgeCutLeastSpeed does not open the skin: it presses on it as a blunt thing would.
+	if (DamageType == EAedirDamageType::Slash && SpeedCmPerSec >= 0.f && SpeedCmPerSec < EdgeCutLeastSpeed)
+	{
+		return AddWound(Bone, WorldLocation, WorldNormal, EAedirDamageType::Blunt, EnergyJoules, ArmorProtection, SprayDirection, SpeedCmPerSec);
+	}
 	if (!IsAuthoritative() || !ShouldCreateWound(DamageType, EnergyJoules, ArmorProtection))
 	{
 		return false;
@@ -393,7 +398,7 @@ float UAedirWoundComponent::GetBluntWear(FName Bone) const
 bool UAedirWoundComponent::AddSlice(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, float Severity, const FVector& SprayDirection, float SpeedCmPerSec)
 {
 	USkeletalMeshComponent* Mesh = GetBodyMesh();
-	if (!IsAuthoritative() || !Mesh || Severity <= 0.f)
+	if (!IsAuthoritative() || !Mesh || Severity <= 0.f || (SpeedCmPerSec >= 0.f && SpeedCmPerSec < EdgeCutLeastSpeed))
 	{
 		return false;
 	}
