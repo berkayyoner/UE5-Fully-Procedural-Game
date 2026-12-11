@@ -95,6 +95,22 @@ namespace
 	// standing on it seems sunk in.
 	constexpr float TestDisplacementCm = 14.f;
 	constexpr float TestDisplacementCenter = 0.35f;
+	// The ground's heights fade out once their full height covers fewer than this many pixels on screen, and are gone at
+	// the second: about 35 m and 130 m away at 1080p. Past that the pebbles cannot be told from the flat ground, and the
+	// tessellation they need is the dearest part of the ground's drawing.
+	constexpr float TestDisplacementFadeStartPixels = 4.f;
+	constexpr float TestDisplacementFadeEndPixels = 1.f;
+
+	// Turns on the ground heights' fade in the distance. The switch is private to the material, so it is set by its name.
+	void TestFadeDisplacement(UMaterial* Material)
+	{
+		if (FBoolProperty* Switch = FindFProperty<FBoolProperty>(UMaterial::StaticClass(), TEXT("bEnableDisplacementFade")))
+		{
+			Switch->SetPropertyValue_InContainer(Material, true);
+		}
+		Material->DisplacementFadeRange.StartSizePixels = TestDisplacementFadeStartPixels;
+		Material->DisplacementFadeRange.EndSizePixels = TestDisplacementFadeEndPixels;
+	}
 
 	template <typename TExpression>
 	TExpression* TestNode(UMaterial* Material, int32 X, int32 Y)
@@ -344,6 +360,7 @@ return outColor;
 	// Displacement is in the landscape's own space, which its actor scales up a hundredfold.
 	Material->DisplacementScaling.Magnitude = TestDisplacementCm / TestScaleZ;
 	Material->DisplacementScaling.Center = TestDisplacementCenter;
+	TestFadeDisplacement(Material);
 	Material->bUsedWithNanite = true;
 	UMaterialEditingLibrary::RecompileMaterial(Material);
 	Material->MarkPackageDirty();
@@ -423,10 +440,11 @@ void AedirTestMap::FixLandscapeDisplacement(TArray<UPackage*>& ToSave)
 	}
 	Material->DisplacementScaling.Magnitude = TestDisplacementCm / TestScaleZ;
 	Material->DisplacementScaling.Center = TestDisplacementCenter;
+	TestFadeDisplacement(Material);
 	UMaterialEditingLibrary::RecompileMaterial(Material);
 	Material->MarkPackageDirty();
 	ToSave.Add(Material->GetPackage());
-	UE_LOG(LogAedirEditor, Display, TEXT("Ground heights: %.1f cm in all, the collision ground %.2f of the way up."), TestDisplacementCm, TestDisplacementCenter);
+	UE_LOG(LogAedirEditor, Display, TEXT("Ground heights: %.1f cm in all, the collision ground %.2f of the way up, fading from %.1f to %.1f pixels."), TestDisplacementCm, TestDisplacementCenter, TestDisplacementFadeStartPixels, TestDisplacementFadeEndPixels);
 }
 
 namespace

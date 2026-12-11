@@ -970,3 +970,4 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - ScaleCheck [watch] dev command lists physics shapes placed with a scale in their bodies, to find what sets off the physics' scale complaint.
 - Fires light no further than 18 times their flame height (a campfire 9.9 m instead of 22 m), are put out beyond 50 m, by day when too dim to see, and cast no shadows through the fog.
 - HitMe nearest strikes the nearest living body with a balance, as Knockdown nearest finds it.
+- The ground's Nanite heights fade out once their full height is under 4 pixels on screen and are gone at 1 pixel, so far ground is not tessellated (AedirContent -Only=GroundHeight sets it on M_AedirLandscape).
