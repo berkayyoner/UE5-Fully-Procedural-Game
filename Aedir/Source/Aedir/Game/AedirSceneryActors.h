@@ -26,6 +26,25 @@ public:
 
 	virtual void Tick(float DeltaSeconds) override;
 
+	// How far the fire's light reaches: this many times its flames' height, at least LightLeastReachCm (cm). Each pixel in
+	// reach pays for the light and its shadow, and past a few metres a fire this size adds next to nothing.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	float LightReachPerFlameHeight = 18.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	float LightLeastReachCm = 700.f;
+
+	// Seen from further than this (cm) the light is put out, fading over LightFadeRangeCm before it: the flames still glow.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	float LightDrawDistanceCm = 5000.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	float LightFadeRangeCm = 1500.f;
+
+	// Dimmer than this (candelas, by day) the light is off altogether, its shadow with it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	float LightOffBelowCandelas = 30.f;
+
 protected:
 	virtual void BeginPlay() override;
 

@@ -1,4 +1,7 @@
 #include "Dev/AedirDevTools.h"
+#include "Chaos/ImplicitObject.h"
+#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
+#include "UObject/UObjectIterator.h"
 #include "Physics/AedirBodyControlComponent.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/PhysicsSettings.h"
@@ -452,6 +455,10 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		ClutchTest(Player, Args);
 	}
+	else if (Command == TEXT("ScaleCheck"))
+	{
+		ScaleCheck(Player, Args);
+	}
 	else if (Command == TEXT("BloodTest"))
 	{
 		BloodTest(Player, Args);
@@ -560,10 +567,11 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 		if (Tokens.IsValidIndex(4) && Tokens[4] == TEXT("nearest"))
 		{
 			double Best = TNumericLimits<double>::Max();
-			for (TActorIterator<AAedirNpc> It(Player->GetWorld()); It; ++It)
+			// Anybody else alive with a body that keeps its balance, as Knockdown nearest finds them.
+			for (TActorIterator<AAedirCreature> It(Player->GetWorld()); It; ++It)
 			{
 				const double Dist = FVector::DistSquared(It->GetActorLocation(), Player->GetActorLocation());
-				if (It->Stats && !It->Stats->IsDead() && Dist < Best)
+				if (*It != Player && It->Balance && !(It->Stats && It->Stats->IsDead()) && Dist < Best)
 				{
 					Best = Dist;
 					Target = *It;
@@ -1208,6 +1216,77 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(bOpened ? FString::Printf(TEXT("%s wound on %s"), *TypeToken, *Bone.ToString()) : TEXT("The wound was not created"));
 }
 
+namespace
+{
+	// Every shape of every body in the world whose place in its body carries a scale, each reported once into Seen.
+	int32 DevToolsFindScaledShapes(UWorld* World, TSet<FString>& Seen)
+	{
+		int32 Found = 0;
+		for (TObjectIterator<UPrimitiveComponent> It; It; ++It)
+		{
+			UPrimitiveComponent* Component = *It;
+			if (!Component || Component->GetWorld() != World || !Component->IsRegistered())
+			{
+				continue;
+			}
+			TArray<FBodyInstance*> Bodies;
+			if (USkeletalMeshComponent* Skeletal = Cast<USkeletalMeshComponent>(Component))
+			{
+				Bodies.Append(Skeletal->Bodies);
+			}
+			else
+			{
+				Bodies.Add(Component->GetBodyInstance());
+			}
+			for (FBodyInstance* Body : Bodies)
+			{
+				FPhysicsActorHandle Handle = Body && Body->IsValidBodyInstance() ? Body->GetPhysicsActor() : nullptr;
+				const Chaos::FImplicitObject* Geometry = Handle ? Handle->GetGameThreadAPI().GetGeometry() : nullptr;
+				if (!Geometry)
+				{
+					continue;
+				}
+				Geometry->VisitLeafObjects([&](const Chaos::FImplicitObject* Leaf, const Chaos::FRigidTransform3& Transform, int32, int32, int32 LeafIndex)
+				{
+					const Chaos::FVec3 Scale = Transform.GetScale3D();
+					if (Scale.Equals(Chaos::FVec3(1), 1.e-4))
+					{
+						return;
+					}
+					const FString Key = FString::Printf(TEXT("%s/%s/%s/%d"), *GetNameSafe(Component->GetOwner()), *Component->GetName(), Body->GetBodySetup() ? *Body->GetBodySetup()->BoneName.ToString() : TEXT("-"), LeafIndex);
+					if (Seen.Contains(Key))
+					{
+						return;
+					}
+					Seen.Add(Key);
+					++Found;
+					const FString Report = FString::Printf(TEXT("[ScaleCheck] %s: shape %d (%s) placed at scale %s, %s, welded %d, simulating %d"), *Key, LeafIndex,
+						*Chaos::GetImplicitObjectTypeName(Leaf->GetType()).ToString(), *FVector(Scale).ToCompactString(), *Component->GetCollisionProfileName().ToString(),
+						Body->WeldParent ? 1 : 0, Body->IsInstanceSimulatingPhysics() ? 1 : 0);
+					DevToolsReport(Report);
+				});
+			}
+		}
+		return Found;
+	}
+}
+
+void UAedirDevTools::ScaleCheck(AAedirPlayerCharacter* Player, const FString& Args)
+{
+	// ScaleCheck [watch]: the physics shapes placed with a scale in their bodies, once or each second from now on.
+	TSharedRef<TSet<FString>> Seen = MakeShared<TSet<FString>>();
+	const int32 Found = DevToolsFindScaledShapes(Player->GetWorld(), *Seen);
+	DevToolsReport(FString::Printf(TEXT("[ScaleCheck] %d shapes placed with a scale"), Found));
+	if (Args.TrimStartAndEnd().Equals(TEXT("watch"), ESearchCase::IgnoreCase))
+	{
+		FTimerHandle Handle;
+		Player->GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Player, [Player, Seen]()
+		{
+			DevToolsFindScaledShapes(Player->GetWorld(), *Seen);
+		}), 1.f, true);
+	}
+}
+
 void UAedirDevTools::ClutchTest(AAedirPlayerCharacter* Player, const FString& Args)
 {
 	// ClutchTest <place> [joules=<n>] [nearest|selected]: an open, bleeding cut on that place of the body, to watch a hand go
@@ -1367,6 +1446,7 @@ void UAedirDevTools::Help(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(TEXT("  CharacterCreation: open the race picker (console command on the player)"));
 	DevToolsReport(TEXT("  Wound <Bruise|Cut|Puncture> [bone=upperarm_l]"));
 	DevToolsReport(TEXT("  ClutchTest <head|face|ear_l|ear_r|backhead|neck|throat|shoulder_l|...|thigh_r|calf_r> [joules=90] [nearest|selected]"));
+	DevToolsReport(TEXT("  ScaleCheck [watch]: list physics shapes placed with a scale in their bodies (the physics' scale complaints); watch keeps checking each second"));
 	DevToolsReport(TEXT("  BloodTest: blood spray in front of the player"));
 	DevToolsReport(TEXT("  DebugBody: toggle centre of mass, support margin and hand drawing"));
 	DevToolsReport(TEXT("  SetStat <Strength|Athletism|Health|Blood|Stamina|Mana> <value>: change a stat to see how the body reacts"));

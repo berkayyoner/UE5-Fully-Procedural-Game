@@ -356,6 +356,17 @@ void UAedirBodyControlComponent::SetDownAwake(float Share, float ArmShare)
 	}
 }
 
+void UAedirBodyControlComponent::SetLegSlack(float Share)
+{
+	const float Clamped = FMath::Clamp(Share, 0.f, 1.f);
+	if (!FMath::IsNearlyEqual(LegSlack, Clamped, 0.02f) || (Clamped <= 0.f && LegSlack > 0.f))
+	{
+		LegSlack = Clamped;
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
 void UAedirBodyControlComponent::SetFaint(float BodyWeight, float LegWeight, float Tone)
 {
 	const float Body = FMath::Clamp(BodyWeight, 0.f, 1.f);
@@ -926,7 +937,8 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	const float Limp = bLimp ? FMath::Lerp(LimpBase, FMath::Max(FaintTone, LimpBase), FaintBodyWeight) : LimpBase;
 	// Down but awake, the legs keep less still: pulled to the pose as hard as the trunk, they straightened out as the body came
 	// down and pushed it along the ground and off it.
-	const float LegBase = bDead ? DeadNow : FMath::Lerp(LimpShare, 1.f, Awake * DownAwakeLegShare);
+	// Just knocked down they are slacker still for a moment (LegSlack), as a senseless body's.
+	const float LegBase = bDead ? DeadNow : FMath::Lerp(FMath::Lerp(LimpShare, 1.f, Awake * DownAwakeLegShare), LimpShare, LegSlack);
 	const float LegLimp = bLimp ? FMath::Lerp(LegBase, FMath::Max(FaintTone, LegBase), FaintLegWeight) : LimpBase;
 	const float Hauled = bLimp && !bDead ? Hoist : 0.f;
 	// Just hauled up, the muscles come from the strength they lifted with to all of it (HoldEase), taking the body into the

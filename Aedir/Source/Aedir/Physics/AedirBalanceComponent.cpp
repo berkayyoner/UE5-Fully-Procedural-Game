@@ -875,6 +875,8 @@ void UAedirBalanceComponent::UpdateDownMuscles(float DeltaTime)
 	const float ArmLoose = FMath::Lerp(Loose, 1.f, FallLooseArmKeep);
 	const float Share = FMath::Lerp(DownAwakeMotorShare * Loose, 1.f, Tense);
 	const float Senses = Breath * (1.f - 0.6f * GetDazeFactor()) * GetWakeStrength() * GetBloodStrength();
+	KnockLegSlackLeft = FMath::Max(KnockLegSlackLeft - DeltaTime, 0.f);
+	BodyControl->SetLegSlack(bIsRagdoll ? FMath::SmoothStep(0.f, 1.f, KnockLegSlackLeft / FMath::Max(KnockLegSlackSeconds, 0.05f)) : 0.f);
 	BodyControl->SetDownAwake(bSenseless ? 0.f : Share * Senses, bSenseless ? 0.f : FMath::Lerp(DownAwakeArmShare * ArmLoose, 1.f, Tense) * Senses);
 	BodyControl->SetHoistFreeArm(bHoisting ? HoistFreeHand : -1);
 	// Just gone out on its feet the muscles let go over a moment, the way the faint has them.
@@ -1495,6 +1497,9 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 		{
 			GetUpLift = 0.f;
 			StopHoist(TEXT("knocked down"));
+			// It lets go at once, the legs first: tightening down over HoistTenseSeconds, they pushed the broken crouch straight.
+			HoistTense = 0.f;
+			KnockLegSlackLeft = KnockLegSlackSeconds;
 		}
 		else
 		{
@@ -2573,6 +2578,8 @@ void UAedirBalanceComponent::EnterRagdoll(float MinimumSeconds)
 {
 	const UWorld* World = GetWorld();
 	bIsRagdoll = true;
+	// However it went over, the legs let go first and only then take up their lying strength.
+	KnockLegSlackLeft = KnockLegSlackSeconds;
 	RagdollStartTime = World ? World->GetTimeSeconds() : 0.0;
 	CurrentRagdollMinSeconds = MinimumSeconds;
 	SetRagdollPresentation(true);

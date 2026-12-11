@@ -149,6 +149,8 @@ public:
 	float LockOnTurnSpeed = 7.f;
 
 	TWeakObjectPtr<class AAedirCreature> LockOnTarget;
+	// The part of the one locked on to the view holds on: the bone nearest the middle of the view when the lock was taken.
+	FName LockOnBone;
 	// The place looked at on a target lying down, followed smoothly, and the one it belongs to.
 	FVector LockOnDownAim = FVector::ZeroVector;
 	TWeakObjectPtr<class AAedirCreature> LockOnDownAimOf;
@@ -610,6 +612,11 @@ public:
 	// to watch a hand go to it and hold it (ClutchTest alone lists the places).
 	UFUNCTION(Exec)
 	void ClutchTest(const FString& TestArgs);
+
+	// ScaleCheck [watch]: lists every physics shape whose place in its body is scaled (the physics wants those unscaled and
+	// complains when one touches the ground or a mesh); watch checks again each second and reports the new ones.
+	UFUNCTION(Exec)
+	void ScaleCheck(const FString& CheckArgs);
 
 	// MenuRow <name>: opens the pause menu if it is closed and picks the row starting with that name, for screenshots.
 	UFUNCTION(Exec)
@@ -1294,6 +1301,8 @@ private:
 	void UpdateLockOn(float DeltaSeconds);
 	// The nearest creature to where the view looks, within this far of it (the lock's own cone if none given).
 	class AAedirCreature* FindLockOnTarget(float ConeDegrees = 0.f) const;
+	// The bone of Target nearest the middle of the view (of those a lock can hold), NAME_None when it has none of them.
+	FName FindLockOnBone(const class AAedirCreature* Target) const;
 	void HandleThrustPressed();
 	void HandleThrustReleased();
 

@@ -278,6 +278,19 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		const float W = UE_TWO_PI * FMath::Max(Hz, 0.5f);
 		const int32 Steps = FMath::Clamp(FMath::CeilToInt(DeltaTime * W / 0.25f), 1, 32);
 		const float Step = DeltaTime / Steps;
+		// Swung in both hands the blade runs on round past the end of the mouse's field before the arms bring it back.
+		const double RunOn = 1.0 + (bBladeHeld ? FMath::Max(TwoHandRunOnShare, 0.f) * GripAlpha : 0.f);
+		// The ends of the field the arms may go to: one arm alone no further across than its mouse may go.
+		const double XLow = AcrossMin * RunOn;
+		const double XHigh = AcrossMax * RunOn;
+		// How hard the arms can stop at an end: a blade by its weight, a fist on its spring.
+		const double EdgeBrake = MostAccel > 0.f ? MostAccel * FMath::Max(BladeEdgeBrakeShare, 0.1f) * FMath::Lerp(1.f, TiredSpeedShare, Tired) : W * W;
+		// Going out towards an end no faster than it can stop by it.
+		const auto Brake = [EdgeBrake](double& Speed, double Now, double Low, double High)
+		{
+			Speed = FMath::Min(Speed, FMath::Sqrt(2.0 * EdgeBrake * FMath::Max(High - Now, 0.0)));
+			Speed = FMath::Max(Speed, -FMath::Sqrt(2.0 * EdgeBrake * FMath::Max(Now - Low, 0.0)));
+		};
 		for (int32 Index = 0; Index < Steps; ++Index)
 		{
 			// A blade's weight is felt as how fast it can be got going or stopped: no faster than MostAccel either way, so it
@@ -292,12 +305,21 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			{
 				AimSpeed = AimSpeed.GetClampedToMaxSize(MostSpeed * FMath::Lerp(1.f, TiredSpeedShare, Tired));
 			}
+			Brake(AimSpeed.X, Aim.X, XLow, XHigh);
+			Brake(AimSpeed.Y, Aim.Y, -1.0, 1.0);
 			Aim += AimSpeed * Step;
+			// At an end it stops there, its speed that way spent, rather than pressing on into it.
+			if (Aim.X <= XLow || Aim.X >= XHigh)
+			{
+				Aim.X = FMath::Clamp(Aim.X, XLow, XHigh);
+				AimSpeed.X = 0.0;
+			}
+			if (FMath::Abs(Aim.Y) >= 1.0)
+			{
+				Aim.Y = FMath::Clamp(Aim.Y, -1.0, 1.0);
+				AimSpeed.Y = 0.0;
+			}
 		}
-		// Swung in both hands the blade runs on round past the end of the mouse's field before the arms bring it back.
-		const double RunOn = 1.0 + (bBladeHeld ? FMath::Max(TwoHandRunOnShare, 0.f) * GripAlpha : 0.f);
-		Aim.X = FMath::Clamp(Aim.X, -RunOn, RunOn);
-		Aim.Y = FMath::Clamp(Aim.Y, -1.0, 1.0);
 	}
 	PendingMouse = FVector2D::ZeroVector;
 	if (!bSteering)

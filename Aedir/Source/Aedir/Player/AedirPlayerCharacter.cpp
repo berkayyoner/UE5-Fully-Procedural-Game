@@ -1122,6 +1122,39 @@ AAedirCreature* AAedirPlayerCharacter::FindLockOnTarget(float ConeDegrees) const
 	return Best;
 }
 
+FName AAedirPlayerCharacter::FindLockOnBone(const AAedirCreature* Target) const
+{
+	const APlayerController* PlayerController = Cast<APlayerController>(GetController());
+	const USkeletalMeshComponent* TargetMesh = Target ? Target->GetMesh() : nullptr;
+	if (!PlayerController || !TargetMesh)
+	{
+		return NAME_None;
+	}
+	FVector ViewLocation;
+	FRotator ViewRotation;
+	PlayerController->GetPlayerViewPoint(ViewLocation, ViewRotation);
+	const FVector Look = ViewRotation.Vector();
+	static const FName Bones[] = { TEXT("head"), TEXT("neck_01"), TEXT("spine_05"), TEXT("spine_04"), TEXT("spine_03"), TEXT("spine_02"), TEXT("pelvis"),
+		TEXT("clavicle_l"), TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l"), TEXT("clavicle_r"), TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r"),
+		TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l"), TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r") };
+	FName Best = NAME_None;
+	double BestCos = -2.0;
+	for (const FName& Bone : Bones)
+	{
+		if (TargetMesh->GetBoneIndex(Bone) == INDEX_NONE)
+		{
+			continue;
+		}
+		const double Cos = FVector::DotProduct((TargetMesh->GetBoneLocation(Bone) - ViewLocation).GetSafeNormal(), Look);
+		if (Cos > BestCos)
+		{
+			BestCos = Cos;
+			Best = Bone;
+		}
+	}
+	return Best;
+}
+
 void AAedirPlayerCharacter::UpdateLockOn(float DeltaSeconds)
 {
 	APlayerController* PlayerController = Cast<APlayerController>(GetController());
@@ -1146,7 +1179,8 @@ void AAedirPlayerCharacter::UpdateLockOn(float DeltaSeconds)
 	{
 		Target = FindLockOnTarget(bKilled ? LockOnSwitchConeDegrees : 0.f);
 		LockOnTarget = Target;
-		UE_CLOG(Target != nullptr, LogAedir, Log, TEXT("[LockOn] The view locks on %s."), *GetNameSafe(Target));
+		LockOnBone = FindLockOnBone(Target);
+		UE_CLOG(Target != nullptr, LogAedir, Log, TEXT("[LockOn] The view locks on %s's %s."), *GetNameSafe(Target), *LockOnBone.ToString());
 	}
 	if (!Target)
 	{
@@ -1164,9 +1198,26 @@ void AAedirPlayerCharacter::UpdateLockOn(float DeltaSeconds)
 	// The view turns to a little under the target's head, or where its body lies, and keeps it there while the guard is held:
 	// standing, that is straight across at him, not down at his belly.
 	FVector Aim = Target->GetActorLocation() + FVector(0.f, 0.f, 30.f);
-	if (const USkeletalMeshComponent* TargetMesh = Target->GetMesh(); TargetMesh && TargetMesh->GetBoneIndex(TEXT("head")) != INDEX_NONE)
+	// The part it locked on to, while it is still on the body; else a little under the head.
+	const bool bBoneOn = !LockOnBone.IsNone() && !(Target->Wounds && [&]()
 	{
-		Aim = TargetMesh->GetBoneLocation(TEXT("head")) - FVector(0.f, 0.f, LockOnAimBelowHeadCm);
+		const USkeletalMeshComponent* TargetMesh = Target->GetMesh();
+		for (FName Bone = LockOnBone; !Bone.IsNone() && TargetMesh; Bone = TargetMesh->GetParentBone(Bone))
+		{
+			if (Target->Wounds->IsSevered(Bone))
+			{
+				return true;
+			}
+		}
+		return false;
+	}());
+	if (const USkeletalMeshComponent* TargetMesh = Target->GetMesh(); bBoneOn && TargetMesh && TargetMesh->GetBoneIndex(LockOnBone) != INDEX_NONE)
+	{
+		Aim = TargetMesh->GetBoneLocation(LockOnBone);
+	}
+	else if (const USkeletalMeshComponent* HeadMesh = Target->GetMesh(); HeadMesh && HeadMesh->GetBoneIndex(TEXT("head")) != INDEX_NONE)
+	{
+		Aim = HeadMesh->GetBoneLocation(TEXT("head")) - FVector(0.f, 0.f, LockOnAimBelowHeadCm);
 	}
 	// Measured from the player's own head, not from the camera: the camera rises and sinks with the view's tilt, and
 	// measured from it the view would chase itself up or down.
@@ -2891,6 +2942,11 @@ void AAedirPlayerCharacter::ElbowCheck(const FString& CheckArgs)
 void AAedirPlayerCharacter::ClutchTest(const FString& TestArgs)
 {
 	RunDevCommand(TEXT("ClutchTest"), TestArgs, true);
+}
+
+void AAedirPlayerCharacter::ScaleCheck(const FString& CheckArgs)
+{
+	RunDevCommand(TEXT("ScaleCheck"), CheckArgs, true);
 }
 
 void AAedirPlayerCharacter::HitMe(const FString& HitArgs)

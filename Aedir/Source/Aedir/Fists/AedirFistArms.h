@@ -277,6 +277,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="1"))
 	float BladeAimMaxAccel = 48.f;
 
+	// Nearing the end of the mouse's field a blade is slowed to stop there, with this share of the acceleration it can be
+	// stopped with: brought up against the end at full speed, the hand ran on past it for a moment and the arm went round
+	// the wrong way.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.1"))
+	float BladeEdgeBrakeShare = 1.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.2", ClampMax="2"))
 	float TwoHandAccelShare = 0.8f;
 

@@ -1,5 +1,6 @@
 #include "AedirCharacterMovementComponent.h"
 
+#include "Aedir.h"
 #include "Combat/AedirCombatComponent.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
@@ -7,6 +8,8 @@
 #include "Physics/AedirBalanceComponent.h"
 #include "Surface/AedirFootstepComponent.h"
 #include "Wounds/AedirWoundComponent.h"
+
+static TAutoConsoleVariable<int32> CVarAedirRunLog(TEXT("aedir.RunLog"), 0, TEXT("Log the stamina of those wanting to run, twice a second."));
 
 namespace
 {
@@ -166,6 +169,25 @@ void UAedirCharacterMovementComponent::TickComponent(float DeltaTime, ELevelTick
 
 	const ACharacter* Character = GetCharacterOwner();
 	UAedirStatsComponent* Stats = GetOwnerStats();
+	if (Stats)
+	{
+		const bool bWasOut = bOutOfBreath;
+		if (Stats->GetStamina() < MinStaminaToRun)
+		{
+			bOutOfBreath = true;
+		}
+		else if (Stats->GetStaminaFraction() >= RunAgainStaminaShare)
+		{
+			bOutOfBreath = false;
+		}
+		UE_CLOG(CVarAedirRunLog.GetValueOnGameThread() != 0 && bWasOut != bOutOfBreath, LogAedir, Log, TEXT("[Run] %s %s (stamina %.0f)"),
+			*GetNameSafe(Character), bOutOfBreath ? TEXT("is out of breath and cannot run") : TEXT("has its breath back and can run again"), Stats->GetStamina());
+	}
+	if (const UWorld* World = GetWorld(); World && Stats && bWantsToRun && CVarAedirRunLog.GetValueOnGameThread() != 0 && World->GetTimeSeconds() >= NextRunLogTime)
+	{
+		NextRunLogTime = World->GetTimeSeconds() + 0.5;
+		UE_LOG(LogAedir, Log, TEXT("[Run] %s wants to run: running %d at %.0f cm/s, stamina %.0f"), *GetNameSafe(Character), IsRunningNow() ? 1 : 0, Velocity.Size2D(), Stats->GetStamina());
+	}
 	if (!bWantsToRun || !Stats || !Character || !Character->HasAuthority())
 	{
 		return;
@@ -403,7 +425,7 @@ void UAedirCharacterMovementComponent::SetWantsFightStance(bool bNewWantsFightSt
 bool UAedirCharacterMovementComponent::CanRunNow() const
 {
 	const UAedirStatsComponent* Stats = GetOwnerStats();
-	return !Stats || Stats->GetStamina() >= MinStaminaToRun;
+	return !Stats || (!bOutOfBreath && Stats->GetStamina() >= MinStaminaToRun);
 }
 
 bool UAedirCharacterMovementComponent::IsRunningNow() const

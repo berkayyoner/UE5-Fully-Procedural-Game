@@ -162,7 +162,7 @@ public:
 	float StumbleWalkBelowBalance = 0.9f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance", meta=(ClampMin="0", ClampMax="1"))
-	float StumbleWalkMinShare = 0.3f;
+	float StumbleWalkMinShare = 0.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
 	float StumbleWalkSpeed = 420.f;
@@ -265,6 +265,12 @@ public:
 	// the body tightens into getting up little by little instead of stiffening in one frame.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.05", Units="s"))
 	float HoistTenseSeconds = 1.6f;
+
+	// Knocked off its feet by a blow, or out of getting up, an awake body's legs go as slack as a senseless one's and come
+	// back to its lying strength over this long (s): kept firm, the crouch the blow broke straightened under the weight
+	// and threw the body up off the ground.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
+	float KnockLegSlackSeconds = 1.2f;
 
 	// Fainting on its feet (knocked senseless, or dying, with nothing else throwing it over) the body does not drop as a log:
 	// the knees go first, pushed forward at FaintKneeAccel over the first FaintKneeSeconds, and the trunk is held over the
@@ -1853,6 +1859,8 @@ private:
 	float HoistDrive = 0.f;
 	// How far, 0 to 1, the muscles have tightened from lying awake to getting up (HoistTenseSeconds).
 	float HoistTense = 0.f;
+	// How long the legs stay slack yet after a blow knocked the body down (KnockLegSlackSeconds).
+	float KnockLegSlackLeft = 0.f;
 	// Fainting onto its seat: how long the hold has left, how long it has gone on, and where the ground is under it.
 	float FaintLeft = 0.f;
 	float FaintFor = 0.f;

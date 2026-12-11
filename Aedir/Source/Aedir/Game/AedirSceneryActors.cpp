@@ -81,6 +81,8 @@ AAedirFlame::AAedirFlame()
 	Light->SetAttenuationRadius(1600.f);
 	Light->SetSourceRadius(12.f);
 	Light->SetCastShadows(true);
+	// It still lights the fog round it, but does not cast its shadows through the fog: that is the dearest part of it.
+	Light->bCastVolumetricShadow = false;
 
 	Tongues = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("Tongues"));
 	Tongues->SetupAttachment(RootComponent);
@@ -108,7 +110,10 @@ void AAedirFlame::BeginPlay()
 	Super::BeginPlay();
 	Phase = FMath::FRandRange(0.f, 100.f);
 	Light->SetRelativeLocation(FVector(0.f, 0.f, FlameHeightCm * 0.6f));
-	Light->SetAttenuationRadius(FMath::Max(900.f, FlameHeightCm * 40.f));
+	Light->SetAttenuationRadius(FMath::Max(LightLeastReachCm, FlameHeightCm * LightReachPerFlameHeight));
+	Light->MaxDrawDistance = LightDrawDistanceCm;
+	Light->MaxDistanceFadeRange = LightFadeRangeCm;
+	Light->MarkRenderStateDirty();
 
 	if (UStaticMesh* Plane = ActorsLoad<UStaticMesh>(ActorsPlanePath))
 	{
@@ -155,7 +160,14 @@ void AAedirFlame::Tick(float DeltaSeconds)
 	const float Flicker = FMath::Clamp(0.75f + 0.18f * Swell + 0.22f * Flutter, 0.35f, 1.2f);
 	// By day a fire hardly lights what the sun already does; at dusk and at night it lights all round it.
 	const float Glow = FMath::Lerp(1.f, SceneryFireDayShare, AAedirWeatherManager::GetDaylight(GetWorld()));
-	Light->SetIntensity(LightCandelas * SceneryFireLightShare * Flicker * Glow);
+	const float Candelas = LightCandelas * SceneryFireLightShare * Flicker * Glow;
+	Light->SetIntensity(Candelas);
+	// By day it is too dim to see against the sun: off, and nothing paid for it.
+	const bool bLit = LightCandelas * SceneryFireLightShare * Glow > LightOffBelowCandelas;
+	if (Light->IsVisible() != bLit)
+	{
+		Light->SetVisibility(bLit);
+	}
 	if (TongueMaterial)
 	{
 		TongueMaterial->SetScalarParameterValue(TEXT("Strength"), Flicker);

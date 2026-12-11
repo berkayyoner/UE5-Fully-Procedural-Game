@@ -961,3 +961,12 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - NPCs leave a dropped item lying 2-3.5 s (DroppedItemWaitSeconds) before going to take it.
 - NPC foe choice: a foe within AICloseFoeCm is fought whoever else fights it, one within AIFeelFoeCm is sensed unseen, and a friend standing beyond the foe or outside a 70 degree arc no longer holds a blow back.
 - Fleeing NPCs look back for their foe and its friends within AIFleeWatchCm, run away from all of them, and run on a third of the breath while afraid.
+- Stumbling a little off balance walks at StumbleWalkMinShare 0.2 of the hurried speed instead of 0.3, near falling as fast as before.
+- Knocked down awake, or knocked out of getting up, the legs go as slack as a senseless body's and take up their lying strength over KnockLegSlackSeconds, so the broken crouch folds instead of straightening and hopping the body up.
+- A weapon swing spends its force on the first body, weapon, prop or ground it strikes; nothing else it runs into is hurt until it slows or turns, so a blade or haft held in its way guards what is behind it.
+- Near the ends of the mouse's field a blade is slowed to stop there and its speed outward is dropped at the end, so the hand no longer runs past the end and turns the arm back.
+- Run out of breath, a body cannot run again until its stamina is back to RunAgainStaminaShare (35%), so NPCs tire instead of running on a few points of breath (aedir.RunLog).
+- Target lock holds the bone of the target nearest the middle of the view when the lock was taken, a little under the head once that part is cut off.
+- ScaleCheck [watch] dev command lists physics shapes placed with a scale in their bodies, to find what sets off the physics' scale complaint.
+- Fires light no further than 18 times their flame height (a campfire 9.9 m instead of 22 m), are put out beyond 50 m, by day when too dim to see, and cast no shadows through the fog.
+- HitMe nearest strikes the nearest living body with a balance, as Knockdown nearest finds it.

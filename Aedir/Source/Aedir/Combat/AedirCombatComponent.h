@@ -904,6 +904,24 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
 	float ImpactCooldown = 0.3f;
 
+	// A weapon swung one way spends its force on the first thing it strikes: a body, a weapon held up against it, a prop or
+	// the ground. Until the swing is over nothing else it then runs into is hurt, so a blade or a haft put in its way guards
+	// what is behind it. The swing is over once the weapon has slowed below StrokeRestSpeed (cm/s) or turned more than
+	// StrokeTurnDegrees from the way it went, though not before StrokeSpentLeastSeconds; a blade going on along the part it
+	// struck first still cuts it.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
+	float StrokeRestSpeed = 150.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
+	float StrokeTurnDegrees = 75.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
+	float StrokeSpentLeastSeconds = 0.2f;
+
+	// Blades meeting this fast into each other (cm/s) take the swing's force; slower they only touch.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
+	float StrokeBladeMeetSpeed = 150.f;
+
 	// Distance in cm between two weapon segments that counts as a clash.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Clash")
 	float ClashRadius = 7.f;
@@ -1301,6 +1319,17 @@ private:
 	// How fast the striking end of each hand went over the last frames, with when: a blow is counted at the speed it came
 	// in at, which the frame it is stopped against the body no longer shows.
 	TArray<TPair<double, FVector>> RecentStrikeVelocity[2];
+	// Each hand's swing that has spent its force (StrokeRestSpeed): on what and which part, when, and the way it was going.
+	bool bStrokeSpent[2] = { false, false };
+	double StrokeSpentTime[2] = { -1.0, -1.0 };
+	FVector StrokeSpentWay[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	TWeakObjectPtr<const AActor> StrokeSpentOn[2];
+	FName StrokeSpentPart[2];
+	FVector StrokeVelocity[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	// The weapon in this hand has struck something with its swing's force: nothing else is hurt until the swing is over.
+	void SpendStroke(EAedirHand Hand, const AActor* On, FName Part, const TCHAR* What);
+	// Ends a spent swing once the weapon has slowed or turned (StrokeRestSpeed, StrokeTurnDegrees).
+	void UpdateStroke(EAedirHand Hand, const FVector& TipVelocity);
 	// Where each hand's striking segment was over the last moments (time, near end, far end), so its speed is taken over a
 	// span long enough that a part jumping for a single frame is not taken for a blow.
 	struct FAedirStrikeTrace

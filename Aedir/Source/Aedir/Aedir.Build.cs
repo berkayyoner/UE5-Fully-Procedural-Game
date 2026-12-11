@@ -35,6 +35,7 @@ public class Aedir : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"Sockets",
+			"Chaos",
 			"CoreOnline",
 			"RenderCore",
 			"RHI"

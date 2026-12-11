@@ -44,6 +44,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
 	float MinStaminaToRun = 5.f;
 
+	// Run out of breath (below MinStaminaToRun), the body cannot run again until its stamina is back to this share of the
+	// most it has: run dry, it caught a few points of breath and ran on, so it never tired.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", ClampMax="1"))
+	float RunAgainStaminaShare = 0.35f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
 	float RunStaminaPerSecond = 16.f;
 
@@ -122,6 +127,9 @@ public:
 	// The share of RunStaminaPerSecond a run costs now (less for one running for its life).
 	void SetRunStaminaShare(float Share) { RunStaminaShare = FMath::Clamp(Share, 0.f, 1.f); }
 	float RunStaminaShare = 1.f;
+	// Run out of breath and not yet back to RunAgainStaminaShare of it.
+	bool bOutOfBreath = false;
+	double NextRunLogTime = 0.0;
 
 	UFUNCTION(BlueprintCallable, Category="Aedir|Movement")
 	void SetWantsFightStance(bool bNewWantsFightStance);

@@ -31,6 +31,7 @@ public:
 	static void SetRace(AAedirPlayerCharacter* Player, const FString& Args);
 	static void Wound(AAedirPlayerCharacter* Player, const FString& Args);
 	static void ClutchTest(AAedirPlayerCharacter* Player, const FString& Args);
+	static void ScaleCheck(AAedirPlayerCharacter* Player, const FString& Args);
 	static void BloodTest(AAedirPlayerCharacter* Player, const FString& Args);
 	static void DebugBody(AAedirPlayerCharacter* Player, const FString& Args);
 	static void Help(AAedirPlayerCharacter* Player, const FString& Args);

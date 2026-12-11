@@ -225,6 +225,9 @@ public:
 	// Just gone out on its feet: the muscles of the trunk and arms (BodyWeight) and of the legs (LegWeight) still hold this
 	// much of Tone over what a slack body keeps, 0 to 1 each, fading as the body goes down.
 	void SetFaint(float BodyWeight, float LegWeight, float Tone);
+	// Knocked off its feet or out of getting up just now: how far, 0 to 1, the legs of a body down but awake are as slack as
+	// a senseless one's, so a crouch the blow broke folds under the weight instead of straightening and throwing it up.
+	void SetLegSlack(float Share);
 	// Down and being hauled up by the hips: how far, 0 to 1, the muscles have come back to HoistMuscleShare.
 	void SetHoist(float Share);
 	// How much of their hold the hips on the capsule and the feet on the ground have, 0 to 1, and how far the muscles have come
@@ -371,6 +374,7 @@ private:
 	float FaintBodyWeight = 0.f;
 	float FaintLegWeight = 0.f;
 	float FaintTone = 0.f;
+	float LegSlack = 0.f;
 	int32 PunchArm = -1;
 	float SwingArm[2] = { 0.f, 0.f };
 	float HoldEase = 1.f;

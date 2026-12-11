@@ -1763,6 +1763,11 @@ bool UAedirCombatComponent::HearBladesMeet(EAedirHand Hand, const AAedirItemActo
 		}
 		return true;
 	}
+	// Struck into the other, the swing's force goes into it, not into whoever is behind it.
+	if (!bStillTouching && Into > StrokeBladeMeetSpeed)
+	{
+		SpendStroke(Hand, Holder, NAME_None, TEXT("weapon"));
+	}
 	// How hard they met is how fast they came into each other, not how fast they slid on: a touch is heard as a touch.
 	if (!bStillTouching && Into > AedirClashLeastIntoSpeed && Now - LastClashSoundTime > 0.12)
 	{
@@ -1811,7 +1816,51 @@ void UAedirCombatComponent::OnHeldPhysicalContact(EAedirHand Hand, const FHitRes
 		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() > 1, LogAedir, Log, TEXT("[Clash] the physics stops %s's %s on %s's %s at %.0f cm/s"), *Creature->GetName(), *Item->GetName(), *GetNameSafe(OtherHolder), *OtherItem->GetName(), Speed);
 		return;
 	}
-	KnockOnWorld(Item, Hit, FMath::Max(-static_cast<float>(FVector::DotProduct(Relative, Normal)), 0.f));
+	const float KnockSpeed = FMath::Max(-static_cast<float>(FVector::DotProduct(Relative, Normal)), 0.f);
+	// The ground or a wall struck takes the swing's force too.
+	if (KnockSpeed > StrokeBladeMeetSpeed && !Cast<APawn>(Hit.GetActor()))
+	{
+		SpendStroke(Hand, Hit.GetActor(), NAME_None, TEXT("world"));
+	}
+	KnockOnWorld(Item, Hit, KnockSpeed);
+}
+
+void UAedirCombatComponent::SpendStroke(EAedirHand Hand, const AActor* On, FName Part, const TCHAR* What)
+{
+	const int32 Index = HandIndex(Hand);
+	const UWorld* World = GetWorld();
+	// Only a swing going as fast as a blow has force to spend: a weapon resting on another, or only drifting, is still to
+	// swing.
+	if (bStrokeSpent[Index] || !World || StrokeVelocity[Index].Size() < MinImpactSpeed)
+	{
+		return;
+	}
+	bStrokeSpent[Index] = true;
+	StrokeSpentTime[Index] = World->GetTimeSeconds();
+	StrokeSpentWay[Index] = StrokeVelocity[Index].GetSafeNormal();
+	StrokeSpentOn[Index] = On;
+	StrokeSpentPart[Index] = Part;
+	UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Stroke] %s's %s swing spends its force on %s %s (%s) at %.0f cm/s"),
+		*Creature->GetName(), Hand == EAedirHand::Right ? TEXT("right") : TEXT("left"), *GetNameSafe(On), *Part.ToString(), What, StrokeVelocity[Index].Size());
+}
+
+void UAedirCombatComponent::UpdateStroke(EAedirHand Hand, const FVector& TipVelocity)
+{
+	const int32 Index = HandIndex(Hand);
+	StrokeVelocity[Index] = TipVelocity;
+	const UWorld* World = GetWorld();
+	if (!bStrokeSpent[Index] || !World || World->GetTimeSeconds() - StrokeSpentTime[Index] < StrokeSpentLeastSeconds)
+	{
+		return;
+	}
+	const float Speed = static_cast<float>(TipVelocity.Size());
+	const bool bTurned = !StrokeSpentWay[Index].IsNearlyZero() && FVector::DotProduct(TipVelocity / FMath::Max(Speed, 1.f), StrokeSpentWay[Index]) < FMath::Cos(FMath::DegreesToRadians(StrokeTurnDegrees));
+	if (Speed < StrokeRestSpeed || bTurned)
+	{
+		bStrokeSpent[Index] = false;
+		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Stroke] %s's %s swing is over (%s, %.0f cm/s)"),
+			*Creature->GetName(), Hand == EAedirHand::Right ? TEXT("right") : TEXT("left"), bTurned ? TEXT("turned") : TEXT("slowed"), Speed);
+	}
 }
 
 void UAedirCombatComponent::KnockOnWorld(const AAedirItemActor* Item, const FHitResult& Hit, float KnockSpeed)
@@ -4401,6 +4450,10 @@ bool UAedirCombatComponent::IsClashCooldownElapsed(const AAedirCreature* Other, 
 void UAedirCombatComponent::ResolveClash(EAedirHand Hand, FAedirArmDynamics& Arm, AAedirCreature* Other, const FVector& OtherVelocity, const FVector& Normal, float CombinedSpeed, double Now)
 {
 	const float MassEff = GetArmTotalMass(Hand);
+	if (GetHeldItem(Hand))
+	{
+		SpendStroke(Hand, Other, NAME_None, TEXT("clash"));
+	}
 
 	Arm.HandVelocity = Arm.HandVelocity * AedirClashSelfReflection + OtherVelocity * AedirClashOtherReflection;
 
@@ -4494,6 +4547,7 @@ void UAedirCombatComponent::UpdateImpacts(EAedirHand Hand, FAedirArmDynamics& Ar
 	{
 		bStrikePrevValid[Index] = false;
 		StrikeTrail[Index].Reset();
+		bStrokeSpent[Index] = false;
 		return;
 	}
 	if (!bStrikePrevValid[Index] || StrikePrevItem[Index].Get() != Item)
@@ -4565,6 +4619,7 @@ void UAedirCombatComponent::UpdateImpacts(EAedirHand Hand, FAedirArmDynamics& Ar
 		Recent.Add(TPair<double, FVector>(Time, ToVelocity));
 		Recent.RemoveAll([Time](const TPair<double, FVector>& Entry) { return Time - Entry.Key > AedirStrikeSpeedMemorySeconds; });
 	}
+	UpdateStroke(Hand, ToVelocity - Creature->GetVelocity());
 	const double FastestEnd = FMath::Max(FromVelocity.Size(), ToVelocity.Size());
 	// A fast swing is heard cutting the air, the faster the louder: the tip's own speed against the body, held over a moment,
 	// so a small move of the mouse, a step or a turn of the body is not heard.
@@ -4819,12 +4874,24 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 			{
 				continue;
 			}
-
-			// An edge that touches the skin cuts it where it goes, whether the blow counts again or not.
-			SliceAlong(Hand, Victim, Hit, TipVelocity, BladeDir, Now);
 			// A body is solid: whatever does not cut through it stops against it, also between blows and when merely pushed.
 			const int32 Index = HandIndex(Hand);
 			const bool bPassing = PassVictim[Index].Get() == Victim && Now < PassUntil[Index];
+			// The swing spent its force on something else already (a guard in its way, another part): it only stops here.
+			const FName Part = GetStruckPart(Hit.BoneName);
+			if (HeldItem && bStrokeSpent[Index] && !(StrokeSpentOn[Index].Get() == Victim && StrokeSpentPart[Index] == Part))
+			{
+				UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0 && TipVelocity.Size() > MinImpactSpeed, LogAedir, Log, TEXT("[Hit] %s's %s touched %s on %s at %.0f cm/s and did not count: the swing spent its force on %s %s"),
+					*Creature->GetName(), Hand == EAedirHand::Right ? TEXT("right") : TEXT("left"), *Victim->GetName(), *Part.ToString(), TipVelocity.Size(), *GetNameSafe(StrokeSpentOn[Index].Get()), *StrokeSpentPart[Index].ToString());
+				if (!bPassing && !Arm.LodgedIn.IsValid())
+				{
+					BlockAgainstBody(Arm, 0.f);
+				}
+				continue;
+			}
+
+			// An edge that touches the skin cuts it where it goes, whether the blow counts again or not.
+			SliceAlong(Hand, Victim, Hit, TipVelocity, BladeDir, Now);
 			const float RelativeSpeed = FMath::Max(0.f, static_cast<float>(FVector::DotProduct(TipVelocity - Victim->GetVelocity(), -Hit.ImpactNormal)));
 			// The speed it came in at: stopped against the body (by the physics, or by the arm holding it there), the frame it
 			// touches shows it slow, though it arrived fast a moment before.
@@ -4837,7 +4904,6 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 			// and strikes again lands a new blow.
 			// A cut that goes on from one part of the body into another lands on each: only the same part waits out the
 			// cooldown, and only it counts as the blade still resting where it was.
-			const FName Part = GetStruckPart(Hit.BoneName);
 			// A fist or blade resting against the body that is driven in again from rest (it had all but stopped against it and
 			// now comes in fast) lands a new blow too: a punch thrown from against a guard arm still hits.
 			const float MinSpeed = HeldItem ? MinImpactSpeed : FMath::Min(MinImpactSpeed, AedirFistMinImpactSpeed);
@@ -4873,6 +4939,10 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 			const float MassAtPoint = FMath::Min(WeaponKg + (MassEff - WeaponKg) * WeaponArmMassShare * FMath::Square(FMath::Min(HandSpeed / PointSpeed, 1.f)), MassEff);
 			const float StruckSpeed = FMath::Min(CameInSpeed, AedirImpactCountedMaxSpeed);
 			ApplyCreatureImpact(Hand, Arm, Victim, Hit, TipVelocity, StruckSpeed, HeldItem ? MassAtPoint : MassEff, AxialAlignment);
+			if (HeldItem)
+			{
+				SpendStroke(Hand, Victim, Part, TEXT("body"));
+			}
 			continue;
 		}
 
@@ -4888,6 +4958,10 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 			if (DummySpeed >= MinImpactSpeed)
 			{
 				RegisterImpact(Hand, Dummy, Now);
+				if (HeldItem)
+				{
+					SpendStroke(Hand, Dummy, NAME_None, TEXT("dummy"));
+				}
 				Dummy->ReceiveStrike(HitComponent, Hit.ImpactPoint, TipVelocity, Arm.WeaponDir, ComputeImpactEnergy(MassEff, DummySpeed), HeldItem && HeldItem->GetDamageType() == EAedirDamageType::Slash);
 				Arm.HandVelocity *= AedirImpactRecoilScale;
 			}
@@ -4907,6 +4981,10 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 
 		RegisterImpact(Hand, HitActor, Now);
 		ApplyPhysicsImpact(Arm, Hit, HitComponent, RelativeSpeed, MassEff);
+		if (HeldItem)
+		{
+			SpendStroke(Hand, HitActor, NAME_None, TEXT("thing"));
+		}
 	}
 }
 
