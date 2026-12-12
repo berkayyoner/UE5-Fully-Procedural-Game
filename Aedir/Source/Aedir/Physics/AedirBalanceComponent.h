@@ -165,12 +165,12 @@ public:
 	float StumbleWalkMinShare = 0.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
-	float StumbleWalkSpeed = 420.f;
+	float StumbleWalkSpeed = 300.f;
 
 	// The hurried walk dies away over this long after the blow that started it, however long the balance takes to come
 	// back, so a hard blow throws the body a few steps, not across the field.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
-	float StumbleWalkSeconds = 1.f;
+	float StumbleWalkSeconds = 0.8f;
 
 	// Whether the body is walking after its fall just now: it neither turns to whoever it fights nor is held to them.
 	bool IsStumbling() const { return bStumbling; }
@@ -833,10 +833,10 @@ public:
 
 	// A staggering blow drives the feet back this share of its speed along the ground, and the hips this share.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Impacts")
-	float StaggerFeetShare = 0.35f;
+	float StaggerFeetShare = 0.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Impacts")
-	float StaggerHipsShare = 0.5f;
+	float StaggerHipsShare = 0.35f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Upright")
 	float PelvisMinHoldShare = 0.25f;
@@ -911,6 +911,14 @@ public:
 	// on its feet.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
 	bool bPhysicalGetUp = true;
+
+	// Getting up, before this many of its steps are done, a body found lying the other way (its belly this far up, or down)
+	// begins again the way it lies now.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
+	float HoistRestyleBeforeStep = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="1"))
+	float HoistRestyleBellyUp = 0.5f;
 
 	// Just come into the world, the body is held in its pose for this long, its physics off, and only then let into it: from
 	// its first frame it stands as it should instead of its arms and legs flying out of the rest pose it was made in.
@@ -1791,6 +1799,8 @@ private:
 	bool bStumbling = false;
 	double StumbleBlowTime = -100.0;
 	FVector RecoveryWatchFrom = FVector::ZeroVector;
+	FVector FallStruckFrom = FVector::ZeroVector;
+	bool bFallStruck = false;
 	float HitRecoveryScale = 1.f;
 	float BlowSoftness = 0.f;
 	double BlowSoftUntil = -100.0;

@@ -971,3 +971,10 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - Fires light no further than 18 times their flame height (a campfire 9.9 m instead of 22 m), are put out beyond 50 m, by day when too dim to see, and cast no shadows through the fog.
 - HitMe nearest strikes the nearest living body with a balance, as Knockdown nearest finds it.
 - The ground's Nanite heights fade out once their full height is under 4 pixels on screen and are gone at 1 pixel, so far ground is not tessellated (AedirContent -Only=GroundHeight sets it on M_AedirLandscape).
+- A body is not sunk to the ground while still held in the pose it was made in: the long first frames no longer tip the player over as the level starts.
+- Blows drive a body back less (StaggerFeetShare 0.2, StaggerHipsShare 0.35) and its hurried stumbling steps are slower and shorter (StumbleWalkSpeed 300, StumbleWalkSeconds 0.8): a 200 J blow moves it 40 cm instead of 156 cm; the hit log tells how far a struck body went before it stood or fell.
+- Target lock looks from the camera itself at the part locked on to, so that part is in the middle of the view instead of the belly below it (LockOnCameraLevelDistanceCm).
+- Getting up begins again the way the body lies when it settles onto its back or belly before the first step is done (HoistRestyleBeforeStep, HoistRestyleBellyUp), instead of rolling right over to get up the way it first chose.
+- Down, awake or senseless, a hand round a weapon or the second hand on its grip stays closed on it instead of falling open.
+- An arm held up, reaching or on a two-handed grip never bends backwards at the elbow: beyond ElbowHingeFreeDegrees off its fold the upper arm is turned about its length, the hand and its weapon kept as they are (two-handed throws to the ends: 32 of 130 readings bent back, now 2).
+- ElbowCheck also reads the pose's own forearms, before the body's arms follow them.

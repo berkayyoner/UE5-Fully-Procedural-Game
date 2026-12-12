@@ -268,6 +268,7 @@ struct AEDIR_API FAedirGaitState
 	// How far up the point of a blade held up looks (share of up to ahead), and how far its wrist bends to bring it there.
 	float FistArmBladeUpShare = 0.7f;
 	float FistArmBladeBendDegrees = 45.f;
+	float FistArmElbowFreeDegrees = 60.f;
 	// The way across a held two-edged blade its flat faces, in the item's own frame (zero when it is not one), and how
 	// the wrist turns it so an edge goes first (UAedirFistArms' BladeEdgeLead*).
 	FVector FistArmItemFlat[2] = { FVector::ZeroVector, FVector::ZeroVector };

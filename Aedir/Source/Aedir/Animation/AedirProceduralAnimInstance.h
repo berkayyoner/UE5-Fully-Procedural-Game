@@ -52,7 +52,7 @@ private:
 	// The face's look and the eyes' turn, as the curves the face's rig is worked by.
 	void ApplyFace(FPoseContext& Output, FCSPose<FCompactPose>& CSPose) const;
 	void ApplyPointingFinger(FCSPose<FCompactPose>& CSPose, const FBoneContainer& Bones, int32 Slot) const;
-	void AlignElbow(FCSPose<FCompactPose>& CSPose, const FBoneContainer& Bones, int32 Slot, float Weight) const;
+	void AlignElbow(FCSPose<FCompactPose>& CSPose, const FBoneContainer& Bones, int32 Slot, float Weight, float FreeDegrees = 0.f, bool bKeepHand = false) const;
 	void ApplyClutchHand(FCSPose<FCompactPose>& CSPose, FCSPose<FCompactPose>& RefCSPose, const FBoneContainer& Bones, int32 Slot) const;
 	// Turns the forearm, by the elbow and shoulder, so a blade held at one fixed angle in the hand points where it should,
 	// and gives back the way the blade then points.

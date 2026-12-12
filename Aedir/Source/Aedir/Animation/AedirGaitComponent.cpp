@@ -222,6 +222,7 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 		GaitState.FistArmGripGapCm = Fists->GetGripGapCm(RightBlade);
 		GaitState.FistArmBladeUpShare = Fists->BladeGuardUpShare;
 		GaitState.FistArmBladeBendDegrees = Fists->BladeWristBendDegrees;
+		GaitState.FistArmElbowFreeDegrees = Fists->ElbowHingeFreeDegrees;
 		GaitState.FistArmEdgeLeadMaxDegrees = Fists->BladeEdgeLeadMaxDegrees;
 		GaitState.FistArmEdgeLeadSpeedMinMax = Fists->BladeEdgeLeadSpeedMinMax;
 		GaitState.FistArmEdgeLeadRate = Fists->BladeEdgeLeadRate;
@@ -380,6 +381,44 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	if (BalanceComponent && BalanceComponent->IsRagdoll())
 	{
 		ResetForRagdoll();
+		// Down, a hand round a weapon or a tool is still closed on it, awake or not; a broken arm's hand hangs open.
+		if (const UAedirCombatComponent* DownCombat = CreatureOwner->Combat.Get())
+		{
+			const UAedirWoundComponent* DownWounds = CreatureOwner->Wounds.Get();
+			EAedirHand SecondHand = EAedirHand::Left;
+			FVector GripPoint;
+			FVector GripBlade;
+			float GripAlpha = 0.f;
+			const bool bTwoHanded = DownCombat->GetSecondaryGrip(SecondHand, GripPoint, GripBlade, GripAlpha);
+			for (int32 Slot = 0; Slot < 2; ++Slot)
+			{
+				const EAedirHand Hand = Slot == 0 ? EAedirHand::Left : EAedirHand::Right;
+				const bool bHolds = (CreatureOwner->Interaction && CreatureOwner->Interaction->GetHeldItem(Hand)) || (bTwoHanded && SecondHand == Hand);
+				const bool bUseless = DownWounds && DownWounds->HasUselessHand(Slot == 0);
+				(Slot == 0 ? GaitState.FistAlphaLeft : GaitState.FistAlphaRight) = bHolds && !bUseless ? FMath::Clamp(DownCombat->GetFistAlpha(Hand), 0.f, 1.f) : 0.f;
+			}
+			static const IConsoleVariable* GripLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+			if (GripLog && GripLog->GetInt() != 0 && GFrameCounter % 30 == 0)
+			{
+				// How far the index finger's middle joint is turned from the hand's rest, as the body is drawn.
+				const auto Curl = [this](const TCHAR* Finger, const TCHAR* Hand)
+				{
+					const USkeletalMesh* Model = BodyMesh->GetSkeletalMeshAsset();
+					const int32 FingerIndex = Model ? Model->GetRefSkeleton().FindBoneIndex(Finger) : INDEX_NONE;
+					const int32 HandIndex = Model ? Model->GetRefSkeleton().FindBoneIndex(Hand) : INDEX_NONE;
+					if (FingerIndex == INDEX_NONE || HandIndex == INDEX_NONE)
+					{
+						return -1.f;
+					}
+					const FQuat Now = BodyMesh->GetBoneQuaternion(Hand).Inverse() * BodyMesh->GetBoneQuaternion(Finger);
+					const FQuat Rest = FAnimationRuntime::GetComponentSpaceTransformRefPose(Model->GetRefSkeleton(), HandIndex).GetRotation().Inverse()
+						* FAnimationRuntime::GetComponentSpaceTransformRefPose(Model->GetRefSkeleton(), FingerIndex).GetRotation();
+					return FMath::RadiansToDegrees(static_cast<float>(Now.AngularDistance(Rest)));
+				};
+				UE_LOG(LogAedir, Log, TEXT("[Grip] %s down: hands closed %.2f and %.2f, index fingers turned %.0f and %.0f deg from open"), *GetNameSafe(CreatureOwner), GaitState.FistAlphaLeft, GaitState.FistAlphaRight,
+					Curl(TEXT("index_02_l"), TEXT("hand_l")), Curl(TEXT("index_02_r"), TEXT("hand_r")));
+			}
+		}
 		FAedirGetUpStage Stage;
 		float Progress = 0.f;
 		const bool bHoisted = BalanceComponent->GetHoistStage(Stage, Progress);

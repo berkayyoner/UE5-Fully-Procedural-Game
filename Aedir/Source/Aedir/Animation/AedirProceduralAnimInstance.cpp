@@ -309,6 +309,15 @@ bool FAedirProceduralAnimProxy::Evaluate(FPoseContext& Output)
 		FVector::ZeroVector, GaitData.FistArmBladeAim[0], GaitData.FistArmBladeWristUp[0], MeshToWorld.InverseTransformVectorNoScale(GaitData.FistArmBladeLean[0]),
 		MeshToWorld.InverseTransformVectorNoScale(GaitData.FistArmBladeAimWay[0]));
 	ApplyGripOnBlade(CSPose, RefCSPose, Bones);
+	// Arms held up, reaching, or on the grip, never bend backwards at the elbow, however far the hands are sent.
+	{
+		const bool bSecondLeft = GaitData.GripSecondaryHand == static_cast<int32>(EAedirHand::Left);
+		const bool bSecondRight = GaitData.GripSecondaryHand == static_cast<int32>(EAedirHand::Right);
+		const float LeftHeld = FMath::Max3(GaitData.FistArmAlpha[0], GaitData.FistArmGripAlpha, FMath::Max(GaitData.LeftArmReachAlpha, bSecondLeft ? GaitData.GripAlpha : 0.f));
+		const float RightHeld = FMath::Max3(GaitData.FistArmAlpha[1], GaitData.RightArmReachAlpha, bSecondRight ? GaitData.GripAlpha : 0.f);
+		AlignElbow(CSPose, Bones, 0, LeftHeld, GaitData.FistArmElbowFreeDegrees, true);
+		AlignElbow(CSPose, Bones, 1, RightHeld, GaitData.FistArmElbowFreeDegrees, true);
+	}
 	AlignElbow(CSPose, Bones, 0, GaitData.ClutchHandAlpha[0] * 1.5f);
 	AlignElbow(CSPose, Bones, 1, GaitData.ClutchHandAlpha[1] * 1.5f);
 	ApplyClutchHand(CSPose, RefCSPose, Bones, 0);
@@ -323,6 +332,10 @@ bool FAedirProceduralAnimProxy::Evaluate(FPoseContext& Output)
 		if (DevHand.IsValid())
 		{
 			DevHandWorld[Slot] = MeshToWorld.GetRotation() * CSPose.GetComponentSpaceTransform(DevHand).GetRotation();
+			// Where this pose puts the arm, for the dev checks against where the body's arm is.
+			PoseArmWorld[Slot][0] = CSPose.GetComponentSpaceTransform(ResolveCompactBone(Bones, Slot == 0 ? BoneNameSet.LeftHumerus : BoneNameSet.RightHumerus)) * MeshToWorld;
+			PoseArmWorld[Slot][1] = CSPose.GetComponentSpaceTransform(ResolveCompactBone(Bones, Slot == 0 ? BoneNameSet.LeftRadius : BoneNameSet.RightRadius)) * MeshToWorld;
+			PoseArmWorld[Slot][2] = CSPose.GetComponentSpaceTransform(DevHand) * MeshToWorld;
 		}
 	}
 	// Fingers are children of the final hand pose, so they are curled after the arm IK.
@@ -605,10 +618,12 @@ void FAedirProceduralAnimProxy::ApplyPointingFinger(FCSPose<FCompactPose>& CSPos
 	}
 }
 
-void FAedirProceduralAnimProxy::AlignElbow(FCSPose<FCompactPose>& CSPose, const FBoneContainer& Bones, int32 Slot, float Weight) const
+void FAedirProceduralAnimProxy::AlignElbow(FCSPose<FCompactPose>& CSPose, const FBoneContainer& Bones, int32 Slot, float Weight, float FreeDegrees, bool bKeepHand) const
 {
 	// An elbow bends one way only: the upper arm is turned about its length until the forearm bends that way from it, and the
 	// forearm and the hand with it. Solved for where the hand goes alone, the arm bent sideways off its own elbow.
+	// With FreeDegrees it is let bend that far round either side and turned only by what is beyond; with bKeepHand the hand
+	// keeps its turn (a weapon in it keeps its way) and only the forearm rolls under it.
 	const FCompactPoseBoneIndex Humerus = ResolveCompactBone(Bones, Slot == 0 ? BoneNameSet.LeftHumerus : BoneNameSet.RightHumerus);
 	const FCompactPoseBoneIndex Radius = ResolveCompactBone(Bones, Slot == 0 ? BoneNameSet.LeftRadius : BoneNameSet.RightRadius);
 	const FCompactPoseBoneIndex Hand = ResolveCompactBone(Bones, Slot == 0 ? BoneNameSet.LeftHand : BoneNameSet.RightHand);
@@ -631,11 +646,24 @@ void FAedirProceduralAnimProxy::AlignElbow(FCSPose<FCompactPose>& CSPose, const 
 	}
 	const FVector Wanted = Bend.GetSafeNormal();
 	const double Angle = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(Own, Wanted), Along), FVector::DotProduct(Own, Wanted));
-	const double Limited = FMath::Clamp(Angle, -UE_DOUBLE_HALF_PI, UE_DOUBLE_HALF_PI) * FMath::Clamp(Weight, 0.f, 1.f) * Bent;
+	const double Free = FMath::DegreesToRadians(FMath::Clamp(static_cast<double>(FreeDegrees), 0.0, 179.0));
+	const double Beyond = FMath::Sign(Angle) * FMath::Max(FMath::Abs(Angle) - Free, 0.0);
+	const double Most = Free > 0.0 ? UE_DOUBLE_PI : UE_DOUBLE_HALF_PI;
+	const double Limited = FMath::Clamp(Beyond, -Most, Most) * FMath::Clamp(Weight, 0.f, 1.f) * Bent;
+	static IConsoleVariable* HingeLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+	UE_CLOG(FreeDegrees > 0.f && !FMath::IsNearlyZero(Limited) && HingeLogVar && HingeLogVar->GetInt() != 0 && GFrameCounter % 6 == 0, LogAedir, Display, TEXT("[Hinge] %s elbow %.0f deg round from its fold, weight %.2f, bent %.2f: turned %.0f"),
+		Slot == 0 ? TEXT("left") : TEXT("right"), FMath::RadiansToDegrees(Angle), Weight, Bent, FMath::RadiansToDegrees(Limited));
+	if (FMath::IsNearlyZero(Limited))
+	{
+		return;
+	}
 	Upper.SetRotation((FQuat(Along, Limited) * Upper.GetRotation()).GetNormalized());
 	const FQuat Roll(Fore, Limited);
 	Lower.SetRotation((Roll * Lower.GetRotation()).GetNormalized());
-	Palm.SetRotation((Roll * Palm.GetRotation()).GetNormalized());
+	if (!bKeepHand)
+	{
+		Palm.SetRotation((Roll * Palm.GetRotation()).GetNormalized());
+	}
 	CSPose.SetComponentSpaceTransform(Humerus, Upper);
 	CSPose.SetComponentSpaceTransform(Radius, Lower);
 	CSPose.SetComponentSpaceTransform(Hand, Palm);
@@ -1944,6 +1972,9 @@ void FAedirProceduralAnimProxy::ApplyLimpPose(FCSPose<FCompactPose>& CSPose, FCS
 	Turn(BoneNameSet.RightTibia, FRotator(-(bLeftLeads ? Knee : LeadKnee), 0.f, 0.f));
 	if (!GaitData.bDownAwakePose)
 	{
+		// Senseless or dead, a hand still closed round what it holds stays closed on it.
+		ApplyFingers(CSPose, Bones, LeftFingerBoneNames, GaitData.FistAlphaLeft, FistCurlSignLeft, 0.f);
+		ApplyFingers(CSPose, Bones, RightFingerBoneNames, GaitData.FistAlphaRight, FistCurlSignRight, 0.f);
 		return;
 	}
 	// Lying awake: the waist, the neck and the head turn to where it looks, and the fists are held up and thrown as standing,

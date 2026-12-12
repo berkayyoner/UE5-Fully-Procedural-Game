@@ -480,6 +480,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeWristBendDegrees = 45.f;
 
+	// An arm held up in the guard, or on the grip, may bend its elbow this far round to either side of the way the elbow
+	// folds (degrees); further round, the upper arm is turned about its length until it is no further, so the arm never
+	// bends backwards, the hand kept as it is.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
+	float ElbowHingeFreeDegrees = 60.f;
+
 	// A swung blade is turned in the hand about its own length so an edge goes first along the way its middle really goes,
 	// the wrist turning it at most this far, from no turn at the lower speed (cm/s) to all of it at the upper one, easing to
 	// that turn this quickly (a share a second). Only a real swing is that fast: below it the blade held up or moved slowly

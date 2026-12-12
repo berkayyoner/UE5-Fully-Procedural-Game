@@ -2457,6 +2457,13 @@ void UAedirBalanceComponent::UpdateServerState(float DeltaTime)
 		static const IConsoleVariable* WatchLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
 		if (bIsRagdoll)
 		{
+			if (WatchLog && WatchLog->GetInt() != 0 && GetWorld())
+			{
+				UE_LOG(LogAedir, Log, TEXT("[Balance] %s went down %.2f s after the blow, from %.2f, %.0f cm from where it was struck"), *GetNameSafe(GetOwner()), GetWorld()->GetTimeSeconds() - RecoveryWatchSince, RecoveryWatchLowest,
+					FVector::Dist2D(RecoveryWatchFrom, CharacterOwner->GetActorLocation()));
+			}
+			FallStruckFrom = RecoveryWatchFrom;
+			bFallStruck = true;
 			RecoveryWatchSince = -1.0;
 		}
 		else if (Balance >= 0.95f && GetWorld())
@@ -2936,8 +2943,9 @@ void UAedirBalanceComponent::UpdatePelvisLean(float DeltaTime)
 
 void UAedirBalanceComponent::UpdateBalanceSink(float DeltaTime)
 {
-	// Down, getting up, or kicking (one leg holds it then), there is nothing to sink.
-	if (bIsRagdoll || IsGettingUp() || DeltaTime <= 0.f)
+	// Down, getting up, or kicking (one leg holds it then), there is nothing to sink; nor while it is still held in the pose it
+	// was made in: the first frames run long, and their balance, read off a body not yet let go, sank it to the ground at once.
+	if (bIsRagdoll || IsGettingUp() || DeltaTime <= 0.f || SpawnPosedLeft > 0.f)
 	{
 		SinkCm = 0.f;
 		SinkSpeed = 0.f;
@@ -3146,7 +3154,9 @@ void UAedirBalanceComponent::WatchFall(float DeltaTime)
 	}
 	if (FallWatchLeft <= 0.f)
 	{
-		UE_LOG(LogAedir, Log, TEXT("[Fall] %s went down at %.0f cm/s: the hips rose %.1f cm, fastest rise %.0f cm/s, fastest part %.0f cm/s (%s, %.2f s in)"), *GetOwner()->GetName(), FallEntrySpeed, FallMaxRise, FallMaxUpSpeed, FallMaxSpeed, *FallFastestBone.ToString(), FallFastestAt);
+		UE_LOG(LogAedir, Log, TEXT("[Fall] %s went down at %.0f cm/s: the hips rose %.1f cm, fastest rise %.0f cm/s, fastest part %.0f cm/s (%s, %.2f s in)%s"), *GetOwner()->GetName(), FallEntrySpeed, FallMaxRise, FallMaxUpSpeed, FallMaxSpeed, *FallFastestBone.ToString(), FallFastestAt,
+			bFallStruck && BodyMesh ? *FString::Printf(TEXT(", the hips %.0f cm from where it was struck"), FVector::Dist2D(FallStruckFrom, BodyMesh->GetBoneLocation(PelvisBoneName))) : TEXT(""));
+		bFallStruck = false;
 	}
 }
 
@@ -3613,7 +3623,7 @@ void UAedirBalanceComponent::StartHoist()
 			}
 		}
 	}
-	UE_LOG(LogAedir, Log, TEXT("[GetUp] %s starts hauling itself up by the hips, lying %s."), *GetNameSafe(GetOwner()), LyingStyle == EAedirGetUpStyle::FromFront ? TEXT("face down") : TEXT("on its back"));
+	UE_LOG(LogAedir, Log, TEXT("[GetUp] %s starts hauling itself up by the hips, lying %s (belly up %.2f)."), *GetNameSafe(GetOwner()), LyingStyle == EAedirGetUpStyle::FromFront ? TEXT("face down") : TEXT("on its back"), ReadBellyWay().Z);
 }
 
 void UAedirBalanceComponent::LookWhileDown()
@@ -3842,6 +3852,13 @@ void UAedirBalanceComponent::UpdateHoist(float FrameSeconds)
 	}
 	const UWorld* World = GetWorld();
 	const bool bFront = HoistStyle == EAedirGetUpStyle::FromFront;
+	// Begun lying on its side, the body often settles onto its back or its belly as it starts: before its first step is
+	// done it begins again the way it lies now, not turning itself all the way over to get up the way it first chose.
+	if (const float BellyUp = static_cast<float>(ReadBellyWay().Z); HoistProgress < HoistRestyleBeforeStep && (bFront ? BellyUp > HoistRestyleBellyUp : BellyUp < -HoistRestyleBellyUp))
+	{
+		StopHoist(bFront ? TEXT("it lies on its back now") : TEXT("it lies face down now"));
+		return;
+	}
 	const bool bHeld = IsGetUpKeyHeld();
 
 	// Tired or hurt, the steps come the slower, the springs are the weaker and the lift the blows took comes back the slower.
@@ -4339,8 +4356,8 @@ void UAedirBalanceComponent::UpdateHoist(float FrameSeconds)
 		const FConstraintInstance* LeftKnee = BodyMesh->FindConstraintInstance(TEXT("calf_l"));
 		UE_LOG(LogAedir, Log, TEXT("[Hoist] %s knees bent %.0f and %.0f deg (the step %.0f), the left knee's twist range %.0f, its twist now %.0f"), *GetNameSafe(GetOwner()), KneeBent(TEXT("_l")), KneeBent(TEXT("_r")), Stage.KneeBend,
 			LeftKnee ? LeftKnee->GetAngularTwistLimit() : -1.f, LeftKnee ? FMath::RadiansToDegrees(LeftKnee->GetCurrentTwist()) : 0.f);
-		UE_LOG(LogAedir, Log, TEXT("[Hoist] %s %.2f s held: step %.2f, hips %.0f cm up (wanted %.0f), %.0f cm off the step, rising %.0f cm/s, pull %.2f (lift %.2f, keys %d), chest up %.2f, trunk %.0f deg, hands %.2f (the furthest %.0f cm off), palms down %.2f, %s %.2f (the furthest %.0f cm off); the feet %.0f and %.0f cm ahead of the hips, %.0f and %.0f aside, the %s leading"),
-			*GetNameSafe(GetOwner()), HoistHeldSeconds, HoistProgress, Height, WantedHeight, HoistTrailLogged, HipsSpeed.Z, Pull, GetUpLift, bHeld ? 1 : 0, ChestUp, Stage.TrunkDegrees,
+		UE_LOG(LogAedir, Log, TEXT("[Hoist] %s %.2f s held: step %.2f, hips %.0f cm up (wanted %.0f), %.0f cm off the step, rising %.0f cm/s, pull %.2f (lift %.2f, keys %d), chest up %.2f, belly up %.2f, trunk %.0f deg, hands %.2f (the furthest %.0f cm off), palms down %.2f, %s %.2f (the furthest %.0f cm off); the feet %.0f and %.0f cm ahead of the hips, %.0f and %.0f aside, the %s leading"),
+			*GetNameSafe(GetOwner()), HoistHeldSeconds, HoistProgress, Height, WantedHeight, HoistTrailLogged, HipsSpeed.Z, Pull, GetUpLift, bHeld ? 1 : 0, ChestUp, ReadBellyWay().Z, Stage.TrunkDegrees,
 			Stage.Hands, HandOff, HoistPalmDownLogged, bFront ? TEXT("knees") : TEXT("feet"), Stage.Legs, LegOff,
 			FVector::DotProduct(BodyMesh->GetBoneLocation(FootLeftBone) - Hips, StandFacing), FVector::DotProduct(BodyMesh->GetBoneLocation(FootRightBone) - Hips, StandFacing),
 			FVector::DotProduct(BodyMesh->GetBoneLocation(FootLeftBone) - Hips, Right), FVector::DotProduct(BodyMesh->GetBoneLocation(FootRightBone) - Hips, Right), HoistLeadSide == 0 ? TEXT("left") : TEXT("right"));

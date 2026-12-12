@@ -263,9 +263,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float FightViewPitch = -10.f;
 
-	// Locked on, the view looks from the player's head at this much below the enemy's head, tipped by
-	// LockOnPitchLiftDegrees (down when negative), never steeper down than LockOnSteepestPitch nor higher up than
-	// LockOnHighestPitch.
+	// Locked on, the view looks from the camera at the part of a standing enemy it locked on to, or this much below its head
+	// once that part is cut off; at one lying down from the player's head, tipped by LockOnPitchLiftDegrees (down when
+	// negative). Never steeper down than LockOnSteepestPitch nor higher up than LockOnHighestPitch.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float LockOnAimBelowHeadCm = 20.f;
 
@@ -277,6 +277,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float LockOnLevelDistanceCm = 220.f;
+
+	// Looked at from the camera, a standing target's height counts as if seen from no closer than this (cm).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
+	float LockOnCameraLevelDistanceCm = 60.f;
 
 	// Locked on to one lying down, the view turns to the middle of the body, not to the head thrown about with it, and turns
 	// from the player's own feet; nearer than this across the ground it keeps its way and only tips (cm).

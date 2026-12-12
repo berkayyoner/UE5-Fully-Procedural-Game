@@ -516,6 +516,19 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 			const FVector ForearmInUpper = Upper.InverseTransformVectorNoScale(Mesh->GetBoneLocation(FName(*FString::Printf(TEXT("hand%s"), Suffix))) - Mesh->GetBoneLocation(FName(*FString::Printf(TEXT("lowerarm%s"), Suffix)))).GetSafeNormal();
 			Line += FString::Printf(TEXT(" %s score=%.2f bend=%.0f off=%.0f fl=%.2f,%.2f,%.2f"), FString(Suffix) == TEXT("_l") ? TEXT("left") : TEXT("right"), Score, 180.f - Bend, Off.Size(), ForearmInUpper.X, ForearmInUpper.Y, ForearmInUpper.Z);
 		}
+		// The same forearm as the pose has it, before the body's own arm goes after it.
+		if (UAedirProceduralAnimInstance* Posed = Cast<UAedirProceduralAnimInstance>(Mesh->GetAnimInstance()))
+		{
+			for (int32 Slot = 0; Slot < 2; ++Slot)
+			{
+				const FTransform Upper = Posed->GetPoseArmWorld(Slot, 0);
+				const FVector Elbow = Posed->GetPoseArmWorld(Slot, 1).GetLocation();
+				const FVector Wrist = Posed->GetPoseArmWorld(Slot, 2).GetLocation();
+				const FVector ForearmInUpper = Upper.InverseTransformVectorNoScale(Wrist - Elbow).GetSafeNormal();
+				const float Bend = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct((Upper.GetLocation() - Elbow).GetSafeNormal(), (Wrist - Elbow).GetSafeNormal())), -1.f, 1.f)));
+				Line += FString::Printf(TEXT(" pose%s bend=%.0f fl=%.2f,%.2f,%.2f"), Slot == 0 ? TEXT("left") : TEXT("right"), 180.f - Bend, ForearmInUpper.X, ForearmInUpper.Y, ForearmInUpper.Z);
+			}
+		}
 		UE_LOG(LogAedir, Display, TEXT("%s"), *Line);
 	}
 	else if (Command == TEXT("BloodCount"))
