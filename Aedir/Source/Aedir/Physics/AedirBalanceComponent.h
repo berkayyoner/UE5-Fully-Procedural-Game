@@ -162,15 +162,15 @@ public:
 	float StumbleWalkBelowBalance = 0.9f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance", meta=(ClampMin="0", ClampMax="1"))
-	float StumbleWalkMinShare = 0.2f;
+	float StumbleWalkMinShare = 0.45f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
 	float StumbleWalkSpeed = 300.f;
 
 	// The hurried walk dies away over this long after the blow that started it, however long the balance takes to come
-	// back, so a hard blow throws the body a few steps, not across the field.
+	// back, so a hard blow throws the body a few steps, not across the field: slowly at first, then quickly.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
-	float StumbleWalkSeconds = 0.8f;
+	float StumbleWalkSeconds = 0.9f;
 
 	// Whether the body is walking after its fall just now: it neither turns to whoever it fights nor is held to them.
 	bool IsStumbling() const { return bStumbling; }
@@ -1623,14 +1623,14 @@ public:
 	// A blow bends the trunk the way it drove, at the place it struck, and the trunk springs back: how fast it springs, in
 	// Hz, and how much the spring is damped (1 for no overshoot).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
-	float HitSwayHz = 2.5f;
+	float HitSwayHz = 1.8f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
-	float HitSwayDampingRatio = 0.45f;
+	float HitSwayDampingRatio = 0.75f;
 
 	// How fast a blow sets the trunk bending, in degrees a second for each unit of the blow's push (kg cm/s, scaled).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
-	float HitSwayDegreesPerSecondPerPush = 1.1f;
+	float HitSwayDegreesPerSecondPerPush = 0.8f;
 
 	// A blow off the middle turns the trunk too: degrees a second for each unit of push and cm off the middle.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
@@ -1818,6 +1818,7 @@ private:
 	void WatchPartImpacts();
 	TArray<FVector> LastPartVelocity;
 	double NextStumbleLogTime = 0.0;
+	double NextHipsLogTime = 0.0;
 	void UpdateHitSway(float DeltaTime);
 	// Back, aside and turned, in degrees, and how fast each is changing.
 	FVector HitSway = FVector::ZeroVector;

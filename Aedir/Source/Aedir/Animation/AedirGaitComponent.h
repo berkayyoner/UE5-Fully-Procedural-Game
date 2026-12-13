@@ -1152,6 +1152,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float MaxRunForwardLeanDegrees = 20.f;
 
+	// Going over off balance the hips tip that way and carry the trunk with them; the spine bends this share of it again
+	// on top, so the body goes over as one instead of folding at the waist.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0", ClampMax="1"))
+	float BalanceLeanSpineShare = 0.25f;
+
 	// Running, the trunk rocks forward with each push off the ground and back as the body flies, this many degrees each way.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float RunStridePitchDegrees = 2.5f;

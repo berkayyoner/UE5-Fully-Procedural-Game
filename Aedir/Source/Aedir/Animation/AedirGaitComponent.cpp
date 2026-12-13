@@ -1036,7 +1036,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 
 	// The trunk leans the way the body runs, forward going forward and back going backwards, and rocks with the strides.
 	const float RunRock = FMath::Sin(4.f * UE_PI * Phase) * RunStridePitchDegrees * RunBlend * GaitSwagger;
-	GaitState.SpineLeanPitch = -MaxRunForwardLeanDegrees * SpeedAlpha * static_cast<float>(LocalDirection.X) - RunRock + BalanceLean.Pitch + LookPitch * SpinePitchShare + TrunkInertia.X;
+	GaitState.SpineLeanPitch = -MaxRunForwardLeanDegrees * SpeedAlpha * static_cast<float>(LocalDirection.X) - RunRock + BalanceLean.Pitch * BalanceLeanSpineShare + LookPitch * SpinePitchShare + TrunkInertia.X;
 	GaitState.SpineLeanPitch -= ReachLean * (1.f - AedirReachHipHingeShare);
 	// Crouching bends the spine forward too, the body does not just sink on its legs.
 	// Giving up it sinks with the trunk up, not bent over.
@@ -1313,7 +1313,24 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	if (const UAedirFistArms* Fists = CreatureOwner->FindComponentByClass<UAedirFistArms>())
 	{
 		GaitState.SpineLeanPitch += Fists->GetWaistPitch();
-		GaitState.SpineTwistYaw += Fists->GetWaistYaw();
+		// The hips take their share of the waist's turn and the spine twists the rest above them.
+		GaitState.PelvisRotation.Yaw += Fists->GetWaistHipsYaw();
+		GaitState.SpineTwistYaw += Fists->GetWaistYaw() - Fists->GetWaistHipsYaw();
+		static const IConsoleVariable* WaistLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+		if (WaistLog && WaistLog->GetInt() != 0 && GFrameCounter % 6 == 0 && CreatureOwner->IsPlayerControlled() && CreatureOwner->GetMesh())
+		{
+			// How far round the chest and the hips are turned from the body's facing, as the bones stand.
+			const USkeletalMeshComponent* Mesh = CreatureOwner->GetMesh();
+			const FTransform& Frame = CreatureOwner->GetActorTransform();
+			const auto Facing = [&Frame](const FVector& Across)
+			{
+				const FVector Local = Frame.InverseTransformVectorNoScale(Across);
+				return FMath::RadiansToDegrees(FMath::Atan2(-Local.X, Local.Y));
+			};
+			const float ChestYaw = Facing(Mesh->GetBoneLocation(TEXT("clavicle_r")) - Mesh->GetBoneLocation(TEXT("clavicle_l")));
+			const float HipsYaw = Facing(Mesh->GetBoneLocation(TEXT("thigh_r")) - Mesh->GetBoneLocation(TEXT("thigh_l")));
+			UE_LOG(LogAedir, Log, TEXT("[Waist] %s chest turned %.0f deg, hips %.0f: waist %.0f, swing %.0f, spine twist %.0f, pelvis %.0f"), *GetNameSafe(CreatureOwner), ChestYaw, HipsYaw, Fists->GetWaistYaw(), SmoothedSwingTwist, GaitState.SpineTwistYaw, GaitState.PelvisRotation.Yaw);
+		}
 	}
 	GaitState.SpineLeanRoll = InertiaRoll + LocalDirection.Y * SpeedAlpha * MoveDirectionLeanRollDegrees;
 	// Drawn down to the side a blow struck (set with the forward bend above).

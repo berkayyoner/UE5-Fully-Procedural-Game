@@ -976,6 +976,19 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 		}
 		BodyControl->SetSwingArms(Drive[0], Drive[1]);
 	}
+	static const IConsoleVariable* TrunkLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+	if (TrunkLog && TrunkLog->GetInt() != 0 && GetWorld() && GetWorld()->GetTimeSeconds() >= NextHipsLogTime && GetWorld()->GetTimeSeconds() - StumbleBlowTime < 1.5)
+	{
+		NextHipsLogTime = GetWorld()->GetTimeSeconds() + 0.05;
+		const FTransform& Frame = CharacterOwner->GetActorTransform();
+		const FVector PoseHips = BodyControl->GetPoseLocation(TEXT("pelvis"));
+		const FVector PoseFeet = (BodyControl->GetPoseLocation(TEXT("foot_l")) + BodyControl->GetPoseLocation(TEXT("foot_r"))) * 0.5;
+		const FVector Local = Frame.InverseTransformVectorNoScale(PoseHips - PoseFeet);
+		const FVector ChestOver = Frame.InverseTransformVectorNoScale(BodyControl->GetPoseLocation(TEXT("spine_05")) - PoseHips);
+		const FVector CapsuleLocal = Frame.InverseTransformVectorNoScale(Frame.GetLocation() - PoseFeet);
+		UE_LOG(LogAedir, Log, TEXT("[Trunk] %s %.2f s: pose hips over the feet fwd %.1f side %.1f, chest over the hips fwd %.1f side %.1f, capsule over the feet fwd %.1f side %.1f; capsule at %.0f cm/s; soft %.2f; swayed %s"), *GetNameSafe(GetOwner()), GetWorld()->GetTimeSeconds() - StumbleBlowTime,
+			Local.X, Local.Y, ChestOver.X, ChestOver.Y, CapsuleLocal.X, CapsuleLocal.Y, CharacterOwner->GetVelocity().Size2D(), BlowSoftness, *HitSway.ToCompactString());
+	}
 	// Held slack as long as the blow lasts, then the muscles take hold again quickly.
 	if (!GetWorld() || GetWorld()->GetTimeSeconds() >= BlowSoftUntil)
 	{
@@ -2985,7 +2998,7 @@ void UAedirBalanceComponent::UpdateStumbleWalk(float DeltaTime)
 	UCharacterMovementComponent* Movement = CharacterOwner ? CharacterOwner->GetCharacterMovement() : nullptr;
 	const UWorld* StumbleWorld = GetWorld();
 	// Dying away after the blow that started it.
-	const float Fade = StumbleWorld ? 1.f - FMath::Clamp(static_cast<float>(StumbleWorld->GetTimeSeconds() - StumbleBlowTime) / FMath::Max(StumbleWalkSeconds, 0.05f), 0.f, 1.f) : 0.f;
+	const float Fade = StumbleWorld ? 1.f - FMath::Square(FMath::Clamp(static_cast<float>(StumbleWorld->GetTimeSeconds() - StumbleBlowTime) / FMath::Max(StumbleWalkSeconds, 0.05f), 0.f, 1.f)) : 0.f;
 	// On one leg for a kick there is no hurried walk: the body goes over its standing foot as it is, not dragged on the way it went.
 	// Just hauled up, the body settles where it stood up: walked off, the capsule would leave it behind.
 	const UAedirCombatComponent* StumbleCombat = CharacterOwner ? CharacterOwner->FindComponentByClass<UAedirCombatComponent>() : nullptr;

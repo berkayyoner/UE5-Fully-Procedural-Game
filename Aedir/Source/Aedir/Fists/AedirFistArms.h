@@ -168,6 +168,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
 	float WaistTurnDegrees = 45.f;
 
+	// With a weapon up the waist goes further round, the swing carried by the trunk: this many degrees with the mouse all
+	// the way to one side.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	float BladeWaistTurnDegrees = 70.f;
+
+	// A weapon held up in the middle is held with the body turned this many degrees to the right, the weapon side drawn
+	// back, not square to the foe.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	float BladeGuardWaistDegrees = 20.f;
+
+	// The hips go round with the waist by this share of its turn; the spine twists the rest above them.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0", ClampMax="1"))
+	float WaistHipsShare = 0.35f;
+
 	// A punch turns the waist on round the other way, the punching shoulder going forward: this many degrees at a full punch.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
 	float PunchWaistTurnDegrees = 30.f;
@@ -727,6 +741,7 @@ public:
 	float GetHipDrop() const { return HipDrop; }
 	// Torso turn the fists ask for, FRotator convention.
 	float GetWaistYaw() const { return WaistYaw; }
+	float GetWaistHipsYaw() const { return WaistYaw * FMath::Clamp(WaistHipsShare, 0.f, 1.f); }
 	// How far an arm's fist is turned over about its forearm from the guard's, degrees.
 	float GetFistTurn(EAedirHand Hand) const { return FistTurn[Index(Hand)]; }
 
