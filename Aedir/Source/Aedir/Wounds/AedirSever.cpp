@@ -3,6 +3,7 @@
 #include "TimerManager.h"
 
 #include "Aedir.h"
+#include "AnimationRuntime.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Creature/AedirCreature.h"
 #include "Engine/SkeletalMesh.h"
@@ -41,7 +42,144 @@ namespace
 	const TCHAR* const SeverPartBones[] = { TEXT("upperarm"), TEXT("lowerarm"), TEXT("hand"), TEXT("thigh"), TEXT("calf"), TEXT("foot"), TEXT("neck"), TEXT("head") };
 	// The flesh left on the body where a limb came off.
 	const FName SeverStumpTag(TEXT("AedirStump"));
-	const TCHAR* const SeverFleshPath = TEXT("/Game/Aedir/Materials/M_AedirFlesh.M_AedirFlesh");
+	const TCHAR* const SeverFleshPath = TEXT("/Game/Aedir/Characters/Anatomy/M_AedirMuscleCut.M_AedirMuscleCut");
+	const TCHAR* const SeverPlainFleshPath = TEXT("/Game/Aedir/Materials/M_AedirFlesh.M_AedirFlesh");
+
+	// The bones of the body, made to lie in it as the muscle does, and what their cut ends show.
+	const TCHAR* const SeverBonesPath = TEXT("/Game/Aedir/Characters/Anatomy/SK_AnatomyBones.SK_AnatomyBones");
+	const TCHAR* const SeverBoneCutPath = TEXT("/Game/Aedir/Characters/Anatomy/M_AedirBoneCut.M_AedirBoneCut");
+	// The muscle of the piece ends this far inside its flesh, and the skin is cut this little above the cut itself before the
+	// cap is made, so what each point of it was on the body is worked out right along the edge.
+	constexpr double SeverMuscleInsideCm = 0.4;
+	constexpr double SeverEdgeKeepCm = 0.05;
+	// Of the bone the limb hangs from, what lies within this of the joint along the limb and across it belongs to the joint.
+	constexpr double SeverJointAlongCm = 6.0;
+	constexpr double SeverJointAcrossCm = 8.0;
+	constexpr double SeverBoneSlideCm = 4.0;
+	// Skin the lost limb's bones move by more than this share is drawn in with them: the stump wears its own there.
+	constexpr double SeverCuffLeastWeight = 0.01;
+	// It reaches this far back from the cut at most, and lies this little over the body's own.
+	constexpr double SeverCuffMostCm = 10.0;
+	// Laid double this much further, so no gap opens where the body's own skin bends a little off it.
+	constexpr double SeverCuffOverlapCm = 4.0;
+	constexpr double SeverCuffOverCm = 0.03;
+	constexpr double SeverBallParentShare = 0.5;
+	constexpr double SeverLimbLeastShare = 0.04;
+	// The stump's flesh goes back this far under the skin round it, drawn in to this share.
+	constexpr double SeverStumpSkirtCm = 1.5;
+	constexpr double SeverStumpSkirtShare = 0.6;
+
+	// A part of a layer as it is taken off the body: its points, and where each was on the body in its bind pose (in the
+	// second and third UV, off the joint) and faced (the rest of the third, and the fourth).
+	struct FSeverPart
+	{
+		TArray<FVector> Vertices;
+		TArray<FVector> Normals;
+		TArray<FVector2D> UV;
+		TArray<FVector2D> UV1;
+		TArray<FVector2D> UV2;
+		TArray<FVector2D> UV3;
+		TArray<FProcMeshTangent> Tangents;
+		TArray<int32> Triangles;
+
+		int32 Between(int32 A, int32 B, double Share)
+		{
+			Vertices.Add(FMath::Lerp(Vertices[A], Vertices[B], Share));
+			Normals.Add(FMath::Lerp(Normals[A], Normals[B], Share).GetSafeNormal());
+			UV.Add(FMath::Lerp(UV[A], UV[B], Share));
+			UV1.Add(FMath::Lerp(UV1[A], UV1[B], Share));
+			UV2.Add(FMath::Lerp(UV2[A], UV2[B], Share));
+			UV3.Add(FMath::Lerp(UV3[A], UV3[B], Share));
+			Tangents.Add(FProcMeshTangent(FMath::Lerp(Tangents[A].TangentX, Tangents[B].TangentX, Share).GetSafeNormal(), Tangents[A].bFlipTangentY));
+			return Vertices.Num() - 1;
+		}
+
+		// Keeps what lies on the side of the plane its normal points to.
+		void Cut(const FVector& Origin, const FVector& Normal)
+		{
+			TArray<double> Over;
+			Over.Reserve(Vertices.Num());
+			for (const FVector& Vertex : Vertices)
+			{
+				Over.Add(FVector::DotProduct(Vertex - Origin, Normal));
+			}
+			TMap<TPair<int32, int32>, int32> Made;
+			const auto On = [&](int32 A, int32 B)
+			{
+				const TPair<int32, int32> Edge(FMath::Min(A, B), FMath::Max(A, B));
+				if (const int32* Known = Made.Find(Edge))
+				{
+					return *Known;
+				}
+				return Made.Add(Edge, Between(Edge.Key, Edge.Value, FMath::Clamp(Over[Edge.Key] / (Over[Edge.Key] - Over[Edge.Value]), 0.0, 1.0)));
+			};
+			TArray<int32> Kept;
+			for (int32 Index = 0; Index + 2 < Triangles.Num(); Index += 3)
+			{
+				TArray<int32, TInlineAllocator<4>> Shape;
+				for (int32 Corner = 0; Corner < 3; ++Corner)
+				{
+					const int32 A = Triangles[Index + Corner];
+					const int32 B = Triangles[Index + (Corner + 1) % 3];
+					if (Over[A] >= 0.0)
+					{
+						Shape.Add(A);
+					}
+					if ((Over[A] >= 0.0) != (Over[B] >= 0.0))
+					{
+						Shape.Add(On(A, B));
+					}
+				}
+				for (int32 Corner = 2; Corner < Shape.Num(); ++Corner)
+				{
+					Kept.Append({ Shape[0], Shape[Corner - 1], Shape[Corner] });
+				}
+			}
+			Triangles = MoveTemp(Kept);
+		}
+
+		void AddTo(UProceduralMeshComponent* Mesh, UMaterialInterface* Material) const
+		{
+			if (!Triangles.IsEmpty())
+			{
+				const int32 Section = Mesh->GetNumSections();
+				Mesh->CreateMeshSection(Section, Vertices, Triangles, Normals, UV, UV1, UV2, UV3, TArray<FColor>(), Tangents, false);
+				Mesh->SetMaterial(Section, Material);
+			}
+		}
+	};
+
+	// A part of the limb that starts this far from the joint is past the cut however the limb is bent: a forearm folded back
+	// over the cut's plane is not sliced by it.
+	constexpr double SeverFarPartCm = 12.0;
+
+	TArray<bool> SeverFarBones(const FReferenceSkeleton& Skeleton, int32 Root)
+	{
+		TArray<bool> InLimb;
+		TArray<bool> Far;
+		InLimb.Init(false, Skeleton.GetNum());
+		Far.Init(false, Skeleton.GetNum());
+		TArray<FVector> Rest;
+		Rest.SetNum(Skeleton.GetNum());
+		for (int32 Bone = 0; Bone < Skeleton.GetNum(); ++Bone)
+		{
+			const int32 Parent = Skeleton.GetParentIndex(Bone);
+			Rest[Bone] = FAnimationRuntime::GetComponentSpaceTransformRefPose(Skeleton, Bone).GetLocation();
+			InLimb[Bone] = Bone == Root || (Parent != INDEX_NONE && InLimb[Parent]);
+			if (!InLimb[Bone] || Bone == Root)
+			{
+				continue;
+			}
+			const FString Name = Skeleton.GetBoneName(Bone).ToString().ToLower();
+			bool bPart = false;
+			for (const TCHAR* PartBone : SeverPartBones)
+			{
+				bPart |= Name.StartsWith(PartBone) && !Name.Contains(TEXT("twist"));
+			}
+			Far[Bone] = Far[Parent] || (bPart && FVector::Dist(Rest[Bone], Rest[Root]) > SeverFarPartCm);
+		}
+		return Far;
+	}
 
 	struct FSeverJoint
 	{
@@ -62,7 +200,174 @@ namespace
 
 	UMaterialInterface* SeverFlesh()
 	{
-		return LoadObject<UMaterialInterface>(nullptr, SeverFleshPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		UMaterialInterface* Flesh = LoadObject<UMaterialInterface>(nullptr, SeverFleshPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		return Flesh ? Flesh : LoadObject<UMaterialInterface>(nullptr, SeverPlainFleshPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	}
+
+	// Hangs what was made in Frame from a bone of the body, its points put into that bone's own frame: a bone made thicker or
+	// longer one way leans whatever is hung from it as it stands.
+	void SeverHangFrom(UProceduralMeshComponent* Part, const FTransform& Frame, USkeletalMeshComponent* Body, FName Bone)
+	{
+		const FTransform Parent = Body->GetSocketTransform(Bone);
+		for (int32 Index = 0; Index < Part->GetNumSections(); ++Index)
+		{
+			FProcMeshSection Section = *Part->GetProcMeshSection(Index);
+			Section.SectionLocalBox.Init();
+			for (FProcMeshVertex& Vertex : Section.ProcVertexBuffer)
+			{
+				Vertex.Position = Parent.InverseTransformPosition(Frame.TransformPosition(Vertex.Position));
+				Vertex.Normal = Parent.InverseTransformVectorNoScale(Frame.TransformVectorNoScale(Vertex.Normal));
+				Vertex.Tangent.TangentX = Parent.InverseTransformVectorNoScale(Frame.TransformVectorNoScale(Vertex.Tangent.TangentX));
+				Section.SectionLocalBox += Vertex.Position;
+			}
+			Part->SetProcMeshSection(Index, Section);
+		}
+		Part->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetIncludingScale, Bone);
+		Part->SetRelativeTransform(FTransform::Identity);
+	}
+
+	// Puts the bones at a cut, as the body stands, into Into (in the frame Frame, the body's size in the points): on the
+	// piece's side all of the limb's bones from a little short of the cut, on the body's the ends of the bones that met there,
+	// to a little past it. Each closed where it is cut through.
+	void SeverBones(UProceduralMeshComponent* Into, USkeletalMeshComponent* Body, FName SeverBone, FName HungFrom, const FTransform& Frame, const FVector& BodySize,
+		const FVector& JointWorld, const FVector& Normal, double ProudCm, bool bPiece)
+	{
+		USkeletalMesh* Model = LoadObject<USkeletalMesh>(nullptr, SeverBonesPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		FSkeletalMeshRenderData* Render = Model ? Model->GetResourceForRendering() : nullptr;
+		if (!Into || !Render || Render->LODRenderData.IsEmpty() || !Body->GetSkeletalMeshAsset() || Model->GetSkeleton() != Body->GetSkeletalMeshAsset()->GetSkeleton())
+		{
+			return;
+		}
+		const FSkeletalMeshLODRenderData& Lod = Render->LODRenderData[0];
+		const FRawStaticIndexBuffer16or32Interface* Indices = Lod.MultiSizeIndexContainer.GetIndexBuffer();
+		const FPositionVertexBuffer& Points = Lod.StaticVertexBuffers.PositionVertexBuffer;
+		const FStaticMeshVertexBuffer& Static = Lod.StaticVertexBuffers.StaticMeshVertexBuffer;
+		const FSkinWeightVertexBuffer& Weights = Lod.SkinWeightVertexBuffer;
+		if (!Indices || Points.GetNumVertices() == 0 || !Points.GetVertexData() || !Weights.GetDataVertexBuffer()->GetWeightData())
+		{
+			UE_LOG(LogAedir, Warning, TEXT("Sever: %s cannot be read on the CPU, run the content commandlet."), *Model->GetName());
+			return;
+		}
+		const FReferenceSkeleton& Skeleton = Model->GetRefSkeleton();
+		const TArray<FMatrix44f>& RefInverse = Model->GetRefBasesInvMatrix();
+		const TArray<FTransform>& Pose = Body->GetComponentSpaceTransforms();
+		const int32 Root = Skeleton.FindBoneIndex(SeverBone);
+		// The bone a limb hangs from ends at its joint where it is a limb's too; a shoulder blade or a hip bone does not go out
+		// through a cut at the arm's or the leg's root.
+		const FString HungName = HungFrom.ToString();
+		const bool bHungLimb = HungName.StartsWith(TEXT("upperarm")) || HungName.StartsWith(TEXT("lowerarm")) || HungName.StartsWith(TEXT("thigh")) || HungName.StartsWith(TEXT("calf"));
+		const int32 Hung = bHungLimb ? Skeleton.FindBoneIndex(HungFrom) : INDEX_NONE;
+		TArray<uint8> Kind;
+		Kind.Init(0, Skeleton.GetNum());
+		TArray<FMatrix> Moved;
+		Moved.SetNum(Skeleton.GetNum());
+		for (int32 Bone = 0; Bone < Skeleton.GetNum(); ++Bone)
+		{
+			const int32 Parent = Skeleton.GetParentIndex(Bone);
+			Kind[Bone] = Bone == Root || (Parent != INDEX_NONE && Kind[Parent] == 1) ? 1 : Bone == Hung ? 2 : 0;
+			const int32 InBody = Body->GetBoneIndex(Skeleton.GetBoneName(Bone));
+			if (InBody != INDEX_NONE && Body->IsBoneHidden(InBody))
+			{
+				Kind[Bone] = 3;
+			}
+			Moved[Bone] = FMatrix(RefInverse[Bone]) * (Pose.IsValidIndex(InBody) ? Pose[InBody] : FTransform::Identity).ToMatrixWithScale();
+		}
+		const TArray<bool> Far = SeverFarBones(Skeleton, Root);
+		TArray<TPair<FSeverPart, UMaterialInterface*>> Whole;
+		TArray<TPair<FSeverPart, UMaterialInterface*>> AtCut;
+		double Furthest = -SeverBoneSlideCm;
+		const FVector Joint = Frame.InverseTransformPosition(JointWorld);
+		const FVector Way = Frame.InverseTransformVectorNoScale(Normal);
+		UMaterialInterface* CutEnd = LoadObject<UMaterialInterface>(nullptr, SeverBoneCutPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		for (const FSkelMeshRenderSection& Section : Lod.RenderSections)
+		{
+			FSeverPart Part;
+			TArray<int32> FarTriangles;
+			TMap<int32, int32> Known;
+			const auto BoneOf = [&](int32 Vertex) { return static_cast<int32>(Section.BoneMap[Weights.GetBoneIndex(Vertex, 0)]); };
+			for (uint32 Triangle = 0; Triangle < Section.NumTriangles; ++Triangle)
+			{
+				const uint32 First = Section.BaseIndex + Triangle * 3;
+				// Each bone moves whole, its every point on the one bone.
+				const int32 Mover = BoneOf(static_cast<int32>(Indices->Get(First)));
+				const uint8 Whose = Kind[Mover];
+				// 3 is cut off already.
+				if (Whose == 0 || Whose == 3)
+				{
+					continue;
+				}
+				int32 Corner[3];
+				bool bAtJoint = false;
+				for (int32 Index = 0; Index < 3; ++Index)
+				{
+					const int32 Vertex = static_cast<int32>(Indices->Get(First + Index));
+					int32* Have = Known.Find(Vertex);
+					if (!Have)
+					{
+						const FMatrix& Move = Moved[BoneOf(Vertex)];
+						Part.Vertices.Add(FVector(Move.TransformPosition(FVector(Points.VertexPosition(Vertex)))) * BodySize);
+						Part.Normals.Add(FVector(Move.TransformVector(FVector(FVector3f(Static.VertexTangentZ(Vertex))))).GetSafeNormal());
+						Part.Tangents.Add(FProcMeshTangent(FVector(Move.TransformVector(FVector(FVector3f(Static.VertexTangentX(Vertex))))).GetSafeNormal(), false));
+						Part.UV.Add(FVector2D(Static.GetVertexUV(Vertex, 0)));
+						Part.UV1.Add(FVector2D::ZeroVector);
+						Part.UV2.Add(FVector2D::ZeroVector);
+						Part.UV3.Add(FVector2D::ZeroVector);
+						Have = &Known.Add(Vertex, Part.Vertices.Num() - 1);
+					}
+					Corner[Index] = *Have;
+					const FVector Off = Part.Vertices[*Have] - Joint;
+					const double Over = FVector::DotProduct(Off, Way);
+					bAtJoint |= FMath::Abs(Over) < SeverJointAlongCm && (Off - Way * Over).Size() < SeverJointAcrossCm;
+				}
+				if (Far[Mover])
+				{
+					if (bPiece)
+					{
+						FarTriangles.Append({ Corner[0], Corner[1], Corner[2] });
+					}
+				}
+				// What hung from the joint goes with the piece, what it hung from stays; at a socket the ball stays in it too.
+				else if (bPiece ? Whose == 1 : bAtJoint && (Hung != INDEX_NONE ? Whose == 2 : true))
+				{
+					Part.Triangles.Append({ Corner[0], Corner[1], Corner[2] });
+				}
+			}
+			UMaterialInterface* Look = Model->GetMaterials().IsValidIndex(Section.MaterialIndex) ? Model->GetMaterials()[Section.MaterialIndex].MaterialInterface.Get() : nullptr;
+			if (!Part.Triangles.IsEmpty())
+			{
+				for (const int32 Vertex : Part.Triangles)
+				{
+					Furthest = FMath::Max(Furthest, FVector::DotProduct(Part.Vertices[Vertex] - Joint, Way) * (bPiece ? -1.0 : 1.0));
+				}
+				AtCut.Emplace(Part, Look);
+			}
+			if (!FarTriangles.IsEmpty())
+			{
+				Part.Triangles = MoveTemp(FarTriangles);
+				Whole.Emplace(MoveTemp(Part), Look);
+			}
+		}
+		// A bone that ends short of the cut comes out of the flesh as far as one cut through.
+		const FVector Slide = Way * (bPiece ? -1.0 : 1.0) * FMath::Clamp(ProudCm - Furthest, 0.0, SeverBoneSlideCm);
+		for (TPair<FSeverPart, UMaterialInterface*>& Part : AtCut)
+		{
+			for (FVector& Vertex : Part.Key.Vertices)
+			{
+				Vertex += Slide;
+			}
+			Part.Key.AddTo(Into, Part.Value);
+		}
+		if (Into->GetNumSections() > 0)
+		{
+			UProceduralMeshComponent* Other = nullptr;
+			const FVector Out = bPiece ? Normal : -Normal;
+			UKismetProceduralMeshLibrary::SliceProceduralMesh(Into, JointWorld - Out * ProudCm, Out, false, Other, EProcMeshSliceCapOption::CreateNewSectionForCap, CutEnd);
+		}
+		for (const TPair<FSeverPart, UMaterialInterface*>& Part : Whole)
+		{
+			Part.Key.AddTo(Into, Part.Value);
+		}
+		UE_LOG(LogAedir, Log, TEXT("[Sever] the bones of the %s's side at %s: %d parts"), bPiece ? TEXT("piece") : TEXT("body"), *SeverBone.ToString(), Into->GetNumSections());
 	}
 }
 
@@ -110,7 +415,7 @@ float AedirSever::GetSeverJoules(FName SeverBone)
 	return BIG_NUMBER;
 }
 
-AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push)
+AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push, float BoneProudCm)
 {
 	UWorld* World = Body ? Body->GetWorld() : nullptr;
 	USkeletalMesh* Asset = Body ? Body->GetSkeletalMeshAsset() : nullptr;
@@ -126,9 +431,20 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	const AAedirCreature* Creature = Cast<AAedirCreature>(Body->GetOwner());
 	const USkeletalMeshComponent* FaceMesh = Creature ? Creature->Face.Get() : nullptr;
 	TArray<USkeletalMeshComponent*> Layers = { Body };
+	// The muscle, there while a cut shows it, goes into a part of the piece of its own: the flesh closes the cut over it.
+	USkeletalMeshComponent* Muscle = nullptr;
 	for (USceneComponent* Child : Body->GetAttachChildren())
 	{
 		USkeletalMeshComponent* Worn = Cast<USkeletalMeshComponent>(Child);
+		if (Worn && Worn->GetFName() == TEXT("Muscle"))
+		{
+			Muscle = Worn;
+		}
+		// The bones are cut as bones (SeverBones).
+		if (Worn && Worn->GetFName() == TEXT("Bones"))
+		{
+			continue;
+		}
 		if (Worn && (Worn->LeaderPoseComponent.Get() == Body || Worn == FaceMesh) && Worn->IsVisible() && Worn->GetSkeletalMeshAsset())
 		{
 			Layers.Add(Worn);
@@ -153,11 +469,31 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	Piece->SetRootComponent(Mesh);
 	Mesh->SetWorldTransform(PieceTransform);
 	Mesh->RegisterComponent();
+	const auto AddPart = [Piece, Mesh](const TCHAR* Name)
+	{
+		UProceduralMeshComponent* Part = NewObject<UProceduralMeshComponent>(Piece, Name);
+		Part->SetupAttachment(Mesh);
+		Part->RegisterComponent();
+		Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		return Part;
+	};
+	UProceduralMeshComponent* PieceMuscle = Muscle && Muscle->IsVisible() ? AddPart(TEXT("PieceMuscle")) : nullptr;
 
 	// The cut itself: the plane of the blow through the joint, keeping the side away from the body.
 	const FVector JointWorld = Body->GetBoneLocation(SeverBone);
 	const FVector ParentWorld = Body->GetBoneLocation(Body->GetParentBone(SeverBone));
 	FVector Normal = (JointWorld - ParentWorld).GetSafeNormal();
+	// A hip or a shoulder sits out to the side of the trunk, so the way to it from the trunk is no way along the limb: a cut
+	// square to that would run down the thigh. There the limb's own way counts for most.
+	for (const TPair<const TCHAR*, const TCHAR*>& Ball : { TPair<const TCHAR*, const TCHAR*>(TEXT("thigh"), TEXT("calf")), TPair<const TCHAR*, const TCHAR*>(TEXT("upperarm"), TEXT("lowerarm")) })
+	{
+		const FName Next(*SeverBone.ToString().Replace(Ball.Key, Ball.Value));
+		if (Next != SeverBone && Body->GetBoneIndex(Next) != INDEX_NONE)
+		{
+			Normal = (Normal * SeverBallParentShare + (Body->GetBoneLocation(Next) - JointWorld).GetSafeNormal()).GetSafeNormal();
+			break;
+		}
+	}
 	// The blade decides the tilt of the cut, but never so far that it runs along the limb.
 	if (!PlaneNormal.IsNearlyZero())
 	{
@@ -179,6 +515,8 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	// The limb's points by the part they move with.
 	TMap<FName, TArray<FVector>> PartPoints;
 	int32 MadeSections = 0;
+	TArray<TPair<FSeverPart, UMaterialInterface*>> Whole;
+	TArray<TPair<FSeverPart, UMaterialInterface*>> Cuffs;
 	for (USkeletalMeshComponent* Layer : Layers)
 	{
 	USkeletalMesh* LayerAsset = Layer->GetSkeletalMeshAsset();
@@ -190,6 +528,8 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	}
 	const FSkeletalMeshLODRenderData& Lod = LayerRender->LODRenderData[0];
 	const FReferenceSkeleton& Skeleton = LayerAsset->GetRefSkeleton();
+	const bool bMuscle = Layer == Muscle;
+	const FVector JointBind = FAnimationRuntime::GetComponentSpaceTransformRefPose(Skeleton, LayerRoot).GetLocation();
 
 	// Which bones go with the limb.
 	TArray<bool> InLimb;
@@ -197,6 +537,16 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	for (int32 Bone = 0; Bone < Skeleton.GetNum(); ++Bone)
 	{
 		InLimb[Bone] = Bone == LayerRoot || (Skeleton.GetParentIndex(Bone) != INDEX_NONE && InLimb[Skeleton.GetParentIndex(Bone)]);
+	}
+	const TArray<bool> Far = SeverFarBones(Skeleton, LayerRoot);
+	// What was cut off the limb before is not on it any more.
+	TArray<bool> Gone;
+	Gone.Init(false, Skeleton.GetNum());
+	for (int32 Bone = 0; Bone < Skeleton.GetNum(); ++Bone)
+	{
+		const int32 InBody = Body->GetBoneIndex(Skeleton.GetBoneName(Bone));
+		const int32 Parent = Skeleton.GetParentIndex(Bone);
+		Gone[Bone] = InBody != INDEX_NONE ? Body->IsBoneHidden(InBody) : Parent != INDEX_NONE && Gone[Parent];
 	}
 	// The part each bone of the limb moves with: itself or the nearest bone above it that is one of the limb's parts.
 	TArray<FName> PartOf;
@@ -269,11 +619,9 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	{
 		const FSkelMeshRenderSection& Section = Lod.RenderSections[SectionIndex];
 		TMap<int32, int32> Remap;
-		TArray<FVector> Vertices;
-		TArray<FVector> Normals;
-		TArray<FVector2D> UV;
-		TArray<FProcMeshTangent> Tangents;
-		TArray<int32> Triangles;
+		FSeverPart Part;
+		TArray<FVector>& Vertices = Part.Vertices;
+		TArray<int32> FarTriangles;
 
 		// The bone that moves a vertex most.
 		const auto MainBone = [&](int32 Vertex)
@@ -292,41 +640,144 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 			}
 			return LocalVertex >= 0 && InLimb.IsValidIndex(BestBone) ? BestBone : INDEX_NONE;
 		};
-		// A vertex belongs to the limb when the bone that moves it most does.
+
+		// How much of a vertex the limb moves in all.
+		const auto ShareOf = [&](int32 Vertex, const TArray<bool>& Which)
+		{
+			double Share = 0.0;
+			double All = 0.0;
+			for (uint32 Influence = 0; Influence < Weights.GetMaxBoneInfluences(); ++Influence)
+			{
+				const double Weight = Weights.GetBoneWeight(Vertex, Influence);
+				const int32 Local = Weights.GetBoneIndex(Vertex, Influence);
+				All += Weight;
+				Share += Section.BoneMap.IsValidIndex(Local) && Which[Section.BoneMap[Local]] ? Weight : 0.0;
+			}
+			return All > 0.0 ? Share / All : 0.0;
+		};
+		const auto LimbShare = [&](int32 Vertex) { return ShareOf(Vertex, InLimb); };
+		// A vertex belongs to the limb when its bones move a fair part of it, so the plane of the cut and not the edge of the
+		// limb's own skin ends the piece.
 		const auto IsInLimb = [&](int32 Vertex)
 		{
-			const int32 Bone = MainBone(Vertex);
-			return Bone != INDEX_NONE && InLimb[Bone];
+			return LimbShare(Vertex) > SeverLimbLeastShare;
 		};
+		// How a direction on the skin lies as the body stands.
+		const auto Turned = [&](int32 Vertex, const FVector3f& Rest)
+		{
+			FVector3f Sum = FVector3f::ZeroVector;
+			for (uint32 Influence = 0; Influence < Weights.GetMaxBoneInfluences(); ++Influence)
+			{
+				const int32 Local = Weights.GetBoneIndex(Vertex, Influence);
+				const float Weight = Weights.GetBoneWeight(Vertex, Influence);
+				if (Weight > 0.f && Section.BoneMap.IsValidIndex(Local) && RefToLocals.IsValidIndex(Section.BoneMap[Local]) && !Gone[Section.BoneMap[Local]])
+				{
+					Sum += FVector3f(RefToLocals[Section.BoneMap[Local]].TransformVector(Rest)).GetSafeNormal() * Weight;
+				}
+			}
+			return LayerToBody.TransformVectorNoScale(FVector(Sum.IsNearlyZero() ? Rest : Sum)).GetSafeNormal();
+		};
+		const auto AddVertex = [&](FSeverPart& To, int32 Vertex, const FVector& At)
+		{
+			To.Normals.Add(Turned(Vertex, FVector3f(Static.VertexTangentZ(Vertex))));
+			To.UV.Add(FVector2D(Static.GetVertexUV(Vertex, 0)));
+			const FVector Bind = FVector(Lod.StaticVertexBuffers.PositionVertexBuffer.VertexPosition(Vertex)) - JointBind;
+			const FVector BindNormal = FVector(FVector3f(Static.VertexTangentZ(Vertex)));
+			To.UV1.Add(FVector2D(Bind.X, Bind.Y));
+			To.UV2.Add(FVector2D(Bind.Z, BindNormal.X));
+			To.UV3.Add(FVector2D(BindNormal.Y, BindNormal.Z));
+			To.Tangents.Add(FProcMeshTangent(Turned(Vertex, FVector3f(Static.VertexTangentX(Vertex))), false));
+			return To.Vertices.Add(At);
+		};
+		// Hidden bones are drawn shrunk to a point at the bone they hang from.
+		const FVector DrawnInTo = PieceTransform.InverseTransformPosition(Body->GetBoneLocation(Body->GetParentBone(SeverBone)));
+		// Where a point of the stump's skin lies: at the cut as the body stands, and further off it drawn in as the body's own is
+		// with the limb's bones hidden, so the one runs into the other.
+		const auto CuffPoint = [&](int32 Vertex)
+		{
+			const FVector Stands(Skinned[Vertex]);
+			const double Share = LimbShare(Vertex);
+			const double Behind = -FVector::DotProduct(Stands - CutOrigin, CutNormal);
+			const double Own = FMath::SmoothStep(SeverCuffLeastWeight * 2.0, 0.15, Share) * (1.0 - FMath::SmoothStep(SeverCuffMostCm * 0.5, SeverCuffMostCm, Behind));
+			return FMath::Lerp(FMath::Lerp(Stands, DrawnInTo, Share), Stands, Own) + Turned(Vertex, FVector3f(Static.VertexTangentZ(Vertex))) * SeverCuffOverCm;
+		};
+		int32 LeftOut = 0;
+		FSeverPart Cuff;
+		TMap<int32, int32> CuffRemap;
 
 		for (uint32 Triangle = 0; Triangle < Section.NumTriangles; ++Triangle)
 		{
 			const uint32 First = Section.BaseIndex + Triangle * 3;
 			const int32 Corners[3] = { static_cast<int32>(Indices->Get(First)), static_cast<int32>(Indices->Get(First + 1)), static_cast<int32>(Indices->Get(First + 2)) };
-			if (!IsInLimb(Corners[0]) && !IsInLimb(Corners[1]) && !IsInLimb(Corners[2]))
+			const bool bOnLimb = IsInLimb(Corners[0]) || IsInLimb(Corners[1]) || IsInLimb(Corners[2]);
+			if (!bMuscle && (LimbShare(Corners[0]) > SeverCuffLeastWeight || LimbShare(Corners[1]) > SeverCuffLeastWeight || LimbShare(Corners[2]) > SeverCuffLeastWeight))
+			{
+				bool bNear = true;
+				for (const int32 Corner : Corners)
+				{
+					const int32 Bone = MainBone(Corner);
+					bNear &= (Bone == INDEX_NONE || !Far[Bone]) && ShareOf(Corner, Gone) <= SeverCuffLeastWeight
+						&& FVector::DotProduct(FVector(Skinned[Corner]) - CutOrigin, CutNormal) > -(SeverCuffMostCm + SeverCuffOverlapCm);
+				}
+				for (int32 Index = 0; bNear && Index < 3; ++Index)
+				{
+					int32* Known = CuffRemap.Find(Corners[Index]);
+					Cuff.Triangles.Add(Known ? *Known : CuffRemap.Add(Corners[Index], AddVertex(Cuff, Corners[Index], CuffPoint(Corners[Index]))));
+				}
+			}
+			if (!bOnLimb)
 			{
 				continue;
 			}
+			bool bFar = true;
+			bool bGone = false;
+			for (const int32 Corner : Corners)
+			{
+				const int32 Bone = MainBone(Corner);
+				bFar &= Bone != INDEX_NONE && Far[Bone];
+				bGone |= ShareOf(Corner, Gone) > SeverCuffLeastWeight;
+			}
+			if (bGone)
+			{
+				++LeftOut;
+				continue;
+			}
+			TArray<int32>& Into = bFar ? FarTriangles : Part.Triangles;
 			for (const int32 Corner : Corners)
 			{
 				int32* Known = Remap.Find(Corner);
 				if (!Known)
 				{
-					if (const int32 Bone = MainBone(Corner); Bone != INDEX_NONE && InLimb[Bone])
+					if (const int32 Bone = MainBone(Corner); !bMuscle && Bone != INDEX_NONE && InLimb[Bone])
 					{
 						PartPoints.FindOrAdd(PartOf[Bone]).Add(FVector(Skinned[Corner]));
 					}
-					const int32 New = Vertices.Add(IsInLimb(Corner) ? FVector(Skinned[Corner]) : KeepOnBodySide(FVector(Skinned[Corner])));
-					Normals.Add(LayerToBody.TransformVectorNoScale(FVector(FVector3f(Static.VertexTangentZ(Corner)))));
-					UV.Add(FVector2D(Static.GetVertexUV(Corner, 0)));
-					Tangents.Add(FProcMeshTangent(LayerToBody.TransformVectorNoScale(FVector(FVector3f(Static.VertexTangentX(Corner)))), false));
+					const int32 New = AddVertex(Part, Corner, IsInLimb(Corner) ? FVector(Skinned[Corner]) : KeepOnBodySide(FVector(Skinned[Corner])));
 					Known = &Remap.Add(Corner, New);
 				}
-				Triangles.Add(*Known);
+				Into.Add(*Known);
 			}
 		}
 
-		if (!Triangles.IsEmpty())
+		UE_CLOG(LeftOut > 0, LogAedir, Log, TEXT("[Sever] %s: %d triangles of %s already gone with an earlier cut"), *SeverBone.ToString(), LeftOut, *LayerAsset->GetName());
+		if (bMuscle)
+		{
+			Part.Cut(CutOrigin + CutNormal * SeverMuscleInsideCm, CutNormal);
+			Part.Triangles.Append(FarTriangles);
+			Part.AddTo(PieceMuscle, Layer->GetMaterial(Section.MaterialIndex));
+			continue;
+		}
+		if (!Cuff.Triangles.IsEmpty())
+		{
+			int32 MaterialIndex = Section.MaterialIndex;
+			if (const FSkeletalMeshLODInfo* LodInfo = LayerAsset->GetLODInfo(0); LodInfo && LodInfo->LODMaterialMap.IsValidIndex(SectionIndex) && LodInfo->LODMaterialMap[SectionIndex] != INDEX_NONE)
+			{
+				MaterialIndex = LodInfo->LODMaterialMap[SectionIndex];
+			}
+			Cuff.Cut(CutOrigin, -CutNormal);
+			Cuffs.Emplace(MoveTemp(Cuff), Layer->GetMaterial(MaterialIndex));
+		}
+		if (!Part.Triangles.IsEmpty() || !FarTriangles.IsEmpty())
 		{
 			// A level of detail may map its sections onto the mesh's materials its own way (the face's does): that map wins.
 			int32 MaterialIndex = Section.MaterialIndex;
@@ -334,14 +785,19 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 			{
 				MaterialIndex = LodInfo->LODMaterialMap[SectionIndex];
 			}
-			UE_LOG(LogAedir, Verbose, TEXT("[Sever] %s section %d of %s: %d triangles, material %s"), *SeverBone.ToString(), SectionIndex, *LayerAsset->GetName(), Triangles.Num() / 3, *GetNameSafe(Layer->GetMaterial(MaterialIndex)));
-			Mesh->CreateMeshSection(MadeSections, Vertices, Triangles, Normals, UV, TArray<FColor>(), Tangents, false);
-			Mesh->SetMaterial(MadeSections, Layer->GetMaterial(MaterialIndex));
+			UE_LOG(LogAedir, Verbose, TEXT("[Sever] %s section %d of %s: %d triangles, material %s"), *SeverBone.ToString(), SectionIndex, *LayerAsset->GetName(), (Part.Triangles.Num() + FarTriangles.Num()) / 3, *GetNameSafe(Layer->GetMaterial(MaterialIndex)));
+			Part.Cut(CutOrigin - CutNormal * SeverEdgeKeepCm, CutNormal);
+			Part.AddTo(Mesh, Layer->GetMaterial(MaterialIndex));
 			++MadeSections;
 			const int32 Step = FMath::Max(Vertices.Num() / SeverHullPoints, 1);
 			for (int32 Index = 0; Index < Vertices.Num(); Index += Step)
 			{
 				HullPoints.Add(Vertices[Index]);
+			}
+			if (!FarTriangles.IsEmpty())
+			{
+				Part.Triangles = MoveTemp(FarTriangles);
+				Whole.Emplace(MoveTemp(Part), Layer->GetMaterial(MaterialIndex));
 			}
 		}
 	}
@@ -355,7 +811,42 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 
 	const FTransform& ToBody = PieceTransform;
 	UProceduralMeshComponent* Other = nullptr;
+	const int32 SkinSections = Mesh->GetNumSections();
 	UKismetProceduralMeshLibrary::SliceProceduralMesh(Mesh, JointWorld, Normal, false, Other, EProcMeshSliceCapOption::CreateNewSectionForCap, SeverFlesh());
+	const TOptional<FProcMeshSection> Cap = Mesh->GetNumSections() > SkinSections ? TOptional<FProcMeshSection>(*Mesh->GetProcMeshSection(SkinSections)) : TOptional<FProcMeshSection>();
+	for (const TPair<FSeverPart, UMaterialInterface*>& Part : Whole)
+	{
+		Part.Key.AddTo(Mesh, Part.Value);
+	}
+	// The bone: the limb's own, and what lies at the joint of the bone it hung from, each side's end standing a little out
+	// of its flesh.
+	const FName HungFrom = Body->GetParentBone(SeverBone);
+	UProceduralMeshComponent* PieceBones = AddPart(TEXT("PieceBones"));
+	SeverBones(PieceBones, Body, SeverBone, HungFrom, PieceTransform, BodySize, JointWorld, Normal, BoneProudCm, true);
+	if (UProceduralMeshComponent* StumpBones = NewObject<UProceduralMeshComponent>(Body->GetOwner()))
+	{
+		StumpBones->ComponentTags.Add(SeverStumpTag);
+		StumpBones->ComponentTags.Add(SeverBone);
+		StumpBones->SetWorldTransform(PieceTransform);
+		StumpBones->RegisterComponent();
+		StumpBones->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		SeverBones(StumpBones, Body, SeverBone, HungFrom, PieceTransform, BodySize, JointWorld, Normal, BoneProudCm, false);
+		SeverHangFrom(StumpBones, PieceTransform, Body, HungFrom);
+	}
+	// The skin round the end of the stump, as it lay: hiding the limb's bones draws the body's own in to the joint.
+	if (UProceduralMeshComponent* StumpSkin = Cuffs.IsEmpty() ? nullptr : NewObject<UProceduralMeshComponent>(Body->GetOwner()))
+	{
+		StumpSkin->ComponentTags.Add(SeverStumpTag);
+		StumpSkin->ComponentTags.Add(SeverBone);
+		StumpSkin->SetWorldTransform(PieceTransform);
+		StumpSkin->RegisterComponent();
+		StumpSkin->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		for (const TPair<FSeverPart, UMaterialInterface*>& Cuff : Cuffs)
+		{
+			Cuff.Key.AddTo(StumpSkin, Cuff.Value);
+		}
+		SeverHangFrom(StumpSkin, PieceTransform, Body, HungFrom);
+	}
 	// Its collision is a hull for each part that moves on a bone of its own, so a bent arm lies on the ground on its upper
 	// arm, forearm and hand as drawn, not on one box round all of it. A part that would come out thinner than a finger
 	// collides as the box round its points made that thick instead, since a flat hull breaks the physics' queries on it.
@@ -460,20 +951,79 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 		const FVector AxisX = FVector::CrossProduct(Normal, FMath::Abs(Normal.Z) > 0.9 ? FVector::ForwardVector : FVector::UpVector).GetSafeNormal();
 		const FVector AxisY = FVector::CrossProduct(Normal, AxisX);
 		const FTransform& Parent = Body->GetSocketTransform(ParentBone);
-		Vertices.Add(Parent.InverseTransformPositionNoScale(JointWorld));
-		Normals.Add(Parent.InverseTransformVectorNoScale(Normal));
-		UV.Add(FVector2D(0.5, 0.5));
-		for (int32 Index = 0; Index <= Sides; ++Index)
+		if (Cap && Cap->ProcIndexBuffer.Num() >= 3)
 		{
-			const double Angle = UE_TWO_PI * Index / Sides;
-			const double Rough = Radius * (1.0 + 0.12 * FMath::Sin(Angle * 5.0));
-			Vertices.Add(Parent.InverseTransformPositionNoScale(JointWorld + (AxisX * FMath::Cos(Angle) + AxisY * FMath::Sin(Angle)) * Rough - Normal * 1.5));
-			Normals.Add(Parent.InverseTransformVectorNoScale(Normal));
-			UV.Add(FVector2D(0.5 + 0.5 * FMath::Cos(Angle), 0.5 + 0.5 * FMath::Sin(Angle)));
+			// The very shape the limb was cut across, facing out, its rim going back in under the skin round it.
+			const auto ToParent = [&](const FVector& Local) { return Parent.InverseTransformPosition(PieceTransform.TransformPosition(Local)); };
+			FVector Middle = FVector::ZeroVector;
+			for (const FProcMeshVertex& Vertex : Cap->ProcVertexBuffer)
+			{
+				Middle += Vertex.Position / Cap->ProcVertexBuffer.Num();
+				Vertices.Add(ToParent(Vertex.Position));
+				Normals.Add(Parent.InverseTransformVectorNoScale(Normal));
+				UV.Add(Vertex.UV0);
+			}
+			TMap<TPair<int32, int32>, int32> Rim;
+			// Which way round a triangle is listed to face out.
+			double Turn = 0.0;
+			for (int32 Index = 0; Index + 2 < Cap->ProcIndexBuffer.Num(); Index += 3)
+			{
+				const int32 Corner[3] = { static_cast<int32>(Cap->ProcIndexBuffer[Index]), static_cast<int32>(Cap->ProcIndexBuffer[Index + 1]), static_cast<int32>(Cap->ProcIndexBuffer[Index + 2]) };
+				Triangles.Append({ Corner[0], Corner[2], Corner[1] });
+				Turn += FVector::DotProduct(FVector::CrossProduct(Vertices[Corner[2]] - Vertices[Corner[0]], Vertices[Corner[1]] - Vertices[Corner[0]]), Normals[Corner[0]]);
+				for (int32 Side = 0; Side < 3; ++Side)
+				{
+					const int32 A = Corner[Side];
+					const int32 B = Corner[(Side + 1) % 3];
+					++Rim.FindOrAdd(TPair<int32, int32>(FMath::Min(A, B), FMath::Max(A, B)));
+				}
+			}
+			// Back along the limb, not along a slanting cut; at a socket the way the cut faces is all there is to go by.
+			const bool bAlongLimb = !Body->GetParentBone(ParentBone).IsNone() && FVector::DotProduct((Body->GetBoneLocation(ParentBone) - JointWorld).GetSafeNormal(), -Normal) > 0.6;
+			const FVector Back = PieceTransform.InverseTransformVectorNoScale(bAlongLimb ? (Body->GetBoneLocation(ParentBone) - JointWorld).GetSafeNormal() : -Normal) * SeverStumpSkirtCm;
+			for (const TPair<TPair<int32, int32>, int32>& Edge : Rim)
+			{
+				if (Edge.Value != 1)
+				{
+					continue;
+				}
+				const int32 From = Vertices.Num();
+				for (const int32 Top : { Edge.Key.Key, Edge.Key.Value })
+				{
+					const FVector At = Cap->ProcVertexBuffer[Top].Position;
+					const FVector Out = Parent.InverseTransformVectorNoScale(PieceTransform.TransformVectorNoScale((At - Middle).GetSafeNormal()));
+					Vertices.Append({ ToParent(At), ToParent(Middle + (At - Middle) * SeverStumpSkirtShare + Back) });
+					Normals.Append({ Out, Out });
+					UV.Append({ Cap->ProcVertexBuffer[Top].UV0, Cap->ProcVertexBuffer[Top].UV0 + FVector2D(0.3, 0.3) });
+				}
+				const double Round = FVector::DotProduct(FVector::CrossProduct(Vertices[From + 1] - Vertices[From], Vertices[From + 2] - Vertices[From]), Normals[From]);
+				if ((Round > 0.0) == (Turn > 0.0))
+				{
+					Triangles.Append({ From, From + 1, From + 2, From + 2, From + 1, From + 3 });
+				}
+				else
+				{
+					Triangles.Append({ From, From + 2, From + 1, From + 2, From + 3, From + 1 });
+				}
+			}
 		}
-		for (int32 Index = 0; Index < Sides; ++Index)
+		else
 		{
-			Triangles.Append({ 0, Index + 1, Index + 2, 0, Index + 2, Index + 1 });
+			Vertices.Add(Parent.InverseTransformPosition(JointWorld));
+			Normals.Add(Parent.InverseTransformVectorNoScale(Normal));
+			UV.Add(FVector2D(0.5, 0.5));
+			for (int32 Index = 0; Index <= Sides; ++Index)
+			{
+				const double Angle = UE_TWO_PI * Index / Sides;
+				const double Rough = Radius * (1.0 + 0.12 * FMath::Sin(Angle * 5.0));
+				Vertices.Add(Parent.InverseTransformPosition(JointWorld + (AxisX * FMath::Cos(Angle) + AxisY * FMath::Sin(Angle)) * Rough - Normal * 1.5));
+				Normals.Add(Parent.InverseTransformVectorNoScale(Normal));
+				UV.Add(FVector2D(0.5 + 0.5 * FMath::Cos(Angle), 0.5 + 0.5 * FMath::Sin(Angle)));
+			}
+			for (int32 Index = 0; Index < Sides; ++Index)
+			{
+				Triangles.Append({ 0, Index + 1, Index + 2, 0, Index + 2, Index + 1 });
+			}
 		}
 		Stump->ComponentTags.Add(SeverStumpTag);
 		Stump->ComponentTags.Add(SeverBone);
@@ -506,6 +1056,11 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 	for (USceneComponent* Strapped : OnLimb)
 	{
 		Strapped->AttachToComponent(Mesh, FAttachmentTransformRules::KeepWorldTransform);
+		// The stump of what was cut off it before is the piece's own now, and goes when it does.
+		if (Strapped->ComponentHasTag(SeverStumpTag))
+		{
+			Strapped->Rename(nullptr, Piece, REN_DontCreateRedirectors | REN_DoNotDirty | REN_NonTransactional);
+		}
 	}
 
 	// The hair grown on the head goes with the head, still and as it lay: it was left standing on the neck. Unbound from
@@ -566,6 +1121,11 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 		}
 	}
 	return Piece;
+}
+
+bool AedirSever::IsStumpOf(const USceneComponent* Part, FName SeverBone)
+{
+	return Part && Part->ComponentHasTag(SeverStumpTag) && Part->ComponentHasTag(SeverBone);
 }
 
 void AedirSever::RestoreLimb(USkeletalMeshComponent* Body, FName SeverBone)

@@ -1338,6 +1338,7 @@ private:
 	FVector LastSlicePoint[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	TWeakObjectPtr<AActor> LastSliceVictim[2];
 	double LastSliceTime[2] = { -1.0, -1.0 };
+	void LetEdgeThroughSkin(EAedirHand Hand, const FVector& From, const FVector& To, const FVector& FromVelocity, const FVector& ToVelocity);
 	void SliceAlong(EAedirHand Hand, class AAedirCreature* Victim, const FHitResult& Hit, const FVector& TipVelocity, const FVector& BladeDir, double Now);
 	void Rebound(EAedirHand Hand, FAedirArmDynamics& Arm, const FVector& Normal, float IntoSpeed, float Length);
 	double LastWhooshTime[2] = { -1.0, -1.0 };

@@ -946,6 +946,8 @@ int32 UAedirContentCommandlet::Main(const FString& Params)
 	ContentBuildFlesh(ToSave);
 	ContentOpenMesh(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple"), ToSave);
 	ContentOpenMesh(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Quinn_Simple.SKM_Quinn_Simple"), ToSave);
+	ContentOpenMesh(TEXT("/Game/Aedir/Characters/Anatomy/SK_AnatomyMuscle.SK_AnatomyMuscle"), ToSave);
+	ContentOpenMesh(TEXT("/Game/Aedir/Characters/Anatomy/SK_AnatomyBones.SK_AnatomyBones"), ToSave);
 	if (!UEditorLoadingAndSavingUtils::SavePackages(ToSave, false))
 	{
 		UE_LOG(LogAedirEditor, Error, TEXT("Saving the content failed."));

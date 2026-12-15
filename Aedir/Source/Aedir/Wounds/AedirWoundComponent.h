@@ -168,6 +168,67 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds", meta=(ClampMin="0", Units="cm/s"))
 	float EdgeCutLeastSpeed = 420.f;
 
+	// A blade faster than EdgeCutLeastSpeed goes this deep into the body, through the skin, before the muscle stops it;
+	// slower, and all that is not an edge, stops at the skin.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="4", Units="cm"))
+	float SkinThicknessCm = 1.2f;
+
+	// The second step: an edge faster than this cuts the muscle too and is stopped by the bone under it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", Units="cm/s"))
+	float MuscleCutLeastSpeed = 2200.f;
+
+	// How deep such an edge goes: to the bone where it struck, within these (cm; the belly has no bone near).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
+	FVector2D MuscleCutDepthMinMaxCm = FVector2D(1.6f, 7.f);
+
+	// A cut to the bone is at least this bad (0 to 1), and its muscle gapes this share of the skin over it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="1"))
+	float BoneCutLeastSeverity = 0.45f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="1"))
+	float MuscleGapeShare = 0.7f;
+
+	// A bone gives only where skin and muscle are cut away over it, to another blow straight on it: within this of the bare
+	// place (cm), this long after it was laid bare, while it has not healed past this share.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", Units="cm"))
+	float BareBoneReachCm = 9.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", Units="s"))
+	float BareBoneAfterSeconds = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="1"))
+	float BareBoneHealedShare = 0.5f;
+
+	// What an edge this fast goes through: 0 nothing, 1 the skin, 2 the muscle as well. What is worn over it slows it for the
+	// muscle by the share it protects.
+	int32 GetCutLevel(float Speed, float Protection = 0.f) const;
+	// How deep (cm, as the body stands) an edge of that level goes in there before something stops it.
+	float GetCutDepthCm(int32 Level, FName Bone, const FVector& WorldLocation) const;
+
+	// An open cut gapes and shows the muscle under the skin: half its length and half its width, from the slightest cut to
+	// the worst (cm), and half the width of the hole a point leaves. It closes as it heals.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
+	FVector2D CutHalfLengthMinMaxCm = FVector2D(1.6f, 6.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
+	FVector2D CutHalfWidthMinMaxCm = FVector2D(0.2f, 1.1f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
+	FVector2D StabHalfWidthMinMaxCm = FVector2D(0.3f, 0.8f);
+
+	// A limb cut off at a joint shows its bone standing this far out of the flesh, on the body and on the piece.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="5", Units="cm"))
+	float BoneProudCm = 0.9f;
+
+	// How the edge that opens the next wound goes and lies: the cut runs where its sweep meets the skin. Taken by that wound.
+	// Level as GetCutLevel has it.
+	void SetCutWay(const FVector& Motion, const FVector& Blade, int32 Level = 0)
+	{
+		CutMotion = Motion;
+		CutBlade = Blade;
+		CutLevel = Level;
+	}
+
 	UPROPERTY(EditAnywhere, Category="Aedir|Wounds|Blunt")
 	float BluntBruiseJoules = 90.f;
 
@@ -263,8 +324,9 @@ public:
 	UFUNCTION(BlueprintPure, Category="Aedir|Wounds")
 	bool IsBleeding() const;
 
-	// Server only. A cut hard enough parts the limb at the joint it landed on. Says whether it did.
-	bool TrySever(FName HitBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push, float EnergyJoules, float ArmorProtection);
+	// Server only. A cut hard enough on a bone laid bare by an earlier one parts the limb at the joint above it; AtOnce needs
+	// no bare bone. Says whether it did.
+	bool TrySever(FName HitBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push, float EnergyJoules, float ArmorProtection, bool bAtOnce = false);
 	bool IsSevered(FName Bone) const { return SeveredBones.Contains(Bone); }
 	bool HasSevered() const { return !SeveredBones.IsEmpty(); }
 	// Server only. Every limb cut off is whole on the body again, and the pieces cut off are gone. Says how many came back.
@@ -343,9 +405,6 @@ private:
 	UPROPERTY(Replicated)
 	uint8 BrokenLimbs = 0;
 
-	// How much cutting each joint has taken so far, towards parting it.
-	TMap<FName, float> CutWear;
-
 	// How much each place has taken from blunt blows, and when it was last worked out (server time).
 	struct FAedirBluntWear
 	{
@@ -409,6 +468,41 @@ private:
 	float StumpDebt = 0.f;
 	float DeadSeconds = 0.f;
 	bool UsesSkinBlood();
+
+	// The layers under the skin. While a cut is open the body and the face wear a copy of their skin that opens where the
+	// cuts are, and the muscle is there under it, following the body; closed, all is as it was.
+	struct FAedirOpenSkin
+	{
+		TWeakObjectPtr<USkeletalMeshComponent> Mesh;
+		int32 Slot = 0;
+		TWeakObjectPtr<class UMaterialInterface> Closed;
+		TWeakObjectPtr<UMaterialInstanceDynamic> Open;
+	};
+	TArray<FAedirOpenSkin> OpenSkins;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInterface>> OpenSkinKeep;
+	UPROPERTY(Transient)
+	TObjectPtr<USkeletalMeshComponent> Muscle;
+	UPROPERTY(Transient)
+	TObjectPtr<USkeletalMeshComponent> BoneLayer;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> MuscleLook;
+	UPROPERTY(Transient)
+	TObjectPtr<class UTexture2D> CutData;
+	// The cuts as the materials were last told of them.
+	TArray<FLinearColor> CutTexels;
+	int32 CutCount = 0;
+	FVector CutMotion = FVector::ZeroVector;
+	FVector CutBlade = FVector::ZeroVector;
+	int32 CutLevel = 0;
+	// How far off the drawn skin each cut was found, along its own way out (the bodies' shapes are not quite the skin).
+	TMap<uint8, TPair<FVector, float>> CutLift;
+	float LiftToSkin(const FAedirWound& Wound, const FVector& Point, const FVector& Normal);
+	void UpdateOpenCuts();
+	void OpenSkin(bool bOpen);
+	void TellCuts(UMaterialInstanceDynamic* Look, class UTexture2D* Data) const;
+	// The piece cut off at that bone keeps the cuts it had.
+	void KeepCutsOnPiece(AActor* Piece, FName Bone);
 	// Carries the blood shed since the last update down the skin the way it goes down now.
 	void UpdateBloodStreams(FAedirWoundVisual& Visual, const FAedirWound& Wound, float Shed, float DeltaTime);
 	void UpdateSkinBlood();

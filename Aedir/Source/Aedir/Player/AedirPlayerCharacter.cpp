@@ -5155,7 +5155,7 @@ void AAedirPlayerCharacter::CutTest(const FString& Bone)
 	if (Nearest && Nearest->Wounds)
 	{
 		const FVector Where = Nearest->GetMesh()->GetBoneLocation(FName(*Bone));
-		const bool bCut = Nearest->Wounds->TrySever(FName(*Bone), Where, FVector(0.3, 0.2, 1.0).GetSafeNormal(), Nearest->GetActorRightVector() * 500.0, 500.f, 0.f);
+		const bool bCut = Nearest->Wounds->TrySever(FName(*Bone), Where, FVector(0.3, 0.2, 1.0).GetSafeNormal(), Nearest->GetActorRightVector() * 500.0, 500.f, 0.f, true);
 		UE_LOG(LogTemp, Display, TEXT("[Cut] %s %s: %d, %s stands at %s"), *Nearest->NpcName.ToString(), *Bone, bCut ? 1 : 0, *Nearest->NpcName.ToString(), *Nearest->GetActorLocation().ToCompactString());
 	}
 }

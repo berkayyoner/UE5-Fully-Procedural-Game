@@ -1,4 +1,5 @@
 #include "Combat/AedirCombatComponent.h"
+#include "Combat/AedirSkinPassSubsystem.h"
 #include "EngineUtils.h"
 #include "Animation/AedirGaitComponent.h"
 #include "Player/AedirPlayerCharacter.h"
@@ -650,6 +651,12 @@ namespace
 	constexpr float AedirSliceFullSpeed = 1200.f;
 	constexpr float AedirSliceStepCm = 2.5f;
 	constexpr double AedirSliceKeepSeconds = 0.3;
+	// An edge let through the skin stays let through this long after it last touched there, so it is not pushed back out of
+	// the cut it made as it slows in it.
+	constexpr float AedirSkinPassSeconds = 0.15f;
+	// The parts a cutting edge will come to within this long, this near its way, are opened to it before it gets there.
+	constexpr float AedirSkinPassAheadSeconds = 0.06f;
+	constexpr float AedirSkinPassReachCm = 4.f;
 	const FVector2f AedirSliceSeverityMinMax(0.02f, 0.2f);
 	const FVector2f AedirSliceGlanceSeverityMinMax(0.12f, 0.35f);
 	// A glancing edge opens the skin only past AedirGlanceCutLeastJoules, as deep as the glance can at AedirGlanceCutFullJoules.
@@ -4301,6 +4308,7 @@ void UAedirCombatComponent::UpdateLodged(EAedirHand Hand, FAedirArmDynamics& Arm
 	{
 		if (Victim && Victim->Wounds && bTorn && IsAuthoritative())
 		{
+			Victim->Wounds->SetCutWay(Pull, Dir);
 			Victim->Wounds->AddWound(Arm.LodgedBone, Tip, -Dir, EAedirDamageType::Slash, AedirLodgedTearJoules + Arm.LodgedDepthCm * AedirLodgedTearJoulesPerCm, 0.f, Dir * 10.f);
 			UE_LOG(LogAedir, Log, TEXT("[Lodge] %s tore the blade out of %s"), *Creature->GetName(), *Victim->GetName());
 		}
@@ -4709,6 +4717,8 @@ void UAedirCombatComponent::UpdateImpacts(EAedirHand Hand, FAedirArmDynamics& Ar
 		return;
 	}
 
+	LetEdgeThroughSkin(Hand, From, To, FromVelocity, ToVelocity);
+
 	const float MassEff = GetArmTotalMass(Hand);
 	const double Now = World->GetTimeSeconds();
 	// The weapon's length is swept at close steps along its way, so nothing it passed through slips between two of them.
@@ -4864,6 +4874,72 @@ void UAedirCombatComponent::RegisterImpact(EAedirHand Hand, AActor* Victim, doub
 	Records.Add(NewRecord);
 }
 
+namespace
+{
+	// Moving the way its flat faces, a blade slaps rather than cuts.
+	bool CombatSlaps(const AAedirItemActor* Blade, const FVector& Motion, const FVector& BladeDir)
+	{
+		const FVector Across = FVector::VectorPlaneProject(Motion, BladeDir);
+		const FVector FlatNormal = Blade->GetFlatNormalWorld();
+		const float AlongShare = static_cast<float>(FMath::Abs(FVector::DotProduct(Motion.GetSafeNormal(), BladeDir)));
+		return !FlatNormal.IsNearlyZero() && !Across.IsNearlyZero() && FMath::Abs(FVector::DotProduct(Across.GetSafeNormal(), FlatNormal)) > AedirFlatStrikeShare && AlongShare < 0.7f;
+	}
+}
+
+void UAedirCombatComponent::LetEdgeThroughSkin(EAedirHand Hand, const FVector& From, const FVector& To, const FVector& FromVelocity, const FVector& ToVelocity)
+{
+	// Fast enough to cut, the edge goes through the skin and is stopped by the muscle under it; slower it stops at the skin.
+	// The physics has to know before the two meet, so the parts the blade will reach within AedirSkinPassAheadSeconds are told
+	// of now.
+	const AAedirItemActor* HeldItem = GetHeldItem(Hand);
+	const UPrimitiveComponent* ItemBody = HeldItem ? Cast<UPrimitiveComponent>(HeldItem->GetRootComponent()) : nullptr;
+	UAedirSkinPassSubsystem* Skin = GetWorld()->GetSubsystem<UAedirSkinPassSubsystem>();
+	const float Fastest = static_cast<float>(FMath::Max(FromVelocity.Size(), ToVelocity.Size()));
+	if (!Skin || !ItemBody || HeldItem->GetDamageType() != EAedirDamageType::Slash || Fastest < AedirSliceLeastSpeed)
+	{
+		return;
+	}
+	const FVector Along = To - From;
+	const FVector BladeDir = Along.GetSafeNormal();
+	const FVector Ahead = (FromVelocity + ToVelocity) * 0.5 * AedirSkinPassAheadSeconds;
+	const FVector Middle = (From + To) * 0.5;
+	FCollisionObjectQueryParams ObjectParams;
+	ObjectParams.AddObjectTypesToQuery(ECC_Pawn);
+	ObjectParams.AddObjectTypesToQuery(ECC_PhysicsBody);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirSkinPass), false);
+	Params.AddIgnoredActor(Creature);
+	Params.AddIgnoredActor(HeldItem);
+	TArray<FHitResult> Hits;
+	GetWorld()->SweepMultiByObjectType(Hits, Middle, Middle + Ahead, FRotationMatrix::MakeFromZ(BladeDir).ToQuat(), ObjectParams,
+		FCollisionShape::MakeCapsule(AedirSkinPassReachCm, static_cast<float>(Along.Size() * 0.5) + AedirSkinPassReachCm), Params);
+	for (const FHitResult& Hit : Hits)
+	{
+		const AAedirCreature* Victim = Cast<AAedirCreature>(Hit.GetActor());
+		if (!Victim || !Victim->Wounds || Hit.GetComponent() != Victim->GetMesh() || Creature->IsFriendOf(Victim) || (Victim->Stats && Victim->Stats->bInvulnerable))
+		{
+			continue;
+		}
+		const FVector At = Hit.bStartPenetrating ? FMath::ClosestPointOnSegment(Victim->GetMesh()->GetBoneLocation(Hit.BoneName), From, To) : FVector(Hit.ImpactPoint);
+		const double Share = FMath::Clamp(FVector::DotProduct(At - From, BladeDir) / FMath::Max(Along.Size(), 1.0), 0.0, 1.0);
+		const FVector Motion = FMath::Lerp(FromVelocity, ToVelocity, Share) - Victim->GetVelocity();
+		const float Speed = static_cast<float>(Motion.Size());
+		if (Victim->Wounds->GetCutLevel(Speed) < 1 || CombatSlaps(HeldItem, Motion, BladeDir))
+		{
+			continue;
+		}
+		const FAedirArmorHit Armour = Victim->Interaction ? Victim->Interaction->GetArmorAt(Hit.BoneName, At, EAedirDamageType::Slash) : FAedirArmorHit();
+		if (!Armour.bCovered || Armour.Material == EAedirArmorMaterial::Soft)
+		{
+			// Through the skin to the muscle, or faster through both to the bone. In it already, it was told how deep.
+			const FBodyInstance* Edge = ItemBody->GetBodyInstance(NAME_None, false);
+			const FBodyInstance* Part = Victim->GetMesh()->GetBodyInstance(Hit.BoneName);
+			const int32 Level = Victim->Wounds->GetCutLevel(Speed, Armour.Protection);
+			const float Depth = Hit.bStartPenetrating && Skin->GetDepth(Edge, Part) > 0.f ? Skin->GetDepth(Edge, Part) : Victim->Wounds->GetCutDepthCm(Level, Hit.BoneName, At);
+			Skin->LetIn(Edge, Part, Depth, AedirSkinPassSeconds);
+		}
+	}
+}
+
 void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, const FHitResult& Hit, const FVector& TipVelocity, const FVector& BladeDir, double Now)
 {
 	// The edge of a blade cuts the skin wherever it is drawn over it: in a cut going on through the body, in one dragged
@@ -4881,23 +4957,19 @@ void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, 
 	{
 		return;
 	}
-	// Moving the way its flat faces, the blade slaps rather than cuts.
-	const FVector Across = FVector::VectorPlaneProject(Motion, BladeDir);
-	const FVector FlatNormal = HeldItem->GetFlatNormalWorld();
-	const float AlongShare = static_cast<float>(FMath::Abs(FVector::DotProduct(Motion.GetSafeNormal(), BladeDir)));
-	if (!FlatNormal.IsNearlyZero() && !Across.IsNearlyZero() && FMath::Abs(FVector::DotProduct(Across.GetSafeNormal(), FlatNormal)) > AedirFlatStrikeShare && AlongShare < 0.7f)
+	if (CombatSlaps(HeldItem, Motion, BladeDir))
 	{
 		return;
 	}
 	const int32 Index = HandIndex(Hand);
 	const FVector At = Hit.ImpactPoint;
-	if (LastSliceVictim[Index].Get() == Victim && Now - LastSliceTime[Index] < AedirSliceKeepSeconds && FVector::Dist(At, LastSlicePoint[Index]) < AedirSliceStepCm)
-	{
-		return;
-	}
 	const FName Bone = Hit.BoneName;
 	const FAedirArmorHit Armour = Victim->Interaction ? Victim->Interaction->GetArmorAt(Bone, At, EAedirDamageType::Slash) : FAedirArmorHit();
 	if (Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft)
+	{
+		return;
+	}
+	if (LastSliceVictim[Index].Get() == Victim && Now - LastSliceTime[Index] < AedirSliceKeepSeconds && FVector::Dist(At, LastSlicePoint[Index]) < AedirSliceStepCm)
 	{
 		return;
 	}
@@ -4906,8 +4978,10 @@ void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, 
 	LastSliceTime[Index] = Now;
 	const float Severity = FMath::Lerp(AedirSliceSeverityMinMax.X, AedirSliceSeverityMinMax.Y, FMath::SmoothStep(AedirSliceLeastSpeed, AedirSliceFullSpeed, Speed)) * (1.f - Armour.Protection);
 	Victim->Wounds->SetStriker(HeldItem->GetRootComponent());
+	Victim->Wounds->SetCutWay(Motion, BladeDir, Victim->Wounds->GetCutLevel(Speed, Armour.Protection));
 	const bool bOpened = Victim->Wounds->AddSlice(Bone, At, Hit.ImpactNormal, Severity, Motion, Speed);
 	Victim->Wounds->SetStriker(nullptr);
+	Victim->Wounds->SetCutWay(FVector::ZeroVector, FVector::ZeroVector);
 	if (bOpened)
 	{
 		UAedirSfxSubsystem::Play(this, EAedirSfx::Cut, At, FMath::Lerp(0.2f, 0.7f, FMath::SmoothStep(AedirSliceLeastSpeed, AedirSliceFullSpeed, Speed)));
@@ -5001,6 +5075,15 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 				continue;
 			}
 
+			// Still in a cut it has made, the edge is not pushed back out of it however slow it has become.
+			if (HeldItem)
+			{
+				const UPrimitiveComponent* ItemBody = Cast<UPrimitiveComponent>(HeldItem->GetRootComponent());
+				if (UAedirSkinPassSubsystem* Skin = World->GetSubsystem<UAedirSkinPassSubsystem>(); Skin && ItemBody)
+				{
+					Skin->KeepIn(ItemBody->GetBodyInstance(NAME_None, false), Victim->GetMesh()->GetBodyInstance(Hit.BoneName), AedirSkinPassSeconds);
+				}
+			}
 			// An edge that touches the skin cuts it where it goes, whether the blow counts again or not.
 			SliceAlong(Hand, Victim, Hit, TipVelocity, BladeDir, Now);
 			const float RelativeSpeed = FMath::Max(0.f, static_cast<float>(FVector::DotProduct(TipVelocity - Victim->GetVelocity(), -Hit.ImpactNormal)));
@@ -5221,7 +5304,11 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 	}
 	const bool bEdged = HeldItem && (Landed == EAedirDamageType::Slash || Landed == EAedirDamageType::Pierce);
 	const float CutShare = Energy * ArmorFactor / CutJoules * FMath::FRandRange(1.f - AedirCutLuck, 1.f + AedirCutLuck);
-	const bool bGlance = bEdged && CutShare < AedirCutGlanceShare;
+	// An edge fast enough to go through the muscle to the bone does not glance off.
+	const float EdgeSpeed = FMath::Max(RelativeSpeed, static_cast<float>((TipVelocity - Victim->GetVelocity()).Size()));
+	const int32 CutLevel = Victim->Wounds && Landed == EAedirDamageType::Slash && HeldItem && !bPointFirst && !(Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft)
+		? Victim->Wounds->GetCutLevel(EdgeSpeed, VictimZoneProtection) : 0;
+	const bool bGlance = bEdged && CutLevel < 2 && CutShare < AedirCutGlanceShare;
 	const float DamageShare = bGlance ? AedirGlanceDamageShare : 1.f;
 	// No one blow takes more than a share of a body's health, the head a larger one.
 	const float MaxShare = Zone == EAedirBodyZone::Head ? HeadBlowMaxHealthShare : BlowMaxHealthShare;
@@ -5319,6 +5406,7 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		// An edge that glances off bare skin still opens it, shallow; off steel or mail it only bruises what is under it.
 		Victim->Wounds->SetStriker(HeldItem ? HeldItem->GetRootComponent() : Creature->GetMesh(), HeldItem ? NAME_None : FName(Hand == EAedirHand::Left ? TEXT("hand_l") : TEXT("hand_r")));
 		const bool bMetalOver = Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft;
+		Victim->Wounds->SetCutWay(TipVelocity, BladeAxis, CutLevel);
 		if (bGlance && Landed == EAedirDamageType::Slash && !bMetalOver)
 		{
 			// As deep as the blow was hard: a light touch of the edge only marks the skin, or not at all.
@@ -5330,9 +5418,10 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		}
 		else
 		{
-			Victim->Wounds->AddWound(Bone, Hit.ImpactPoint, Hit.ImpactNormal, bGlance ? EAedirDamageType::Blunt : Landed, Energy * DamageShare, VictimZoneProtection, TipVelocity, RelativeSpeed);
+			Victim->Wounds->AddWound(Bone, Hit.ImpactPoint, Hit.ImpactNormal, bGlance ? EAedirDamageType::Blunt : Landed, Energy * DamageShare, VictimZoneProtection, TipVelocity, CutLevel >= 2 ? EdgeSpeed : RelativeSpeed);
 		}
 		Victim->Wounds->SetStriker(nullptr);
+		Victim->Wounds->SetCutWay(FVector::ZeroVector, FVector::ZeroVector);
 		LastSlicePoint[HandIndex(Hand)] = Hit.ImpactPoint;
 		LastSliceVictim[HandIndex(Hand)] = Victim;
 		LastSliceTime[HandIndex(Hand)] = GetWorld()->GetTimeSeconds();
@@ -5359,7 +5448,8 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		const float Depth = FMath::Lerp(AedirLodgeMinDepthCm, FMath::Max(GetEffectiveWeaponLength(Hand) * AedirLodgeMaxDepthShare, AedirLodgeMinDepthCm), FMath::Clamp(CutShare / AedirLodgeDeepShare, 0.f, 1.f));
 		LodgeIn(Arm, VictimBody, Bone, Hit, Arm.WeaponDir, Depth);
 	}
-	else if (bSevered || CutShare >= 1.f || !VictimBody || Bone.IsNone())
+	// An edge never goes on through a body: the muscle or the bone stops it, whatever is behind it.
+	else if (bSevered || (CutShare >= 1.f && Landed != EAedirDamageType::Slash) || !VictimBody || Bone.IsNone())
 	{
 		// Clean through: it slows, but the swing carries on through the body.
 		Outcome = TEXT("went through");
@@ -5388,7 +5478,7 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 	{
 		HeldItem->SetLodged(true);
 	}
-	UE_LOG(LogAedir, Log, TEXT("Cut: %s, share %.2f"), Outcome, CutShare);
+	UE_LOG(LogAedir, Log, TEXT("Cut: %s, share %.2f, at %.0f cm/s %s"), Outcome, CutShare, EdgeSpeed, CutLevel >= 2 ? TEXT("to the bone") : CutLevel == 1 ? TEXT("to the muscle") : TEXT("no deeper than the skin"));
 
 	// What the blow sounds like: steel on plate, a point going in, an edge opening skin, or a dull blow on flesh; a hard one
 	// is heard in the whole body as well.

@@ -12,6 +12,9 @@
 #include "Creature/AedirStatsComponent.h"
 #include "Engine/SkinnedAsset.h"
 #include "Engine/Texture2D.h"
+#include "Misc/PackageName.h"
+#include "Rendering/SkeletalMeshLODRenderData.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 #include "RenderUtils.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -33,8 +36,6 @@ namespace
 	// A cut counts towards taking a limb off from this share of what parts it; the limb gives once its cuts add up to this
 	// share, or at once to a single blow of this share; an injured limb needs this share of it.
 	constexpr float AedirSeverGoodCutShare = 0.85f;
-	constexpr float AedirSeverWearShare = 3.5f;
-	constexpr float AedirSeverOneBlowShare = 4.f;
 	constexpr float AedirSeverInjuredShare = 0.7f;
 	constexpr int32 AedirWoundPulseDrops = 5;
 	// A game day passes in 72 real minutes; a bruise is gone in a week of them.
@@ -195,6 +196,92 @@ namespace
 	// streams, then a row for each of at most four streams.
 	constexpr int32 WoundSkinBloodStreamRow = 2;
 	constexpr int32 WoundSkinBloodRows = 3 + 4;
+
+	// The open cuts' own data (see AedirEditor/Scripts/anatomy.py): at most this many at once, three rows.
+	constexpr int32 WoundCutSlots = 64;
+	constexpr int32 WoundCutRows = 3;
+	// An edge's way along the skin shorter than this (of 1) says nothing of how the cut runs.
+	constexpr double WoundCutWayLeast = 0.3;
+	const TCHAR* const WoundAnatomyPath = TEXT("/Game/Aedir/Characters/Anatomy/");
+
+	// A mesh's surface in the bind pose as points this close together (cm), read once.
+	constexpr double WoundSurfaceStepCm = 1.0;
+	const TArray<FVector3f>& WoundSurface(const USkeletalMesh* Mesh)
+	{
+		static TMap<FName, TArray<FVector3f>> Known;
+		const FName Name = Mesh ? FName(*Mesh->GetPathName()) : NAME_None;
+		if (const TArray<FVector3f>* Have = Known.Find(Name))
+		{
+			return *Have;
+		}
+		TArray<FVector3f>& Points = Known.Add(Name);
+		const FSkeletalMeshRenderData* Render = Mesh ? Mesh->GetResourceForRendering() : nullptr;
+		const FSkeletalMeshLODRenderData* Lod = Render && !Render->LODRenderData.IsEmpty() ? &Render->LODRenderData[0] : nullptr;
+		const FPositionVertexBuffer* At = Lod ? &Lod->StaticVertexBuffers.PositionVertexBuffer : nullptr;
+		const FRawStaticIndexBuffer16or32Interface* Indices = Lod ? Lod->MultiSizeIndexContainer.GetIndexBuffer() : nullptr;
+		if (!At || !At->GetVertexData() || !Indices)
+		{
+			return Points;
+		}
+		for (const FSkelMeshRenderSection& Section : Lod->RenderSections)
+		{
+			for (uint32 Triangle = 0; Triangle < Section.NumTriangles; ++Triangle)
+			{
+				const uint32 First = Section.BaseIndex + Triangle * 3;
+				const FVector3f A = At->VertexPosition(Indices->Get(First));
+				const FVector3f B = At->VertexPosition(Indices->Get(First + 1));
+				const FVector3f C = At->VertexPosition(Indices->Get(First + 2));
+				const int32 Steps = FMath::Clamp(FMath::CeilToInt(FMath::Max3(FVector3f::Dist(A, B), FVector3f::Dist(B, C), FVector3f::Dist(C, A)) / WoundSurfaceStepCm), 1, 24);
+				for (int32 U = 0; U <= Steps; ++U)
+				{
+					// The corners of small triangles come again with their neighbours: the middle alone stands for those.
+					for (int32 V = 0; V <= Steps - U; ++V)
+					{
+						Points.Add(Steps == 1 ? (A + B + C) / 3.f : A + (B - A) * (static_cast<float>(U) / Steps) + (C - A) * (static_cast<float>(V) / Steps));
+						if (Steps == 1)
+						{
+							U = V = 2;
+						}
+					}
+				}
+			}
+		}
+		return Points;
+	}
+
+	const FVector3f* WoundNearest(const TArray<FVector3f>& Points, const FVector& To)
+	{
+		const FVector3f Where(To);
+		const FVector3f* Best = nullptr;
+		float BestSquared = TNumericLimits<float>::Max();
+		for (const FVector3f& Point : Points)
+		{
+			if (const float Squared = FVector3f::DistSquared(Point, Where); Squared < BestSquared)
+			{
+				BestSquared = Squared;
+				Best = &Point;
+			}
+		}
+		return Best;
+	}
+
+	UTexture2D* WoundMakeCutData(const TArray<FLinearColor>& Texels)
+	{
+		UTexture2D* Data = UTexture2D::CreateTransient(WoundCutSlots, WoundCutRows, PF_A32B32G32R32F);
+		if (Data)
+		{
+			Data->SRGB = false;
+			Data->Filter = TF_Nearest;
+			Data->CompressionSettings = TC_HDR;
+			Data->NeverStream = true;
+			FTexture2DMipMap& Mip = Data->GetPlatformData()->Mips[0];
+			void* Out = Mip.BulkData.Lock(LOCK_READ_WRITE);
+			FMemory::Memcpy(Out, Texels.GetData(), FMath::Min<int64>(Texels.Num() * sizeof(FLinearColor), Mip.BulkData.GetBulkDataSize()));
+			Mip.BulkData.Unlock();
+			Data->UpdateResource();
+		}
+		return Data;
+	}
 }
 
 UAedirWoundComponent::UAedirWoundComponent()
@@ -224,6 +311,7 @@ void UAedirWoundComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		if (!ActiveWounds.IsEmpty() || SkinBlood)
 		{
 			UpdateSkinBlood();
+			UpdateOpenCuts();
 		}
 	}
 }
@@ -424,6 +512,26 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		LocalNormal = FVector::UpVector;
 	}
 
+	// The cut runs where the plane the edge sweeps meets the skin; swept flat along the skin, it runs the way the edge went.
+	const FVector Skin = WorldNormal.GetSafeNormal();
+	const FVector Sweep = FVector::CrossProduct(CutMotion.GetSafeNormal(), CutBlade.GetSafeNormal());
+	FVector Way = FVector::CrossProduct(Sweep, Skin);
+	if (Way.SizeSquared() < FMath::Square(WoundCutWayLeast))
+	{
+		Way = FVector::VectorPlaneProject(CutMotion.GetSafeNormal(), Skin);
+	}
+	if (Way.SizeSquared() < FMath::Square(WoundCutWayLeast))
+	{
+		Way = FVector::CrossProduct(Skin, Reference.GetUnitAxis(EAxis::X));
+	}
+	const bool bToBone = Type == EAedirWoundType::Cut && CutLevel >= 2;
+	SetCutWay(FVector::ZeroVector, FVector::ZeroVector);
+	if (bToBone)
+	{
+		Severity = FMath::Max(Severity, BoneCutLeastSeverity);
+	}
+	const FVector LocalAlong = FVector::VectorPlaneProject(Reference.InverseTransformVectorNoScale(Way), LocalNormal).GetSafeNormal();
+
 	const uint8 AddedSeverity255 = static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Severity, 0.f, 1.f) * 255.f));
 	const float ServerTime = static_cast<float>(GetWoundServerTime());
 
@@ -437,6 +545,11 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 	{
 		Existing->Severity255 = bAdd ? static_cast<uint8>(FMath::Min(255, static_cast<int32>(Existing->Severity255) + static_cast<int32>(AddedSeverity255))) : FMath::Max(Existing->Severity255, AddedSeverity255);
 		Existing->StartServerTime = ServerTime;
+		if (bToBone && !Existing->bToBone)
+		{
+			Existing->bToBone = true;
+			Existing->BaredTime = GetWoundServerTime();
+		}
 	}
 	else
 	{
@@ -451,9 +564,12 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		NewWound.Bone = ResolvedBone;
 		NewWound.Offset = LocalOffset;
 		NewWound.Normal = LocalNormal;
+		NewWound.Along = LocalAlong.IsNearlyZero() ? FVector(FVector::ForwardVector) : LocalAlong;
 		NewWound.Type = Type;
 		NewWound.Severity255 = AddedSeverity255;
 		NewWound.StartServerTime = ServerTime;
+		NewWound.bToBone = bToBone;
+		NewWound.BaredTime = GetWoundServerTime();
 	}
 
 	if (!IsDedicatedServer())
@@ -494,6 +610,7 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		}
 		Outward = Spray;
 	}
+	UE_CLOG(bToBone, LogAedir, Log, TEXT("[Layers] %s's %s is cut to the bone"), *GetNameSafe(GetOwner()), *ResolvedBone.ToString());
 	UE_LOG(LogAedir, Log, TEXT("[Wound] spray of %s at %s: %.1f cm from where the blow was found, towards %s, the blow going %s"), *ResolvedBone.ToString(), *At.ToCompactString(), FVector::Dist(At, WorldLocation), *Spray.ToCompactString(), *Direction.ToCompactString());
 	MulticastWoundSpray(At, Spray, Severity, Type, Outward, FMath::Lerp(WoundSpraySlowShare, 1.f, SprayForce) * SprayShareNow, ResolvedBone, SprayStriker.Get(), SprayStrikerBone);
 	SprayForce = 1.f;
@@ -509,7 +626,7 @@ float UAedirWoundComponent::GetTotalBleedRate() const
 	return ComputeTotalBleedRate(GetWoundServerTime());
 }
 
-bool UAedirWoundComponent::TrySever(FName HitBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push, float EnergyJoules, float ArmorProtection)
+bool UAedirWoundComponent::TrySever(FName HitBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push, float EnergyJoules, float ArmorProtection, bool bAtOnce)
 {
 	const FName Bone = AedirSever::FindSeverBone(HitBone);
 	if (Bone.IsNone() || SeveredBones.Contains(Bone) || !IsAuthoritative())
@@ -517,23 +634,30 @@ bool UAedirWoundComponent::TrySever(FName HitBone, const FVector& PlanePoint, co
 		return false;
 	}
 
-	// As in a real fight, a limb is not taken off by any blade that touches it. A cut has to be a good one, a fair share of
-	// what parts that joint, and the limb has to have taken enough such cuts before it gives: every edge that bites wears it,
-	// a glancing touch does not count. Only a blow far beyond what parts it, a heavy axe swung with the whole body, takes it
-	// at once. An injured limb gives sooner; armour turns most of an edge.
+	// A bone is not cut through skin and muscle: an earlier cut has to have laid it bare, and this blow has to land on it
+	// there, with a fair share of what parts that joint. An injured limb gives sooner; armour turns most of an edge.
+	if (!bAtOnce)
+	{
+		const USkeletalMeshComponent* Mesh = GetBodyMesh();
+		const double Now = GetWoundServerTime();
+		const bool bBare = Mesh && ActiveWounds.ContainsByPredicate([&](const FAedirWound& Wound)
+		{
+			return Wound.bToBone && AedirSever::FindSeverBone(Wound.Bone) == Bone && Now - Wound.BaredTime >= BareBoneAfterSeconds
+				&& ComputeAge01(Wound.Type, Wound.GetSeverity(), static_cast<float>(Now - Wound.StartServerTime)) < BareBoneHealedShare
+				&& FVector::Dist(WoundBoneTransform(Mesh, Wound.Bone).TransformPosition(Wound.Offset), PlanePoint) <= BareBoneReachCm * Mesh->GetComponentScale().X;
+		});
+		if (!bBare)
+		{
+			return false;
+		}
+	}
 	const AAedirCreature* Owner = Cast<AAedirCreature>(GetOwner());
 	EAedirLimb Limb;
 	const float Injury = Owner && Owner->Combat && UAedirCombatComponent::GetBoneLimb(Bone, Limb) ? Owner->Combat->GetLimbInjury(Limb) : 0.f;
 	const float Through = FMath::Max(1.f - ArmorProtection, 0.1f);
 	const float Needed = AedirSever::GetSeverJoules(Bone) * FMath::Lerp(1.f, AedirSeverInjuredShare, FMath::Clamp(Injury, 0.f, 1.f)) / Through;
+	UE_LOG(LogAedir, Log, TEXT("[Sever] %s: the bare bone at %s struck with %.0f J, parts at %.0f"), *GetNameSafe(GetOwner()), *Bone.ToString(), EnergyJoules, Needed * AedirSeverGoodCutShare);
 	if (EnergyJoules < Needed * AedirSeverGoodCutShare)
-	{
-		return false;
-	}
-	float& Wear = CutWear.FindOrAdd(Bone);
-	Wear += EnergyJoules;
-	UE_LOG(LogAedir, Log, TEXT("%s: %s cut with %.0f J, worn %.0f of %.0f"), *GetNameSafe(GetOwner()), *Bone.ToString(), EnergyJoules, Wear, Needed * AedirSeverWearShare);
-	if (Wear < Needed * AedirSeverWearShare && EnergyJoules < Needed * AedirSeverOneBlowShare)
 	{
 		return false;
 	}
@@ -629,8 +753,9 @@ void UAedirWoundComponent::MulticastSever_Implementation(FName Bone, FVector Pla
 		USkeletalMeshComponent* Body = Character->GetMesh();
 		const FVector Joint = Body->GetBoneLocation(Bone);
 		const FVector TowardBody = (Body->GetBoneLocation(Body->GetParentBone(Bone)) - Joint).GetSafeNormal();
-		if (AActor* Piece = AedirSever::CutLimb(Body, Bone, PlanePoint, PlaneNormal, Push))
+		if (AActor* Piece = AedirSever::CutLimb(Body, Bone, PlanePoint, PlaneNormal, Push, BoneProudCm))
 		{
+			KeepCutsOnPiece(Piece, Bone);
 			// The piece runs from its cut end, which faces back where the body was.
 			FAedirCutPiece& Cut = CutPieces.AddDefaulted_GetRef();
 			Cut.Piece = Piece;
@@ -801,7 +926,6 @@ void UAedirWoundComponent::HealAll()
 	BrokenLimbs = 0;
 	SeverBleedPerSecond = 0.f;
 	BluntWear.Reset();
-	CutWear.Reset();
 	OnRep_Wounds();
 }
 
@@ -1307,7 +1431,12 @@ void UAedirWoundComponent::UpdateSkinBlood()
 			const float Severity = Wound.GetSeverity();
 			const float Age = static_cast<float>(FMath::Max(0.0, Now - Wound.StartServerTime));
 			const FTransform Bind = WoundBindPose(Skeleton, WoundResolveBone(Mesh, Wound.Bone));
-			const FVector Point = Bind.TransformPosition(Wound.Offset);
+			FVector Point = Bind.TransformPosition(Wound.Offset);
+			if (Wound.Type != EAedirWoundType::Bruise)
+			{
+				const FVector Off = Bind.TransformVectorNoScale(Wound.Normal).GetSafeNormal();
+				Point += Off * LiftToSkin(Wound, Point, Off);
+			}
 			const FAedirWoundVisual* Visual = FindVisual(Wound.Id);
 			// The runs creep down as the wound bleeds, each as far as the old laid-on run went, the way the skin went down
 			// while it ran; the longest tells the material how far from the wound to look for them.
@@ -1354,6 +1483,298 @@ void UAedirWoundComponent::UpdateSkinBlood()
 			delete Regions;
 		});
 	SkinBlood->SetScalarParameterValue(TEXT("Count"), static_cast<float>(Count));
+}
+
+int32 UAedirWoundComponent::GetCutLevel(float Speed, float Protection) const
+{
+	return Speed < EdgeCutLeastSpeed ? 0 : Speed * (1.f - FMath::Clamp(Protection, 0.f, 1.f)) >= FMath::Max(MuscleCutLeastSpeed, EdgeCutLeastSpeed) ? 2 : 1;
+}
+
+float UAedirWoundComponent::GetCutDepthCm(int32 Level, FName Bone, const FVector& WorldLocation) const
+{
+	const USkeletalMeshComponent* Mesh = GetBodyMesh();
+	const float Scale = Mesh ? static_cast<float>(Mesh->GetComponentScale().X) : 1.f;
+	if (Level < 2 || !Mesh || !Mesh->GetSkinnedAsset())
+	{
+		return Level < 1 ? 0.f : SkinThicknessCm * Scale;
+	}
+	// To the nearest bone from there, as both lie in the body's bind pose.
+	float Depth = static_cast<float>(MuscleCutDepthMinMaxCm.Y);
+	const FName Resolved = WoundResolveBone(Mesh, Bone);
+	const FVector Bind = WoundBindPose(Mesh->GetSkinnedAsset()->GetRefSkeleton(), Resolved).TransformPosition(WoundBoneTransform(Mesh, Resolved).InverseTransformPosition(WorldLocation));
+	static const FString BonesPath = FString(WoundAnatomyPath) + TEXT("SK_AnatomyBones.SK_AnatomyBones");
+	const USkeletalMesh* Model = LoadObject<USkeletalMesh>(nullptr, *BonesPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (Model && Model->GetSkeleton() == Mesh->GetSkeletalMeshAsset()->GetSkeleton())
+	{
+		if (const FVector3f* Nearest = WoundNearest(WoundSurface(Model), Bind))
+		{
+			Depth = static_cast<float>(FVector::Dist(FVector(*Nearest), Bind));
+		}
+	}
+	return FMath::Clamp(Depth, static_cast<float>(MuscleCutDepthMinMaxCm.X), static_cast<float>(MuscleCutDepthMinMaxCm.Y)) * Scale;
+}
+
+float UAedirWoundComponent::LiftToSkin(const FAedirWound& Wound, const FVector& Point, const FVector& Normal)
+{
+	const USkeletalMeshComponent* Mesh = GetBodyMesh();
+	TPair<FVector, float>& Lift = CutLift.FindOrAdd(Wound.Id, TPair<FVector, float>(FVector(TNumericLimits<float>::Max()), 0.f));
+	if (!Lift.Key.Equals(Wound.Offset, 0.01))
+	{
+		const FVector3f* Nearest = WoundNearest(WoundSurface(Mesh->GetSkeletalMeshAsset()), Point);
+		const AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
+		const FVector3f* OnFace = Creature && Creature->Face ? WoundNearest(WoundSurface(Creature->Face->GetSkeletalMeshAsset()), Point) : nullptr;
+		if (OnFace && (!Nearest || FVector3f::DistSquared(*OnFace, FVector3f(Point)) < FVector3f::DistSquared(*Nearest, FVector3f(Point))))
+		{
+			Nearest = OnFace;
+		}
+		Lift.Key = Wound.Offset;
+		Lift.Value = Nearest ? static_cast<float>(FVector::DotProduct(FVector(*Nearest) - Point, Normal)) : 0.f;
+	}
+	return Lift.Value;
+}
+
+void UAedirWoundComponent::TellCuts(UMaterialInstanceDynamic* Look, UTexture2D* Data) const
+{
+	if (Look && Data)
+	{
+		Look->SetTextureParameterValue(TEXT("Cuts"), Data);
+		Look->SetScalarParameterValue(TEXT("CutCount"), static_cast<float>(CutCount));
+	}
+}
+
+void UAedirWoundComponent::OpenSkin(bool bOpen)
+{
+	USkeletalMeshComponent* Mesh = GetBodyMesh();
+	AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
+	if (!bOpen)
+	{
+		for (const FAedirOpenSkin& Skin : OpenSkins)
+		{
+			if (Skin.Mesh.IsValid() && Skin.Closed.IsValid() && Skin.Mesh->GetMaterial(Skin.Slot) == Skin.Open.Get())
+			{
+				Skin.Mesh->SetMaterial(Skin.Slot, Skin.Closed.Get());
+			}
+		}
+		OpenSkins.Reset();
+		OpenSkinKeep.Reset();
+		if (Muscle)
+		{
+			Muscle->SetVisibility(false);
+		}
+		if (BoneLayer)
+		{
+			BoneLayer->SetVisibility(false);
+		}
+		return;
+	}
+	if (!Mesh || !Creature)
+	{
+		return;
+	}
+	if (!Muscle)
+	{
+		const auto Add = [&](const TCHAR* Name, const TCHAR* Asset) -> USkeletalMeshComponent*
+		{
+			const FString Path = FString(WoundAnatomyPath) + Asset + TEXT(".") + Asset;
+			USkeletalMesh* Model = LoadObject<USkeletalMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+			// Only the body it was made for: the same bones, standing the same way.
+			if (!Model || !Mesh->GetSkeletalMeshAsset() || Model->GetSkeleton() != Mesh->GetSkeletalMeshAsset()->GetSkeleton())
+			{
+				return nullptr;
+			}
+			USkeletalMeshComponent* Layer = NewObject<USkeletalMeshComponent>(Creature, Name);
+			Layer->SetSkeletalMeshAsset(Model);
+			Layer->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Layer->SetCastShadow(false);
+			Layer->SetupAttachment(Mesh);
+			Layer->RegisterComponent();
+			Layer->SetLeaderPoseComponent(Mesh);
+			Layer->bUseAttachParentBound = true;
+			for (const FName& Bone : SeveredBones)
+			{
+				Layer->HideBoneByName(Bone, PBO_None);
+			}
+			return Layer;
+		};
+		Muscle = Add(TEXT("Muscle"), TEXT("SK_AnatomyMuscle"));
+		BoneLayer = Add(TEXT("Bones"), TEXT("SK_AnatomyBones"));
+		// The face has teeth of its own, which move with its mouth.
+		for (int32 Slot = 0; BoneLayer && Slot < BoneLayer->GetNumMaterials(); ++Slot)
+		{
+			const FName Name = BoneLayer->GetMaterialSlotNames()[Slot];
+			if (Name == TEXT("UpperTeeth") || Name == TEXT("LowerTeeth"))
+			{
+				BoneLayer->ShowMaterialSection(Slot, Slot, false, 0);
+			}
+		}
+		MuscleLook = Muscle ? Muscle->CreateDynamicMaterialInstance(0) : nullptr;
+	}
+	if (!Muscle)
+	{
+		return;
+	}
+	Muscle->SetVisibility(true);
+	if (BoneLayer)
+	{
+		BoneLayer->SetVisibility(true);
+	}
+	for (USkeletalMeshComponent* Layer : { Mesh, Creature->Face.Get() })
+	{
+		for (int32 Slot = 0; Layer && Slot < Layer->GetNumMaterials(); ++Slot)
+		{
+			UMaterialInterface* Closed = Layer->GetMaterial(Slot);
+			UMaterialInstanceDynamic* Own = Cast<UMaterialInstanceDynamic>(Closed);
+			const UMaterialInterface* Base = Own ? Own->Parent.Get() : Closed;
+			if (!Base || Base->GetName().EndsWith(TEXT("_Open")))
+			{
+				continue;
+			}
+			const FString Name = Base->GetName() + TEXT("_Open");
+			const FString Package = WoundAnatomyPath + Name;
+			UMaterialInterface* Opening = FPackageName::DoesPackageExist(Package) ? LoadObject<UMaterialInterface>(nullptr, *(Package + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
+			if (!Opening)
+			{
+				continue;
+			}
+			FAedirOpenSkin& Skin = OpenSkins.AddDefaulted_GetRef();
+			Skin.Mesh = Layer;
+			Skin.Slot = Slot;
+			Skin.Closed = Closed;
+			UMaterialInstanceDynamic* Open = UMaterialInstanceDynamic::Create(Opening, this);
+			if (Own)
+			{
+				Open->CopyParameterOverrides(Own);
+			}
+			Skin.Open = Open;
+			OpenSkinKeep.Add(Closed);
+			OpenSkinKeep.Add(Open);
+			Layer->SetMaterial(Slot, Open);
+		}
+	}
+	UE_LOG(LogAedir, Log, TEXT("[Layers] %s's skin opens: %d skins, the muscle under it"), *GetNameSafe(GetOwner()), OpenSkins.Num());
+}
+
+void UAedirWoundComponent::UpdateOpenCuts()
+{
+	USkeletalMeshComponent* Mesh = GetBodyMesh();
+	if (!Mesh || !Mesh->GetSkinnedAsset())
+	{
+		return;
+	}
+	const FReferenceSkeleton& Skeleton = Mesh->GetSkinnedAsset()->GetRefSkeleton();
+	const double Now = GetWoundServerTime();
+	TArray<FLinearColor> Texels;
+	Texels.SetNumZeroed(WoundCutSlots * WoundCutRows);
+	int32 Count = 0;
+	// The newest first: past the most there is room for, the oldest are no longer shown open.
+	for (int32 Index = ActiveWounds.Num() - 1; Index >= 0 && Count < WoundCutSlots; --Index)
+	{
+		const FAedirWound& Wound = ActiveWounds[Index];
+		if (Wound.Type == EAedirWoundType::Bruise)
+		{
+			continue;
+		}
+		const float Severity = Wound.GetSeverity();
+		const float Healed = ComputeAge01(Wound.Type, Severity, static_cast<float>(FMath::Max(0.0, Now - Wound.StartServerTime)));
+		// Healing closes it, told in steps of a hundredth so it is not told anew every tick.
+		const float Gape = FMath::Max(0.f, 1.f - FMath::FloorToFloat(Healed * 100.f) / 100.f);
+		const bool bStab = Wound.Type == EAedirWoundType::Puncture;
+		const FVector2D& Widths = bStab ? StabHalfWidthMinMaxCm : CutHalfWidthMinMaxCm;
+		const float Wide = FMath::Lerp(static_cast<float>(Widths.X), static_cast<float>(Widths.Y), Severity) * Gape;
+		const float Long = bStab ? Wide * 1.6f : FMath::Lerp(static_cast<float>(CutHalfLengthMinMaxCm.X), static_cast<float>(CutHalfLengthMinMaxCm.Y), Severity);
+		if (Wide < 0.03f)
+		{
+			continue;
+		}
+		const FTransform Bind = WoundBindPose(Skeleton, WoundResolveBone(Mesh, Wound.Bone));
+		FVector Point = Bind.TransformPosition(Wound.Offset);
+		const FVector Normal = Bind.TransformVectorNoScale(Wound.Normal).GetSafeNormal();
+		Point += Normal * LiftToSkin(Wound, Point, Normal);
+		const FVector Along = FVector::VectorPlaneProject(Bind.TransformVectorNoScale(Wound.Along), Normal).GetSafeNormal();
+		Texels[Count] = FLinearColor(Point.X, Point.Y, Point.Z, Long);
+		Texels[WoundCutSlots + Count] = FLinearColor(Along.X, Along.Y, Along.Z, Wide);
+		Texels[WoundCutSlots * 2 + Count] = FLinearColor(Normal.X, Normal.Y, Normal.Z, Wound.bToBone ? MuscleGapeShare * Gape : 0.f);
+		++Count;
+	}
+	if (Count == CutCount && (Count == 0 || Texels == CutTexels))
+	{
+		return;
+	}
+	if ((Count > 0) != !OpenSkins.IsEmpty())
+	{
+		OpenSkin(Count > 0);
+	}
+	CutCount = Count;
+	CutTexels = MoveTemp(Texels);
+	if (OpenSkins.IsEmpty())
+	{
+		// Nothing opens on this body: the blood over the cuts is not thinned either.
+		if (SkinBlood)
+		{
+			SkinBlood->SetScalarParameterValue(TEXT("CutCount"), 0.f);
+		}
+		return;
+	}
+	if (!CutData)
+	{
+		CutData = WoundMakeCutData(CutTexels);
+	}
+	else
+	{
+		FLinearColor* Copy = new FLinearColor[CutTexels.Num()];
+		FMemory::Memcpy(Copy, CutTexels.GetData(), CutTexels.Num() * sizeof(FLinearColor));
+		FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, WoundCutSlots, WoundCutRows);
+		CutData->UpdateTextureRegions(0, 1, Region, WoundCutSlots * sizeof(FLinearColor), sizeof(FLinearColor), reinterpret_cast<uint8*>(Copy),
+			[](uint8* Data, const FUpdateTextureRegion2D* Regions)
+			{
+				delete[] reinterpret_cast<FLinearColor*>(Data);
+				delete Regions;
+			});
+	}
+	for (const FAedirOpenSkin& Skin : OpenSkins)
+	{
+		TellCuts(Skin.Open.Get(), CutData);
+	}
+	TellCuts(MuscleLook, CutData);
+	TellCuts(SkinBlood, CutData);
+}
+
+void UAedirWoundComponent::KeepCutsOnPiece(AActor* Piece, FName Bone)
+{
+	const USkeletalMeshComponent* Mesh = GetBodyMesh();
+	if (!Piece || CutCount == 0 || CutTexels.IsEmpty() || !Mesh || !Mesh->GetSkinnedAsset())
+	{
+		return;
+	}
+	// The piece's own copy of the cuts: the body's go on healing, or go, without it.
+	UTexture2D* Data = WoundMakeCutData(CutTexels);
+	const FVector At = WoundBindPose(Mesh->GetSkinnedAsset()->GetRefSkeleton(), Bone).GetLocation();
+	TInlineComponentArray<UMeshComponent*> Parts(Piece);
+	// The skin left round the stump is made the same way.
+	for (USceneComponent* Child : Mesh->GetAttachChildren())
+	{
+		if (UMeshComponent* Left = Cast<UMeshComponent>(Child); Left && AedirSever::IsStumpOf(Left, Bone))
+		{
+			Parts.Add(Left);
+		}
+	}
+	for (UMeshComponent* Part : Parts)
+	{
+		for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+		{
+			UMaterialInstanceDynamic* Worn = Cast<UMaterialInstanceDynamic>(Part->GetMaterial(Slot));
+			if (!Worn || (Worn != MuscleLook && !OpenSkins.ContainsByPredicate([Worn](const FAedirOpenSkin& Skin) { return Skin.Open.Get() == Worn; })))
+			{
+				continue;
+			}
+			UMaterialInstanceDynamic* Look = UMaterialInstanceDynamic::Create(Worn->Parent, Part);
+			Look->CopyParameterOverrides(Worn);
+			TellCuts(Look, Data);
+			Look->SetScalarParameterValue(TEXT("OnPiece"), 1.f);
+			Look->SetVectorParameterValue(TEXT("PieceAt"), FLinearColor(At.X, At.Y, At.Z, 0.f));
+			Part->SetMaterial(Slot, Look);
+		}
+	}
 }
 
 FAedirWoundVisual* UAedirWoundComponent::FindVisual(uint8 Id)

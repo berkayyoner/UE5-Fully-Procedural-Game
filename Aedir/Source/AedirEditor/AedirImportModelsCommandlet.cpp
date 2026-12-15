@@ -524,6 +524,10 @@ int32 UAedirImportModelsCommandlet::Main(const FString& Params)
 		return 1;
 	}
 
+	// The folder the models go in, each in one of its own name (-Into=/Game/... another, with no such folders in it).
+	FString Into;
+	const bool bInto = FParse::Value(*Params, TEXT("Into="), Into);
+
 	TArray<FString> Models;
 	IFileManager::Get().FindFiles(Models, *(Source / TEXT("SM_*.fbx")), true, false);
 	TArray<FString> Worn;
@@ -544,7 +548,7 @@ int32 UAedirImportModelsCommandlet::Main(const FString& Params)
 	{
 		const bool bWorn = ModelFile.StartsWith(TEXT("SK_"));
 		const FString Name = FPaths::GetBaseFilename(ModelFile).RightChop(3);
-		const FString Destination = FString::Printf(TEXT("/Game/Megascans/3D_Assets/%s"), *Name);
+		const FString Destination = bInto ? Into : FString::Printf(TEXT("/Game/Megascans/3D_Assets/%s"), *Name);
 
 		// Through the factories themselves: the import tasks want a content browser to show the result in, and there is none here.
 		const auto Import = [&](UFactory* Factory, UClass* Class, const FString& File, const FString& AssetName, UFbxImportUI* Options)
@@ -589,7 +593,16 @@ int32 UAedirImportModelsCommandlet::Main(const FString& Params)
 		Options->bImportAnimations = false;
 		Options->StaticMeshImportData->bCombineMeshes = true;
 		Options->StaticMeshImportData->bAutoGenerateCollision = false;
-		Import(NewObject<UFbxFactory>(), bWorn ? USkeletalMesh::StaticClass() : UStaticMesh::StaticClass(), Source / ModelFile, FString::Printf(TEXT("%s_%s"), bWorn ? TEXT("SK") : TEXT("SM"), *Name), Options);
+		UObject* Made = Import(NewObject<UFbxFactory>(), bWorn ? USkeletalMesh::StaticClass() : UStaticMesh::StaticClass(), Source / ModelFile, FString::Printf(TEXT("%s_%s"), bWorn ? TEXT("SK") : TEXT("SM"), *Name), Options);
+		// The game makes a limb cut off out of these points: they stay where it can read them.
+		if (USkeletalMesh* Skinned = bInto ? Cast<USkeletalMesh>(Made) : nullptr)
+		{
+			for (int32 Lod = 0; Lod < Skinned->GetLODNum(); ++Lod)
+			{
+				Skinned->GetLODInfo(Lod)->bAllowCPUAccess = true;
+			}
+			Skinned->PostEditChange();
+		}
 
 		for (const TCHAR* Suffix : { TEXT("A"), TEXT("N"), TEXT("RMF") })
 		{
@@ -614,7 +627,10 @@ int32 UAedirImportModelsCommandlet::Main(const FString& Params)
 
 	// Textures of a section without a model of its own, T_<Section>_A and so on, go in a folder of that name.
 	TArray<FString> Loose;
-	IFileManager::Get().FindFiles(Loose, *(Source / TEXT("T_*_A.png")), true, false);
+	if (!bInto)
+	{
+		IFileManager::Get().FindFiles(Loose, *(Source / TEXT("T_*_A.png")), true, false);
+	}
 	for (const FString& File : Loose)
 	{
 		const FString Section = FPaths::GetBaseFilename(File).Mid(2).LeftChop(2);

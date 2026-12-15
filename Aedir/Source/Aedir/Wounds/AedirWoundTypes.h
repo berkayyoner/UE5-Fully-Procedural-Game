@@ -32,6 +32,10 @@ struct AEDIR_API FAedirWound
 	UPROPERTY()
 	FVector_NetQuantizeNormal Normal = FVector::UpVector;
 
+	// Bone-local way a cut runs along the skin.
+	UPROPERTY()
+	FVector_NetQuantizeNormal Along = FVector::ForwardVector;
+
 	UPROPERTY()
 	EAedirWoundType Type = EAedirWoundType::Bruise;
 
@@ -45,6 +49,13 @@ struct AEDIR_API FAedirWound
 	// How much of the blood round it has been washed off, 0 to 255; fresh blood from it brings it back.
 	UPROPERTY()
 	uint8 Washed255 = 0;
+
+	// Cut through the muscle as well: the bone lies bare in it.
+	UPROPERTY()
+	bool bToBone = false;
+
+	// Server world time the bone was laid bare, kept by the server alone.
+	double BaredTime = 0.0;
 
 	float GetSeverity() const
 	{

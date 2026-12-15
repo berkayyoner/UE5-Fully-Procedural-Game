@@ -563,7 +563,7 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 		if (Target && Target->Wounds && Target->GetMesh()->GetBoneIndex(Bone) != INDEX_NONE)
 		{
 			const FVector At = Target->GetMesh()->GetBoneLocation(Bone);
-			const bool bCut = Target->Wounds->TrySever(Bone, At, (At - Target->GetMesh()->GetBoneLocation(Target->GetMesh()->GetParentBone(Bone))).GetSafeNormal(), Target->GetActorRightVector() * 200.f, 100000.f, 0.f);
+			const bool bCut = Target->Wounds->TrySever(Bone, At, (At - Target->GetMesh()->GetBoneLocation(Target->GetMesh()->GetParentBone(Bone))).GetSafeNormal(), Target->GetActorRightVector() * 200.f, 100000.f, 0.f, true);
 			UE_LOG(LogAedir, Display, TEXT("[Dev] SeverMe %s on %s: %s"), *Bone.ToString(), *Target->GetName(), bCut ? TEXT("cut off") : TEXT("not cut"));
 		}
 	}
@@ -1211,12 +1211,14 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	}
 	else if (!DevToolsIsToken(TypeToken, TEXT("Cut")))
 	{
-		DevToolsReport(TEXT("Usage: Wound <Bruise|Cut|Puncture> [bone=upperarm_l] [joules=60]"));
+		DevToolsReport(TEXT("Usage: Wound <Bruise|Cut|Puncture> [bone=upperarm_l] [joules=60] [way=0] [deep]"));
 		return;
 	}
 
 	FName Bone(TEXT("upperarm_l"));
 	float Energy = DevToolsWoundEnergyJoules;
+	float WayDegrees = 0.f;
+	int32 Level = 1;
 	for (int32 Index = 1; Index < Tokens.Num(); ++Index)
 	{
 		FString BoneName = Tokens[Index];
@@ -1224,6 +1226,18 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 		if (BoneName.StartsWith(TEXT("joules=")))
 		{
 			Energy = FMath::Max(FCString::Atof(*BoneName.RightChop(7)), 1.f);
+			continue;
+		}
+		// way=<degrees>: which way the cut runs, 0 across the body, 90 up it.
+		if (BoneName.StartsWith(TEXT("way=")))
+		{
+			WayDegrees = FCString::Atof(*BoneName.RightChop(4));
+			continue;
+		}
+		// deep: through the muscle to the bone.
+		if (BoneName == TEXT("deep"))
+		{
+			Level = 2;
 			continue;
 		}
 		if (BoneName.StartsWith(TEXT("bone=")))
@@ -1251,6 +1265,8 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	}
 	// A bruise needs its place worn first: enough at once to bring it up.
 	const float Joules = DamageType == EAedirDamageType::Blunt ? FMath::Max(Energy, Player->Wounds->BluntBruiseJoules + 1.f) : Energy;
+	const FVector Way = Player->GetActorRightVector().RotateAngleAxis(-WayDegrees, Normal);
+	Player->Wounds->SetCutWay(Way, Normal, Level);
 	const bool bOpened = Player->Wounds->AddWound(Bone, Location, Normal, DamageType, Joules, 0.f, Normal);
 	DevToolsReport(bOpened ? FString::Printf(TEXT("%s wound on %s"), *TypeToken, *Bone.ToString()) : TEXT("The wound was not created"));
 }
