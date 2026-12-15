@@ -72,6 +72,29 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> SnowMaterial;
 
+	// The marks of the first drops on dry ground: each drawn into one texture that repeats over the land, laid on it by one
+	// decal round the eye, so however many there are they cost one decal. Wiped once the ground is wet all over.
+	UPROPERTY(Transient)
+	TObjectPtr<class UTextureRenderTarget2D> MarkTarget;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UTexture2D> MarkShapes;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UDecalComponent> MarkDecal;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> MarkMaterial;
+
+	TArray<FVector2D> NewMarks;
+	bool bMarksMade = false;
+	bool bMarksDrawn = false;
+	double MarksMadeTime = 0.0;
+	int32 MarksLaid = 0;
+	void MakeMarks();
+	void StepMarks(const FVector& Eye, float Wetness, bool bRaining, float DeltaTime);
+	float MarkDebt = 0.f;
+
 	FFall Rain;
 	FFall Snow;
 	TArray<FVector> SplashPlaces;

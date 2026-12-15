@@ -12,6 +12,7 @@ class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UPrimitiveComponent;
 class UStaticMeshComponent;
+class USceneComponent;
 class UProceduralMeshComponent;
 struct FHitResult;
 
@@ -24,7 +25,8 @@ class AAedirBloodDrop : public AActor
 public:
 	AAedirBloodDrop();
 
-	void Launch(const FVector& Velocity, UMaterialInterface* Material);
+	// Size: how large it is against the largest drop (0 to 1), and the spot it leaves with it.
+	void Launch(const FVector& Velocity, UMaterialInterface* Material, float Size = 1.f);
 
 private:
 	UFUNCTION()
@@ -34,6 +36,7 @@ private:
 	TObjectPtr<UStaticMeshComponent> Mesh;
 
 	bool bSplatted = false;
+	float SizeShare = 1.f;
 	// Where it left the wound, for how far it flew.
 	FVector LaunchedFrom = FVector::ZeroVector;
 };
@@ -69,8 +72,19 @@ private:
 	TArray<FAedirBurstDrop> Drops;
 };
 
+// A drop of a spray that has yet to leave: when, and off what, the struck body or the thing that struck it, as that moves.
+struct FAedirSprayDrop
+{
+	double At = 0.0;
+	TWeakObjectPtr<USceneComponent> Off;
+	FName Bone;
+	FVector Local = FVector::ZeroVector;
+	FVector Velocity = FVector::ZeroVector;
+	float Size = 1.f;
+};
+
 UCLASS()
-class AEDIR_API UAedirBloodSubsystem : public UWorldSubsystem
+class AEDIR_API UAedirBloodSubsystem : public UTickableWorldSubsystem
 {
 	GENERATED_BODY()
 
@@ -129,6 +143,24 @@ public:
 	UPROPERTY(EditAnywhere, Category="Aedir|Blood", meta=(ClampMin="0", ClampMax="60"))
 	float SprayConeDegrees = 11.f;
 
+	// A spray leaves over this long (s), not all in one moment: SprayFromWeaponShare of its drops off the weapon, the fist or
+	// the thing that struck, along SprayWeaponSpreadCm of it to either side of where it struck, the rest out of the wound.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood", meta=(ClampMin="0"))
+	float SprayOverSeconds = 0.1f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood", meta=(ClampMin="0", ClampMax="1"))
+	float SprayFromWeaponShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood", meta=(ClampMin="0"))
+	float SprayWeaponSpreadCm = 8.f;
+
+	// How large the drops of a spray are against the largest, each its own between the two.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood", meta=(ClampMin="0.05", ClampMax="1"))
+	float SprayDropSizeMin = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood", meta=(ClampMin="0.05", ClampMax="1"))
+	float SprayDropSizeMax = 1.f;
+
 	// The burst off the skin as a wound opens: how many drops, for the slightest and the worst, how fast they leave (cm/s),
 	// how far to the sides (degrees), how thick (cm) and how long they are seen (s).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Burst", meta=(ClampMin="0"))
@@ -165,10 +197,16 @@ public:
 
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
 
-	void SpawnDrop(const FVector& Location, const FVector& Velocity);
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
+
+	void SpawnDrop(const FVector& Location, const FVector& Velocity, float Size = 1.f);
 	// Outward: off the skin there.
 	// Force (0 to 1): how much of the blood a blow throws out, and how fast, by how hard it came.
-	void SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force = 1.f);
+	// Body and BodyBone: what bleeds; Striker: the weapon, or the body with StrikerBone its fist, that struck it. Without them
+	// the drops leave from where they are told.
+	void SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force = 1.f,
+		USceneComponent* Body = nullptr, FName BodyBone = NAME_None, USceneComponent* Striker = nullptr, FName StrikerBone = NAME_None);
 	void SpawnSplat(const FVector& Location, const FVector& Normal, float Scale);
 	bool IsBloodAt(const FVector& Location, float RadiusCm);
 	// How many splats lie within RadiusCm of the place (each counted by its own size too): one drop is one, a pool many.
@@ -182,6 +220,7 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> DropMaterial;
 
+	TArray<FAedirSprayDrop> Waiting;
 	TArray<TWeakObjectPtr<AAedirBloodDrop>> Drops;
 	TArray<TWeakObjectPtr<UDecalComponent>> Splats;
 	FRandomStream Random;

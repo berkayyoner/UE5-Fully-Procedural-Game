@@ -599,6 +599,9 @@ public:
 	void OffHandFree(const FString& FreeArgs);
 
 	UFUNCTION(Exec)
+	void HandFront();
+
+	UFUNCTION(Exec)
 	void HitMe(const FString& HitArgs);
 
 	// SeverMe <bone>: cuts off the player's limb at that bone at once.

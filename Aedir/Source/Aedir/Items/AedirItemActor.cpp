@@ -15,6 +15,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
+#include "Physics/Experimental/PhysScene_Chaos.h"
+#include "Physics/PhysicsInterfaceCore.h"
 #include "TimerManager.h"
 
 namespace
@@ -108,9 +110,25 @@ namespace
 	TAutoConsoleVariable<int32> CVarAedirItemSoundLog(TEXT("aedir.ItemSoundLog"), 0, TEXT("Logs how hard loose items come down on the ground and what they ring with."));
 }
 
+void AAedirItemActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (FPhysScene* Scene = GetWorld() ? GetWorld()->GetPhysicsScene() : nullptr)
+	{
+		Scene->OnPhysScenePreTick.Remove(MendWeldsHandle);
+	}
+	Super::EndPlay(EndPlayReason);
+}
+
 void AAedirItemActor::BeginPlay()
 {
 	Super::BeginPlay();
+	if (FPhysScene* Scene = GetWorld() ? GetWorld()->GetPhysicsScene() : nullptr)
+	{
+		MendWeldsHandle = Scene->OnPhysScenePreTick.AddWeakLambda(this, [this](FPhysScene_Chaos*, float)
+		{
+			MendWelds();
+		});
+	}
 
 	ApplyItemMass();
 	if (Mesh)
@@ -1174,6 +1192,10 @@ void AAedirItemActor::SetRestBoxSolid(bool bSolid)
 	{
 		RestBox->WeldTo(Mesh);
 	}
+	else if (!bSolid && RestBox->IsWelded())
+	{
+		RestBox->UnWeldFromParent();
+	}
 	RestBox->SetCollisionEnabled(bSolid ? ECollisionEnabled::PhysicsOnly : ECollisionEnabled::NoCollision);
 	if (bSolid)
 	{
@@ -1282,6 +1304,61 @@ void AAedirItemActor::KeepWeldedToHand()
 	{
 		WeldToHand();
 	}
+}
+
+namespace
+{
+	TAutoConsoleVariable<int32> CVarAedirMendWelds(TEXT("aedir.MendWelds"), 1, TEXT("Weld a held item anew when the body it is part of was resized (1), or leave its shapes with a scale, which the physics complains of (0)."));
+
+	// Any of the shapes Child put into Root's body is placed there with a scale.
+	bool ItemIsWeldedScaled(FBodyInstance& Root, const FBodyInstance& Child)
+	{
+		bool bScaled = false;
+		FPhysicsCommand::ExecuteRead(Root.GetPhysicsActor(), [&](const FPhysicsActorHandle&)
+		{
+			TArray<FPhysicsShapeHandle> Shapes;
+			Root.GetAllShapes_AssumesLocked(Shapes);
+			for (const FPhysicsShapeHandle& Shape : Shapes)
+			{
+				const Chaos::FImplicitObject& Geometry = Shape.GetGeometry();
+				if (Root.GetOriginalBodyInstance(Shape) == &Child && Geometry.GetType() == Chaos::ImplicitObjectType::Transformed
+					&& static_cast<const Chaos::TImplicitObjectTransformed<Chaos::FReal, 3>&>(Geometry).GetTransform().GetScale3D() != Chaos::FVec3(1))
+				{
+					bScaled = true;
+					return;
+				}
+			}
+		});
+		return bScaled;
+	}
+}
+
+void AAedirItemActor::MendWelds()
+{
+	if (CVarAedirMendWelds.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	const auto Mend = [this](UPrimitiveComponent* Part, FVector& Seen)
+	{
+		FBodyInstance* Own = Part ? Part->GetBodyInstance(NAME_None, false) : nullptr;
+		FBodyInstance* Root = Own ? Own->WeldParent : nullptr;
+		if (!Root || !Root->IsValidBodyInstance() || Root->Scale3D == Seen)
+		{
+			return;
+		}
+		Seen = Root->Scale3D;
+		if (ItemIsWeldedScaled(*Root, *Own))
+		{
+			USceneComponent* Parent = Part->GetAttachParent();
+			const FName Socket = Part->GetAttachSocketName();
+			Part->UnWeldFromParent();
+			Part->WeldTo(Parent, Socket);
+			UE_LOG(LogAedir, Log, TEXT("[Weld] %s's %s is welded anew: the body it is part of was resized to %s"), *GetName(), *Part->GetName(), *Seen.ToCompactString());
+		}
+	};
+	Mend(Mesh, HandScaleSeen);
+	Mend(RestBox, RestScaleSeen);
 }
 
 void AAedirItemActor::UnweldFromHand()

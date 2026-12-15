@@ -2954,6 +2954,11 @@ void AAedirPlayerCharacter::ScaleCheck(const FString& CheckArgs)
 	RunDevCommand(TEXT("ScaleCheck"), CheckArgs, true);
 }
 
+void AAedirPlayerCharacter::HandFront()
+{
+	RunDevCommand(TEXT("HandFront"), FString(), false);
+}
+
 void AAedirPlayerCharacter::HitMe(const FString& HitArgs)
 {
 	RunDevCommand(TEXT("HitMe"), HitArgs, false);

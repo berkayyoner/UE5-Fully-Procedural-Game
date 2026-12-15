@@ -257,6 +257,7 @@ struct AEDIR_API FAedirGaitState
 	float FistArmGripElbowFrontCm = 18.f;
 	// How far the blade in both hands is drawn round to the right (0..1), how far it is raised, and the second arm's limits.
 	float FistArmGripRight = 0.f;
+	float FistArmGripRightHang = 0.8f;
 	float FistArmGripRaised = 0.f;
 	float FistArmGripElbowRiseCm = 14.f;
 	float FistArmGripRestElbowBelowCm = 24.f;
@@ -268,7 +269,10 @@ struct AEDIR_API FAedirGaitState
 	// How far up the point of a blade held up looks (share of up to ahead), and how far its wrist bends to bring it there.
 	float FistArmBladeUpShare = 0.7f;
 	float FistArmBladeBendDegrees = 45.f;
+	float FistArmBladeSideDegrees = 35.f;
 	float FistArmElbowFreeDegrees = 60.f;
+	// Degrees the upper back is rounded forward in a fight stance, the neck and head held up against it.
+	float SpineCurlDegrees = 0.f;
 	// The way across a held two-edged blade its flat faces, in the item's own frame (zero when it is not one), and how
 	// the wrist turns it so an edge goes first (UAedirFistArms' BladeEdgeLead*).
 	FVector FistArmItemFlat[2] = { FVector::ZeroVector, FVector::ZeroVector };
@@ -675,6 +679,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="0", ClampMax="1"))
 	float FistStanceBendShare = 0.4f;
 
+	// In a fight stance, with fists or a weapon, the upper back is rounded forward this many degrees (negative arches it
+	// back), the head staying up on the foe.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance")
+	float StanceBackCurlDegrees = 16.f;
+
+	// A weapon's swing turns the hips by this share of the trunk's turn, up to so many degrees.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="0", ClampMax="1"))
+	float SwingHipsShare = 0.65f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance")
+	float SwingHipsMaxDegrees = 45.f;
+
 	// How far back the rear foot of the stance stands, as a share of how far forward the lead foot goes.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="0"))
 	float StanceRearFootBackShare = 0.8f;
@@ -945,6 +961,17 @@ public:
 	// The wrist sits this far off the skin and this far back towards the hand's own side, so the palm lies on the place.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	float ClutchSkinCm = 2.f;
+
+	// Held on a wound this much (0-1), a hand is not driven off it by the body's other arm or weapon: they pass each other.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Gait|Clutch", meta=(ClampMin="0.0", ClampMax="1.0"))
+	float ClutchArmPassAlpha = 0.2f;
+
+	// Standing, a holding hand driven this far (cm) off its place, or this far behind the chest, lets go and takes hold anew.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Gait|Clutch")
+	float ClutchForcedOffCm = 35.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Gait|Clutch")
+	float ClutchBehindCm = 10.f;
 
 	// Lying, an arm whose elbow is off its bend by more than this (degrees) for this long (s) lets go of the place for so long (s).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0"))

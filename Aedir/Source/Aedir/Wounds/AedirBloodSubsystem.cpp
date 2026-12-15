@@ -3,6 +3,7 @@
 
 #include "Aedir.h"
 #include "Components/DecalComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/HitResult.h"
 #include "Engine/StaticMesh.h"
@@ -124,8 +125,13 @@ AAedirBloodDrop::AAedirBloodDrop()
 	Mesh->OnComponentHit.AddDynamic(this, &AAedirBloodDrop::OnDropHit);
 }
 
-void AAedirBloodDrop::Launch(const FVector& Velocity, UMaterialInterface* Material)
+void AAedirBloodDrop::Launch(const FVector& Velocity, UMaterialInterface* Material, float Size)
 {
+	SizeShare = FMath::Clamp(Size, 0.05f, 1.f);
+	if (SizeShare < 1.f)
+	{
+		Mesh->SetRelativeScale3D(FVector(BloodDropScale * SizeShare));
+	}
 	if (Material)
 	{
 		Mesh->SetMaterial(0, Material);
@@ -149,7 +155,7 @@ void AAedirBloodDrop::OnDropHit(UPrimitiveComponent* HitComponent, AActor* Other
 	{
 		if (UAedirBloodSubsystem* Blood = World->GetSubsystem<UAedirBloodSubsystem>())
 		{
-			Blood->SpawnSplat(Hit.ImpactPoint, Hit.ImpactNormal, BloodDropHitSplatScale);
+			Blood->SpawnSplat(Hit.ImpactPoint, Hit.ImpactNormal, BloodDropHitSplatScale * SizeShare);
 		}
 	}
 
@@ -183,6 +189,12 @@ void AAedirBloodBurst::Tick(float DeltaSeconds)
 	for (FAedirBurstDrop& Drop : Drops)
 	{
 		Drop.Age += DeltaSeconds;
+		// One yet to leave.
+		if (Drop.Age < 0.f)
+		{
+			bAny = true;
+			continue;
+		}
 		Drop.Velocity += Gravity * DeltaSeconds;
 		Drop.At += Drop.Velocity * DeltaSeconds;
 		bAny |= Drop.Age < Drop.Life;
@@ -206,7 +218,7 @@ void AAedirBloodBurst::Build(bool bFirst)
 	for (const FAedirBurstDrop& Drop : Drops)
 	{
 		const int32 First = Vertices.Num();
-		const float Left = FMath::Clamp(1.f - Drop.Age / FMath::Max(Drop.Life, KINDA_SMALL_NUMBER), 0.f, 1.f);
+		const float Left = Drop.Age < 0.f ? 0.f : FMath::Clamp(1.f - Drop.Age / FMath::Max(Drop.Life, KINDA_SMALL_NUMBER), 0.f, 1.f);
 		const float Radius = Drop.Radius * FMath::Sqrt(Left);
 		const FMatrix Frame = FRotationMatrix::MakeFromX(Drop.Velocity.IsNearlyZero() ? FVector::UpVector : Drop.Velocity);
 		const float Stretch = 1.f + static_cast<float>(Drop.Velocity.Size()) * AedirBurstStretchPerCmPerSecond;
@@ -247,7 +259,41 @@ bool UAedirBloodSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 	return World && World->IsGameWorld();
 }
 
-void UAedirBloodSubsystem::SpawnDrop(const FVector& Location, const FVector& Velocity)
+TStatId UAedirBloodSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UAedirBloodSubsystem, STATGROUP_Tickables);
+}
+
+void UAedirBloodSubsystem::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+	const UWorld* World = GetWorld();
+	if (Waiting.IsEmpty() || !World)
+	{
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	for (int32 Index = 0; Index < Waiting.Num();)
+	{
+		if (Waiting[Index].At > Now)
+		{
+			++Index;
+			continue;
+		}
+		const FAedirSprayDrop Drop = Waiting[Index];
+		Waiting.RemoveAtSwap(Index);
+		FVector From = Drop.Local;
+		if (const USceneComponent* Off = Drop.Off.Get())
+		{
+			const USkeletalMeshComponent* Skin = Cast<USkeletalMeshComponent>(Off);
+			From = (Skin && !Drop.Bone.IsNone() ? Skin->GetBoneTransform(Drop.Bone) : Off->GetComponentTransform()).TransformPosition(Drop.Local);
+		}
+		// Out of the wound a little first, so a drop does not start inside the body it came from.
+		SpawnDrop(From + Drop.Velocity.GetSafeNormal() * BloodDropStartOutCm, Drop.Velocity, Drop.Size);
+	}
+}
+
+void UAedirBloodSubsystem::SpawnDrop(const FVector& Location, const FVector& Velocity, float Size)
 {
 	UWorld* World = GetWorld();
 	if (!BloodCanSpawn(World))
@@ -275,11 +321,12 @@ void UAedirBloodSubsystem::SpawnDrop(const FVector& Location, const FVector& Vel
 		return;
 	}
 
-	Drop->Launch(Velocity, GetDropMaterial());
+	Drop->Launch(Velocity, GetDropMaterial(), Size);
 	Drops.Add(Drop);
 }
 
-void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force)
+void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force,
+	USceneComponent* Body, FName BodyBone, USceneComponent* Striker, FName StrikerBone)
 {
 	if (Type == EAedirWoundType::Bruise || !BloodCanSpawn(GetWorld()))
 	{
@@ -306,6 +353,7 @@ void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Di
 		{
 			Drop.Velocity = Random.VRandCone(Off.IsNearlyZero() ? SprayDirection : Off, FMath::DegreesToRadians(BurstConeDegrees)) * (Random.FRandRange(BurstSpeedMin, FMath::Max(BurstSpeedMin, BurstSpeedMax) * FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, Share)) * Thrust);
 			Drop.Radius = Random.FRandRange(FMath::Min(BurstDropMinCm, BurstDropMaxCm), BurstDropMaxCm);
+			Drop.Age = -Random.FRandRange(0.f, FMath::Max(SprayOverSeconds, 0.f));
 			Drop.Life = Random.FRandRange(FMath::Min(BurstMinSeconds, BurstMaxSeconds), BurstMaxSeconds);
 		}
 		Burst->Throw(MoveTemp(Thrown), GetDropMaterial());
@@ -322,14 +370,28 @@ void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Di
 	const float SeverityScale = FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, FMath::Clamp(Severity, 0.f, 1.f)) * SpraySpeedShare * Thrust;
 	const float ConeHalfAngleRad = FMath::DegreesToRadians(SprayConeDegrees);
 
+	const double Now = GetWorld()->GetTimeSeconds();
+	int32 OffStriker = 0;
 	for (int32 Index = 0; Index < DropCount; ++Index)
 	{
 		const FVector DropDirection = Random.VRandCone(SprayDirection, ConeHalfAngleRad);
 		const float Speed = static_cast<float>(Random.FRandRange(MinSpeed, MaxSpeed)) * SeverityScale;
-		// Out of the wound a little first, so a drop does not start inside the body it came from.
-		SpawnDrop(Location + DropDirection * BloodDropStartOutCm, DropDirection * Speed);
+		FAedirSprayDrop& Drop = Waiting.AddDefaulted_GetRef();
+		Drop.At = Now + Random.FRandRange(0.f, FMath::Max(SprayOverSeconds, 0.f));
+		Drop.Velocity = DropDirection * Speed;
+		// Many small ones and few large.
+		Drop.Size = FMath::Lerp(FMath::Min(SprayDropSizeMin, SprayDropSizeMax), SprayDropSizeMax, FMath::Square(Random.FRand()));
+		const bool bOffStriker = Striker && Random.FRand() < SprayFromWeaponShare;
+		const FName Bone = bOffStriker ? StrikerBone : BodyBone;
+		USceneComponent* Off = bOffStriker ? Striker : Body;
+		const USkeletalMeshComponent* Skin = Cast<USkeletalMeshComponent>(Off);
+		const FVector From = bOffStriker && !Skin ? Location + Striker->GetForwardVector() * Random.FRandRange(-SprayWeaponSpreadCm, SprayWeaponSpreadCm) : Location;
+		Drop.Off = Off;
+		Drop.Bone = Bone;
+		Drop.Local = !Off ? From : (Skin && !Bone.IsNone() ? Skin->GetBoneTransform(Bone) : Off->GetComponentTransform()).InverseTransformPosition(From);
+		OffStriker += bOffStriker ? 1 : 0;
 	}
-	UE_LOG(LogAedir, Log, TEXT("[Blood] spray of %d drops at %s towards %s, severity %.2f, force %.2f, %d drops flying"), DropCount, *Location.ToCompactString(), *SprayDirection.ToCompactString(), Severity, Thrust, Drops.Num());
+	UE_LOG(LogAedir, Log, TEXT("[Blood] spray of %d drops (%d of them off %s) at %s towards %s, severity %.2f, force %.2f, %d drops flying"), DropCount, OffStriker, *GetNameSafe(Striker ? Striker->GetOwner() : nullptr), *Location.ToCompactString(), *SprayDirection.ToCompactString(), Severity, Thrust, Drops.Num());
 }
 
 bool UAedirBloodSubsystem::IsBloodAt(const FVector& Location, float RadiusCm)

@@ -3,16 +3,31 @@
 #include "Aedir.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/DecalComponent.h"
+#include "Engine/Canvas.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "Creature/AedirCreature.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/KismetRenderingLibrary.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "HAL/IConsoleManager.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
+#include "MaterialShared.h"
+#include "Misc/Paths.h"
+#include "RHIShaderPlatform.h"
+#include "TextureResource.h"
 #include "Weather/AedirWeatherManager.h"
+#include "Weather/AedirWeatherSettings.h"
 #include "Weather/AedirWeatherSubsystem.h"
 
 namespace
 {
+	TAutoConsoleVariable<int32> CVarAedirRainMarksDump(TEXT("aedir.RainMarksDump"), 0, TEXT("Write the drawn marks of the first drops of rain to Saved/RainMarks.png as they are wiped (1)."));
 	const TCHAR* const PrecipMaterialPath = TEXT("/Game/Aedir/Materials/M_AedirPrecip.M_AedirPrecip");
 	const TCHAR* const PrecipPlanePath = TEXT("/Engine/BasicShapes/Plane.Plane");
 	constexpr int32 PrecipRainCount = 2600;
@@ -54,6 +69,18 @@ namespace
 	constexpr float PrecipDropletSizeCm = 0.35f;
 	constexpr float PrecipDropletRadiusCm = 600.f;
 	constexpr float PrecipDropletStrength = 0.6f;
+	const TCHAR* const PrecipMarkMaterialPath = TEXT("/Game/Aedir/Materials/M_AedirRainMarks.M_AedirRainMarks");
+	// The marks' texture: how many of its pixels cover how much ground before it repeats. The decal reaches half of that.
+	constexpr int32 PrecipMarkPixels = 4096;
+	constexpr float PrecipMarkTileCm = 2000.f;
+	constexpr float PrecipMarkDepthCm = 1500.f;
+	constexpr double PrecipMarkShowAfterSeconds = 1.0;
+	// Bodies kept clear of the marks, the nearest of them (as many as the material takes), this far out from their middle.
+	constexpr int32 PrecipMarkBodies = 6;
+	constexpr float PrecipMarkBodyReachCm = 110.f;
+	// Shapes of a mark: this many to a side of their sheet, this many pixels each.
+	constexpr int32 PrecipMarkShapeSide = 4;
+	constexpr int32 PrecipMarkShapePixels = 32;
 }
 
 TStatId UAedirPrecipitationSubsystem::GetStatId() const
@@ -238,6 +265,7 @@ void UAedirPrecipitationSubsystem::StepSplashes(float DeltaTime, const FVector& 
 	}
 
 	// Each new splash finds the ground under a random spot near the eye, so it lands on slopes, rocks and roofs alike.
+	NewMarks.Reset();
 	SplashDebt += PrecipSplashPerSecond * Share * DeltaTime;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirPrecipSplash), false);
 	if (const APlayerController* Viewer = World->GetFirstPlayerController())
@@ -257,6 +285,10 @@ void UAedirPrecipitationSubsystem::StepSplashes(float DeltaTime, const FVector& 
 			SplashPlaces[NextSplash] = Hit.ImpactPoint + FVector(0.f, 0.f, 0.5f);
 			SplashAges[NextSplash] = 0.f;
 			NextSplash = (NextSplash + 1) % PrecipSplashCount;
+			if (Hit.ImpactNormal.Z > 0.5 && !Cast<AAedirCreature>(Hit.GetActor()))
+			{
+				NewMarks.Add(FVector2D(Hit.ImpactPoint));
+			}
 			// Close by, where it can be seen, the drop also breaks into a few that hop up and fall back.
 			if (Distance < PrecipDropletRadiusCm)
 			{
@@ -284,6 +316,179 @@ void UAedirPrecipitationSubsystem::StepSplashes(float DeltaTime, const FVector& 
 	}
 	SplashMesh->BatchUpdateInstancesTransforms(0, SplashTransforms, true, true, true);
 	SplashMaterial->SetScalarParameterValue(TEXT("Strength"), PrecipSplashStrength);
+}
+
+void UAedirPrecipitationSubsystem::MakeMarks()
+{
+	bMarksMade = true;
+	MarksMadeTime = GetWorld()->GetTimeSeconds();
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, PrecipMarkMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!Base || !Holder)
+	{
+		UE_LOG(LogAedir, Warning, TEXT("[Rain] no material for the marks of the first drops: %s"), PrecipMarkMaterialPath);
+		return;
+	}
+	MarkTarget = NewObject<UTextureRenderTarget2D>(this);
+	MarkTarget->RenderTargetFormat = RTF_R8;
+	MarkTarget->ClearColor = FLinearColor::Black;
+	MarkTarget->AddressX = TA_Wrap;
+	MarkTarget->AddressY = TA_Wrap;
+	MarkTarget->InitAutoFormat(PrecipMarkPixels, PrecipMarkPixels);
+	MarkTarget->UpdateResourceImmediate(true);
+
+	// Each shape a drop's splat on the ground: a round middle with an uneven edge, and a few specks thrown off it.
+	constexpr int32 Side = PrecipMarkShapeSide * PrecipMarkShapePixels;
+	MarkShapes = UTexture2D::CreateTransient(Side, Side, PF_B8G8R8A8);
+	MarkShapes->SRGB = false;
+	TArray<FColor> Pixels;
+	Pixels.Init(FColor(255, 255, 255, 0), Side * Side);
+	FRandomStream Shape(7);
+	for (int32 Which = 0; Which < PrecipMarkShapeSide * PrecipMarkShapeSide; ++Which)
+	{
+		const float Turn = Shape.FRandRange(0.f, 2.f * PI);
+		const float Waves[3] = { Shape.FRandRange(0.02f, 0.1f), Shape.FRandRange(0.02f, 0.08f), Shape.FRandRange(0.01f, 0.06f) };
+		FVector Specks[4];
+		for (FVector& Speck : Specks)
+		{
+			const FVector2D Way = FVector2D(1.0, 0.0).GetRotated(Shape.FRandRange(0.f, 360.f)) * Shape.FRandRange(0.72f, 0.88f);
+			Speck = FVector(Way, Shape.FRandRange(0.f, 0.1f));
+		}
+		for (int32 Y = 0; Y < PrecipMarkShapePixels; ++Y)
+		{
+			for (int32 X = 0; X < PrecipMarkShapePixels; ++X)
+			{
+				const FVector2D At((X + 0.5) / PrecipMarkShapePixels * 2.0 - 1.0, (Y + 0.5) / PrecipMarkShapePixels * 2.0 - 1.0);
+				const float Round = static_cast<float>(FMath::Atan2(At.Y, At.X)) + Turn;
+				const float Edge = 0.62f + Waves[0] * FMath::Sin(Round * 3.f) + Waves[1] * FMath::Sin(Round * 5.f + 1.3f) + Waves[2] * FMath::Sin(Round * 9.f + 0.4f);
+				float In = FMath::Clamp((Edge - static_cast<float>(At.Size())) * 10.f, 0.f, 1.f);
+				for (const FVector& Speck : Specks)
+				{
+					In = FMath::Max(In, FMath::Clamp(static_cast<float>(Speck.Z - FVector2D::Distance(At, FVector2D(Speck))) * 14.f, 0.f, 1.f));
+				}
+				const int32 Column = (Which % PrecipMarkShapeSide) * PrecipMarkShapePixels + X;
+				const int32 Row = (Which / PrecipMarkShapeSide) * PrecipMarkShapePixels + Y;
+				Pixels[Row * Side + Column].A = static_cast<uint8>(FMath::RoundToInt(In * 255.f));
+			}
+		}
+	}
+	FTexture2DMipMap& Mip = MarkShapes->GetPlatformData()->Mips[0];
+	FMemory::Memcpy(Mip.BulkData.Lock(LOCK_READ_WRITE), Pixels.GetData(), Pixels.Num() * sizeof(FColor));
+	Mip.BulkData.Unlock();
+	MarkShapes->UpdateResource();
+
+	MarkMaterial = UMaterialInstanceDynamic::Create(Base, this);
+	MarkMaterial->SetTextureParameterValue(TEXT("Marks"), MarkTarget);
+	MarkMaterial->SetScalarParameterValue(TEXT("TileCm"), PrecipMarkTileCm);
+	MarkMaterial->SetScalarParameterValue(TEXT("ReachCm"), PrecipMarkTileCm * 0.48f);
+	MarkMaterial->SetScalarParameterValue(TEXT("Strength"), 0.f);
+	MarkDecal = NewObject<UDecalComponent>(Holder);
+	MarkDecal->SetAbsolute(true, true, true);
+	MarkDecal->SetupAttachment(Holder->GetRootComponent());
+	MarkDecal->SetDecalMaterial(MarkMaterial);
+	MarkDecal->SortOrder = -21;
+	MarkDecal->DecalSize = FVector(PrecipMarkDepthCm, PrecipMarkTileCm * 0.5f, PrecipMarkTileCm * 0.5f);
+	MarkDecal->SetWorldRotation(FRotator(-90.f, 0.f, 0.f));
+	MarkDecal->SetVisibility(false);
+	MarkDecal->RegisterComponent();
+}
+
+void UAedirPrecipitationSubsystem::StepMarks(const FVector& Eye, float Wetness, bool bRaining, float DeltaTime)
+{
+	if (!bMarksMade)
+	{
+		MakeMarks();
+	}
+	if (!MarkDecal || !MarkTarget || !MarkShapes)
+	{
+		return;
+	}
+	// Kept drawn at no strength while there are no marks, as the wet decals are, and only once its shaders are ready: shown
+	// when the first drops fell, everything round was drawn dark for a moment while they were made.
+	const UMaterial* Own = MarkMaterial->GetMaterial();
+	const FMaterialResource* Resource = Own ? Own->GetMaterialResource(GMaxRHIShaderPlatform) : nullptr;
+	const bool bReady = Resource && Resource->IsCompilationFinished() && GetWorld()->GetTimeSeconds() - MarksMadeTime > PrecipMarkShowAfterSeconds;
+	MarkDecal->SetWorldLocation(Eye);
+	if (MarkDecal->IsVisible() != bReady)
+	{
+		MarkDecal->SetVisibility(bReady);
+	}
+	const UAedirWeatherSettings* Settings = GetDefault<UAedirWeatherSettings>();
+	const float Left = 1.f - FMath::SmoothStep(Settings->RainMarksFadeFrom, FMath::Max(Settings->RainMarksGoneAt, Settings->RainMarksFadeFrom + 0.01f), Wetness);
+	// Wet all over, or dry again with the rain long over: nothing of the marks is left.
+	if (Left <= 0.f || (!bRaining && Wetness <= 0.01f))
+	{
+		if (bMarksDrawn)
+		{
+			if (CVarAedirRainMarksDump.GetValueOnGameThread() != 0)
+			{
+				UKismetRenderingLibrary::ExportRenderTarget(this, MarkTarget, FPaths::ProjectSavedDir(), TEXT("RainMarks.png"));
+			}
+			UKismetRenderingLibrary::ClearRenderTarget2D(this, MarkTarget, FLinearColor::Black);
+			MarkMaterial->SetScalarParameterValue(TEXT("Strength"), 0.f);
+			UE_LOG(LogAedir, Log, TEXT("[Rain] the marks of the first drops are gone, %d laid, the ground %.2f wet"), MarksLaid, Wetness);
+			bMarksDrawn = false;
+			MarksLaid = 0;
+		}
+		return;
+	}
+	if (!bRaining && !bMarksDrawn)
+	{
+		return;
+	}
+	if (bRaining && !bUnderRoof && Rain.Fade > 0.f)
+	{
+		constexpr float Reach = PrecipMarkTileCm * 0.5f;
+		MarkDebt += Settings->RainMarksPerSquareMetre * PI * FMath::Square(Reach * 0.01f) * FMath::Clamp(Rain.Fade, 0.f, 1.f) * FMath::Min(DeltaTime, 0.25f);
+		for (; MarkDebt >= 1.f; MarkDebt -= 1.f)
+		{
+			NewMarks.Add(FVector2D(Eye) + FVector2D(1.0, 0.0).GetRotated(Random.FRandRange(0.f, 360.f)) * (Reach * FMath::Sqrt(Random.FRand())));
+		}
+	}
+	if (bRaining && !NewMarks.IsEmpty() && !bUnderRoof)
+	{
+		UE_CLOG(!bMarksDrawn, LogAedir, Log, TEXT("[Rain] the first drops mark the ground, %.2f wet"), Wetness);
+		bMarksDrawn = true;
+		UCanvas* Canvas = nullptr;
+		FVector2D Size;
+		FDrawToRenderTargetContext Context;
+		UKismetRenderingLibrary::BeginDrawCanvasToRenderTarget(this, MarkTarget, Canvas, Size, Context);
+		if (Canvas)
+		{
+			const double PixelsPerCm = PrecipMarkPixels / PrecipMarkTileCm;
+			for (const FVector2D& Landed : NewMarks)
+			{
+				{
+					const double Wide = FMath::Lerp(Settings->RainMarkMinCm, FMath::Max(Settings->RainMarkMinCm, Settings->RainMarkMaxCm), FMath::Square(Random.FRand())) * PixelsPerCm;
+					const FVector2D At(FMath::Wrap(Landed.X, 0.0, static_cast<double>(PrecipMarkTileCm)) * PixelsPerCm, FMath::Wrap(Landed.Y, 0.0, static_cast<double>(PrecipMarkTileCm)) * PixelsPerCm);
+					const int32 Shape = Random.RandRange(0, PrecipMarkShapeSide * PrecipMarkShapeSide - 1);
+					const FVector2D Uv(static_cast<double>(Shape % PrecipMarkShapeSide) / PrecipMarkShapeSide, static_cast<double>(Shape / PrecipMarkShapeSide) / PrecipMarkShapeSide);
+					Canvas->K2_DrawTexture(MarkShapes, At - FVector2D(Wide * 0.5), FVector2D(Wide), Uv, FVector2D(1.0 / PrecipMarkShapeSide), FLinearColor::White, BLEND_Translucent);
+					++MarksLaid;
+				}
+			}
+		}
+		UKismetRenderingLibrary::EndDrawCanvasToRenderTarget(this, Context);
+	}
+	NewMarks.Reset();
+	if (bMarksDrawn)
+	{
+		TArray<FVector, TInlineAllocator<16>> Feet;
+		for (TActorIterator<AAedirCreature> It(GetWorld()); It; ++It)
+		{
+			const FVector From = It->GetActorLocation() - Eye;
+			if (From.SizeSquared() < FMath::Square(PrecipMarkTileCm * 0.6))
+			{
+				Feet.Add(From - FVector(0.0, 0.0, It->GetSimpleCollisionHalfHeight()));
+			}
+		}
+		Feet.Sort([](const FVector& A, const FVector& B) { return A.SizeSquared() < B.SizeSquared(); });
+		static const FName BodyNames[PrecipMarkBodies] = { TEXT("Body0"), TEXT("Body1"), TEXT("Body2"), TEXT("Body3"), TEXT("Body4"), TEXT("Body5") };
+		for (int32 Index = 0; Index < PrecipMarkBodies; ++Index)
+		{
+			MarkMaterial->SetVectorParameterValue(BodyNames[Index], Feet.IsValidIndex(Index) ? FLinearColor(Feet[Index].X, Feet[Index].Y, Feet[Index].Z, PrecipMarkBodyReachCm) : FLinearColor(0.f, 0.f, 0.f, 0.f));
+		}
+		MarkMaterial->SetScalarParameterValue(TEXT("Strength"), bUnderRoof ? 0.f : Left * Settings->RainMarkStrength);
+	}
 }
 
 void UAedirPrecipitationSubsystem::Tick(float DeltaTime)
@@ -324,6 +529,7 @@ void UAedirPrecipitationSubsystem::Tick(float DeltaTime)
 	Step(Snow, SnowMesh, SnowMaterial, WantedSnow, DeltaTime, Eye, Wind * 0.6f, PrecipSnowSpeed, PrecipSnowSideways, PrecipSnowSize, false);
 	StepSplashes(DeltaTime, Eye);
 	StepDroplets(DeltaTime, Eye);
+	StepMarks(Eye, Manager->GetGroundWetness(), WantedRain > 0.f, DeltaTime);
 	RainMaterial->SetScalarParameterValue(TEXT("Strength"), PrecipRainStrength);
 	SnowMaterial->SetScalarParameterValue(TEXT("Strength"), PrecipSnowStrength);
 }

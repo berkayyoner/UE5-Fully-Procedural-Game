@@ -99,7 +99,11 @@ public:
 	void ApplyAppearance();
 	// The collision mask of what the hands hold.
 	uint8 GetHeldMaskBit() const;
+	bool bArmsPassEachOther = false;
 	void ApplyBodyMask();
+	// While a hand is pressed to a wound, both arms and what they hold pass each other: the weapon arm brought across the
+	// body goes by the holding hand instead of driving it off the wound and round behind the back.
+	void SetArmsPassEachOther(bool bPass);
 
 	UFUNCTION(Server, Reliable, BlueprintCallable, Category="Aedir|Groups")
 	void SetGroupId(FName NewGroupId);

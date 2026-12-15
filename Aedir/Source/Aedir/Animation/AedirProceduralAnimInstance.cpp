@@ -475,7 +475,7 @@ void FAedirProceduralAnimProxy::ApplySpine(FCSPose<FCompactPose>& CSPose, const 
 		const float YawDegrees = GaitData.SpineTwistYaw / BoneCount + (bHitBone ? GaitData.HitLean.Yaw / HitBones : 0.f);
 		if (BoneIndex >= UpperFirst)
 		{
-			PitchDegrees += ChestPitch;
+			PitchDegrees += ChestPitch - GaitData.SpineCurlDegrees / UpperCount;
 		}
 
 		// The pelvis roll is cancelled at the lowest spine bone, so the motion stays in the hips and the upper body does not sway.
@@ -495,7 +495,7 @@ void FAedirProceduralAnimProxy::ApplyNeckAndHead(FCSPose<FCompactPose>& CSPose, 
 	{
 		// The neck leans against the chest breath so the head stays steady.
 		FRotator NeckRotation = GaitData.NeckLookRotation;
-		NeckRotation.Pitch -= BreathNeckCounterDegrees * GetBreathWave();
+		NeckRotation.Pitch += GaitData.SpineCurlDegrees * 0.5f - BreathNeckCounterDegrees * GetBreathWave();
 		RotateBone(CSPose, Neck, ActorRotationToMesh(NeckRotation.Quaternion()));
 	}
 
@@ -503,6 +503,7 @@ void FAedirProceduralAnimProxy::ApplyNeckAndHead(FCSPose<FCompactPose>& CSPose, 
 	if (Head.IsValid())
 	{
 		FRotator HeadRotation = GaitData.HeadLookRotation + GaitData.HeadHitSway;
+		HeadRotation.Pitch += GaitData.SpineCurlDegrees * 0.5f;
 		HeadRotation.Roll += GaitData.HeadStabilizeRollDegrees;
 		RotateBone(CSPose, Head, ActorRotationToMesh(HeadRotation.Quaternion()));
 	}
@@ -1159,7 +1160,9 @@ void FAedirProceduralAnimProxy::ApplyGripOnBlade(FCSPose<FCompactPose>& CSPose, 
 	{
 		const double Below = FVector::DotProduct(Shoulder - Wrist, -Down);
 		const double Low = FMath::SmoothStep(AedirGripLowFromCm, AedirGripLowFullCm, Below);
-		Elbow = FMath::Lerp(Elbow, Hanging, Low);
+		// Drawn round to the right the mirror throws it up the same way.
+		const double Round = FMath::SmoothStep(0.0, 1.0, static_cast<double>(GaitData.FistArmGripRight)) * GaitData.FistArmGripRightHang;
+		Elbow = FMath::Lerp(Elbow, Hanging, FMath::Max(Low, Round));
 	}
 	// Still the elbow stays out at its own side: the mirror can fall across the middle of the body, and the arm would bend
 	// in through the chest.
@@ -1372,6 +1375,19 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 			if (!Axis.IsNearlyZero() && Angle > 0.f)
 			{
 				HandRotation = FQuat(Axis.GetSafeNormal(), Angle) * HandRotation;
+			}
+			// Held before a body turned aside, the wrist gives in or out as well, so the point is on the foe ahead and not
+			// off to a side; it lets go of that as the blade is drawn round.
+			const FVector Upright = ActorToMesh.RotateVector(FVector::UpVector);
+			const FVector Pointing = FVector::VectorPlaneProject((HandRotation * ItemInHand).GetAxisX(), Upright);
+			const FVector Wanted = FVector::VectorPlaneProject(AimWay, Upright);
+			if (Pointing.Size() > 0.3 && Wanted.Size() > 0.3)
+			{
+				const double Most = FMath::DegreesToRadians(static_cast<double>(GaitData.FistArmBladeSideDegrees));
+				const double Side = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(Pointing, Wanted), Upright), FVector::DotProduct(Pointing, Wanted));
+				static IConsoleVariable* AimLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.GripLog"));
+				UE_CLOG(AimLogVar && AimLogVar->GetInt() != 0 && GFrameCounter % 30 == 0, LogAedir, Display, TEXT("[GripLog] the point %.0f deg aside of where it aims, aimed %.2f, ahead %.2f, the weight %.2f"), FMath::RadiansToDegrees(Side), BladeAim, BladeAhead, Alpha);
+				HandRotation = FQuat(Upright, FMath::Clamp(Side, -Most, Most) * FMath::Clamp(BladeAim, 0.f, 1.f) * FMath::Clamp(BladeAhead, 0.f, 1.f)) * HandRotation;
 			}
 		}
 		// Then the wrist bends in its own way, about the palm's normal, without turning the hand about the forearm: up

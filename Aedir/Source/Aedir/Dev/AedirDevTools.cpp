@@ -567,6 +567,32 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 			UE_LOG(LogAedir, Display, TEXT("[Dev] SeverMe %s on %s: %s"), *Bone.ToString(), *Target->GetName(), bCut ? TEXT("cut off") : TEXT("not cut"));
 		}
 	}
+	else if (Command == TEXT("HandFront"))
+	{
+		// HandFront: each hand felt all round, whether a blow landing there is stopped by the knuckles of an armed hand: from
+		// the knuckles' way, from over the back of the hand, from the palm's and from the wrist's.
+		const USkeletalMeshComponent* Mesh = Player->GetMesh();
+		for (const TCHAR* Side : { TEXT("_l"), TEXT("_r") })
+		{
+			const FName HandBone(FString(TEXT("hand")) + Side);
+			const FVector Wrist = Mesh->GetBoneLocation(HandBone);
+			const FVector Knuckle = Mesh->GetBoneLocation(FName(FString(TEXT("middle_01")) + Side));
+			const FVector Front = (Knuckle - Wrist).GetSafeNormal();
+			const FVector Palm = FVector::VectorPlaneProject(Mesh->GetBoneLocation(FName(FString(TEXT("middle_02")) + Side)) - Knuckle, Front).GetSafeNormal();
+			const FVector Across = FVector::CrossProduct(Front, Palm);
+			const FBodyInstance* Part = Mesh->GetBodyInstance(HandBone);
+			const TPair<const TCHAR*, FVector> Ways[] = { { TEXT("front"), Front }, { TEXT("front and back of it"), (Front - Palm * 0.5).GetSafeNormal() }, { TEXT("back"), -Palm }, { TEXT("palm"), Palm }, { TEXT("side"), Across }, { TEXT("wrist"), -Front } };
+			for (const TPair<const TCHAR*, FVector>& Way : Ways)
+			{
+				float Gap = 0.f;
+				FVector At = Knuckle;
+				if (Part && Part->GetSquaredDistanceToBody((Wrist + Knuckle) * 0.5 + Way.Value * 30.0, Gap, At))
+				{
+					UE_LOG(LogAedir, Display, TEXT("[HandFront] hand%s from the %s: %s"), Side, Way.Key, Player->Combat->IsOnArmedHandFront(HandBone, At) ? TEXT("stopped") : TEXT("hurts"));
+				}
+			}
+		}
+	}
 	else if (Command == TEXT("HitMe"))
 	{
 		// HitMe <bone> <joules> <from yaw> [cut 0|1] [nearest]: a blow on the player's own body, or on the living person nearest
@@ -1259,6 +1285,28 @@ namespace
 				{
 					continue;
 				}
+				// Another thing's shapes made part of this body at a size other than its own: placed right for now, they come
+				// out with a scale the next time this body is resized.
+				FPhysicsCommand::ExecuteRead(Handle, [&](const FPhysicsActorHandle& Actor)
+				{
+					TArray<FPhysicsShapeHandle> Shapes;
+					Body->GetAllShapes_AssumesLocked(Shapes);
+					for (const FPhysicsShapeHandle& Shape : Shapes)
+					{
+						const FVector Welded = Body->GetRelativeBodyTransform(Shape).GetScale3D();
+						const FBodyInstance* Own = Body->GetOriginalBodyInstance(Shape);
+						const UPrimitiveComponent* From = Own ? Own->OwnerComponent.Get() : nullptr;
+						const FString Key = FString::Printf(TEXT("%s/%s/%s<-%s/%s"), *GetNameSafe(Component->GetOwner()), *Component->GetName(), Body->GetBodySetup() ? *Body->GetBodySetup()->BoneName.ToString() : TEXT("-"),
+							From ? *GetNameSafe(From->GetOwner()) : TEXT("-"), *GetNameSafe(From));
+						if (Welded.Equals(FVector::OneVector, 1.e-4) || Seen.Contains(Key))
+						{
+							continue;
+						}
+						Seen.Add(Key);
+						++Found;
+						DevToolsReport(FString::Printf(TEXT("[ScaleCheck] %s: welded at scale %s, comes out scaled when the body is resized"), *Key, *Welded.ToCompactString()));
+					}
+				});
 				Geometry->VisitLeafObjects([&](const Chaos::FImplicitObject* Leaf, const Chaos::FRigidTransform3& Transform, int32, int32, int32 LeafIndex)
 				{
 					const Chaos::FVec3 Scale = Transform.GetScale3D();
@@ -1286,10 +1334,24 @@ namespace
 
 void UAedirDevTools::ScaleCheck(AAedirPlayerCharacter* Player, const FString& Args)
 {
-	// ScaleCheck [watch]: the physics shapes placed with a scale in their bodies, once or each second from now on.
+	// ScaleCheck [watch|resize]: the physics shapes placed with a scale in their bodies, once or each second from now on; or
+	// resize the player's body in the physics, which brings the scale of what is welded to it into its shapes.
 	TSharedRef<TSet<FString>> Seen = MakeShared<TSet<FString>>();
 	const int32 Found = DevToolsFindScaledShapes(Player->GetWorld(), *Seen);
 	DevToolsReport(FString::Printf(TEXT("[ScaleCheck] %d shapes placed with a scale"), Found));
+	if (Args.TrimStartAndEnd().Equals(TEXT("resize"), ESearchCase::IgnoreCase) && Player->GetMesh())
+	{
+		// Every part of the player's body a little smaller in the physics, as a body that is put on its feet again can be.
+		for (FBodyInstance* Body : Player->GetMesh()->Bodies)
+		{
+			if (Body && Body->IsValidBodyInstance())
+			{
+				Body->UpdateBodyScale(Body->Scale3D * 0.97);
+			}
+		}
+		const int32 Now = DevToolsFindScaledShapes(Player->GetWorld(), *MakeShared<TSet<FString>>());
+		DevToolsReport(FString::Printf(TEXT("[ScaleCheck] resized, %d shapes with a scale before the physics steps"), Now));
+	}
 	if (Args.TrimStartAndEnd().Equals(TEXT("watch"), ESearchCase::IgnoreCase))
 	{
 		FTimerHandle Handle;

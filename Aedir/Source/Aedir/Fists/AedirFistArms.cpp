@@ -614,6 +614,24 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			}
 		}
 		BladeAimWay[Slot] = Look((Forward + Up * BladeGuardUpShare).GetSafeNormal());
+		if (bBlade)
+		{
+			const AAedirItemActor* Seen = AedirFistsHeldItem(Owner, Slot);
+			const bool bStill = Alpha[Slot] >= 1.f && Share < 0.1f && Raise < 0.2f && UpDown > -0.2f && ArmPunch < 0.1f && AimSpeed.SizeSquared() < 0.25;
+			const FVector Level = Seen ? FVector::VectorPlaneProject(Seen->GetActorForwardVector(), Up) : FVector::ZeroVector;
+			if (bStill && Level.Size() > 0.3)
+			{
+				const float Aside = static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(Level, Right), FVector::DotProduct(Level, Forward))));
+				BladeTrim[Slot] = FMath::Clamp(BladeTrim[Slot] - FMath::Clamp(Aside, -30.f, 30.f) * FMath::Min(DeltaTime * BladeTrimRate, 0.5f), -BladeTrimMaxDegrees, BladeTrimMaxDegrees);
+				const float High = static_cast<float>(FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(Seen->GetActorForwardVector(), Up), -1.0, 1.0)) - FMath::Asin(FMath::Clamp(FVector::DotProduct(Look((Forward + Up * BladeGuardUpShare).GetSafeNormal()), Up), -1.0, 1.0))));
+				BladeTrimUp[Slot] = FMath::Clamp(BladeTrimUp[Slot] - FMath::Clamp(High, -30.f, 30.f) * FMath::Min(DeltaTime * BladeTrimRate, 0.5f), -BladeTrimMaxDegrees, BladeTrimMaxDegrees);
+			}
+			BladeAimWay[Slot] = BladeAimWay[Slot].RotateAngleAxis(-BladeTrimUp[Slot] * (1.f - Share) * (1.f - Raise) * (1.f - Lower), Right).RotateAngleAxis(BladeTrim[Slot] * (1.f - Share), Up);
+		}
+		else
+		{
+			BladeTrim[Slot] = BladeTrimUp[Slot] = 0.f;
+		}
 		// Cut in one turn, the blade sweeps round level: its point goes from ahead out to the side it is drawn to and on round
 		// behind as the arm goes there (and back again coming in), the wrist bending it that way the whole way instead of
 		// letting the turn about the forearm stand it up over the head half way.
@@ -643,6 +661,23 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			if (ArmLength > KINDA_SMALL_NUMBER && FromShoulder.Size() > ArmLength)
 			{
 				FistWorld[Slot] = Shoulder + FromShoulder.GetSafeNormal() * ArmLength;
+			}
+		}
+		// In both hands the grip stays within the second arm's reach, with that arm still bent.
+		if (Slot == 1 && bBlade && GripAlpha > 0.f && Mesh)
+		{
+			const FVector ElbowBone = Mesh->GetBoneLocation(TEXT("lowerarm_l"));
+			const float ArmLength = static_cast<float>(FVector::Dist(ShoulderL, ElbowBone) + FVector::Dist(ElbowBone, Mesh->GetBoneLocation(TEXT("hand_l"))));
+			const AAedirItemActor* Gripped = AedirFistsHeldItem(Owner, 1);
+			const FVector Second = FistWorld[Slot] - (Gripped ? Gripped->GetActorForwardVector() : FVector::ZeroVector) * (Gripped ? GetGripGapCm(Gripped) : 0.f);
+			const FVector Reach = Second - ShoulderL;
+			const float Most = ArmLength * FMath::Lerp(static_cast<float>(TwoHandSecondReachShare.X), static_cast<float>(TwoHandSecondReachShare.Y), ArmPunch);
+			const float Beyond = static_cast<float>(Reach.Size()) - Most;
+			if (Beyond > 0.f && Most > KINDA_SMALL_NUMBER)
+			{
+				const FVector Back = Reach.GetSafeNormal() * (Beyond * GripAlpha);
+				FistWorld[Slot] -= Back;
+				ElbowWorld[Slot] -= Back * 0.5;
 			}
 		}
 		// Thrown back off something fixed, all of it at once, and on again the more slowly the nearer.
@@ -708,7 +743,12 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 	}
 	// The punching arm's shoulder goes forward with the blow: the right one turns the waist left, the left one right.
 	const float PunchTurn = Punch * PunchWaistTurnDegrees * (bBoth ? (PunchSlot == 1 ? -1.f : 1.f) : (HeldNow(1) ? -1.f : 1.f));
-	const float WaistWanted = (Across * (bBladeUp ? BladeWaistTurnDegrees : WaistTurnDegrees) + PunchTurn + (bBladeUp ? BladeGuardWaistDegrees : 0.f)) * Raised;
+	// In the guard the body stands turned to one side; drawn on to that side it goes on round from there, and to the other
+	// it comes back through the middle and all the way round that way.
+	const float GuardTurn = bBladeUp ? (bArmed[0] && HeldNow(0) && !(bArmed[1] && HeldNow(1)) ? -BladeGuardWaistDegrees : BladeGuardWaistDegrees) : FistGuardWaistDegrees;
+	const float MostTurn = bBladeUp ? BladeWaistTurnDegrees : WaistTurnDegrees;
+	const float AcrossTurn = Across * GuardTurn >= 0.f ? GuardTurn + Across * MostTurn : FMath::Lerp(GuardTurn, FMath::Sign(Across) * MostTurn, FMath::Min(FMath::Abs(Across), 1.f));
+	const float WaistWanted = (AcrossTurn + PunchTurn) * Raised;
 	// The waist follows on its own heavier spring, never faster than a trunk turns.
 	const float WaistW = UE_TWO_PI * FMath::Max(WaistTurnHz, 0.5f);
 	const int32 WaistSteps = FMath::Clamp(FMath::CeilToInt(DeltaTime * WaistW / 0.25f), 1, 32);

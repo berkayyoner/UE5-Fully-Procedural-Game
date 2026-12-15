@@ -1831,13 +1831,30 @@ void UAedirCombatComponent::SpendStroke(EAedirHand Hand, const AActor* On, FName
 	const UWorld* World = GetWorld();
 	// Only a swing going as fast as a blow has force to spend: a weapon resting on another, or only drifting, is still to
 	// swing.
-	if (bStrokeSpent[Index] || !World || StrokeVelocity[Index].Size() < MinImpactSpeed)
+	if (!World)
 	{
 		return;
 	}
+	// Met by another weapon, even a blade held still is only knocked about by it: that is no blow of its own either.
+	const bool bWeapon = FCString::Strcmp(What, TEXT("weapon")) == 0 || FCString::Strcmp(What, TEXT("clash")) == 0;
+	if (!bWeapon && (bStrokeSpent[Index] || StrokeVelocity[Index].Size() < MinImpactSpeed))
+	{
+		return;
+	}
+	// Stopped on it already, the weapon shows slow: the way it came is the fastest it went the moment before.
+	FVector Came = StrokeVelocity[Index];
+	for (const TPair<double, FVector>& Entry : RecentStrikeVelocity[Index])
+	{
+		const FVector Own = Entry.Value - Creature->GetVelocity();
+		Came = Own.SizeSquared() > Came.SizeSquared() ? Own : Came;
+	}
 	bStrokeSpent[Index] = true;
+	bStrokeMetWeapon[Index] = bWeapon;
+	bStrokeRested[Index] = false;
+	StrokeStillSeconds[Index] = 0.f;
+	StrokeAnchor[Index] = StrikePrevTo[Index] - Creature->GetActorLocation();
 	StrokeSpentTime[Index] = World->GetTimeSeconds();
-	StrokeSpentWay[Index] = StrokeVelocity[Index].GetSafeNormal();
+	StrokeSpentWay[Index] = (bWeapon ? Came : StrokeVelocity[Index]).Size() < StrokeRestSpeed ? FVector::ZeroVector : (bWeapon ? Came : StrokeVelocity[Index]).GetSafeNormal();
 	StrokeSpentOn[Index] = On;
 	StrokeSpentPart[Index] = Part;
 	UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Stroke] %s's %s swing spends its force on %s %s (%s) at %.0f cm/s"),
@@ -1854,6 +1871,30 @@ void UAedirCombatComponent::UpdateStroke(EAedirHand Hand, const FVector& TipVelo
 		return;
 	}
 	const float Speed = static_cast<float>(TipVelocity.Size());
+	if (bStrokeMetWeapon[Index])
+	{
+		const FVector At = StrikePrevTo[Index] - Creature->GetActorLocation();
+		const bool bTouching = LastBladeTouch.IsValid() && World->GetTimeSeconds() - LastBladeTouchTime < World->GetDeltaSeconds() * 2.f;
+		StrokeStillSeconds[Index] = Speed < StrokeRestSpeed ? StrokeStillSeconds[Index] + World->GetDeltaSeconds() : 0.f;
+		if (!bStrokeRested[Index] && StrokeStillSeconds[Index] >= StrokeRestSeconds)
+		{
+			bStrokeRested[Index] = true;
+			StrokeAnchor[Index] = At;
+		}
+		// Still on the other blade, or going on the way it was going, it is the same swing: the new one is measured from as far
+		// as this one got.
+		if (bTouching || (!bStrokeRested[Index] && !StrokeSpentWay[Index].IsNearlyZero() && FVector::DotProduct(At - StrokeAnchor[Index], StrokeSpentWay[Index]) > 0.0))
+		{
+			StrokeAnchor[Index] = At;
+		}
+		const float Gone = static_cast<float>(FVector::Dist(At, StrokeAnchor[Index]));
+		if (Gone >= StrokeNewSwingCm)
+		{
+			bStrokeSpent[Index] = bStrokeMetWeapon[Index] = false;
+			UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Stroke] %s's %s hand swings anew, %.0f cm from where the weapons met"), *Creature->GetName(), Hand == EAedirHand::Right ? TEXT("right") : TEXT("left"), Gone);
+		}
+		return;
+	}
 	const bool bTurned = !StrokeSpentWay[Index].IsNearlyZero() && FVector::DotProduct(TipVelocity / FMath::Max(Speed, 1.f), StrokeSpentWay[Index]) < FMath::Cos(FMath::DegreesToRadians(StrokeTurnDegrees));
 	if (Speed < StrokeRestSpeed || bTurned)
 	{
@@ -1981,7 +2022,10 @@ float UAedirCombatComponent::GetSwingTwistDegrees() const
 	const float SpineMax = bPolearmGrip ? AedirPolearmSpineMaxDegrees : AedirWeaponSpineMaxDegrees;
 	const float SwingTwist = FMath::Clamp(Twist * SpineShare, -SpineMax, SpineMax) * GetFightShare();
 	const float PolearmTwist = bPolearmGrip ? (GripHand == EAedirHand::Right ? AedirPolearmSpineDegrees : -AedirPolearmSpineDegrees) * (1.f - FMath::Min(FMath::Abs(Twist) / AedirWeaponYawLimit, 1.f)) : 0.f;
-	return SwingTwist + PolearmTwist + FMath::Clamp(PunchTwist, -AedirPunchSpineMaxDegrees, AedirPunchSpineMaxDegrees);
+	// A two-handed blade is held the same way, the body turned to its side, as long as the fight stance is taken.
+	const float BladeTwist = !bPolearmGrip && IsGripHeld() && IsInFightStance() && IsWeaponStance(GripHand)
+		? (GripHand == EAedirHand::Right ? TwoHandedGuardTurnDegrees : -TwoHandedGuardTurnDegrees) * (1.f - FMath::Min(FMath::Abs(Twist) / AedirWeaponYawLimit, 1.f)) : 0.f;
+	return SwingTwist + PolearmTwist + BladeTwist + FMath::Clamp(PunchTwist, -AedirPunchSpineMaxDegrees, AedirPunchSpineMaxDegrees);
 }
 
 float UAedirCombatComponent::GetPunchLeanDegrees() const
@@ -2480,10 +2524,11 @@ namespace
 	{
 		// Fitted by measurement: our fighter rendered at each grid point and its wrists and elbows found by a pose detector
 		// were brought as close as they would go to Half Sword's at the same mouse point (mean error 1.21 -> 0.73 shoulder
-		// widths). Rows from the bottom of the mouse field to the top, columns from left to right.
+		// widths). Rows from the bottom of the mouse field to the top, columns from left to right. The middle one is our own:
+		// the guard, the point on the foe ahead.
 		{ { FVector(15.0f, -20.0f, -2.0f), -20.0f, -110.0f }, { FVector(25.0f, 0.0f, 10.0f), -10.0f, -90.0f }, { FVector(19.0f, 6.0f, -6.0f), -40.0f, 20.0f }, { FVector(8.0f, 26.0f, -4.0f), 30.0f, -60.0f }, { FVector(26.0f, 31.0f, -10.0f), 50.0f, -50.0f } },
 		{ { FVector(18.0f, -25.0f, 20.0f), -5.0f, -115.0f }, { FVector(25.0f, 4.0f, 16.0f), 0.0f, -88.0f }, { FVector(21.0f, 4.0f, 6.0f), -30.0f, 5.0f }, { FVector(18.0f, 19.0f, 8.0f), 48.0f, -70.0f }, { FVector(22.0f, 23.0f, 12.0f), 52.0f, -30.0f } },
-		{ { FVector(15.0f, -9.0f, 30.0f), 35.0f, -140.0f }, { FVector(26.0f, -3.0f, 35.0f), -8.0f, -135.0f }, { FVector(31.0f, 18.0f, 32.0f), 10.0f, -120.0f }, { FVector(34.0f, 30.0f, 20.0f), 25.0f, -90.0f }, { FVector(13.0f, 28.0f, 15.0f), 40.0f, -70.0f } },
+		{ { FVector(15.0f, -9.0f, 30.0f), 35.0f, -140.0f }, { FVector(26.0f, -3.0f, 35.0f), -8.0f, -135.0f }, { FVector(30.0f, 8.0f, 4.0f), 24.0f, 0.0f }, { FVector(34.0f, 30.0f, 20.0f), 25.0f, -90.0f }, { FVector(13.0f, 28.0f, 15.0f), 40.0f, -70.0f } },
 		{ { FVector(20.0f, -17.0f, 52.0f), 10.0f, -125.0f }, { FVector(24.0f, 2.0f, 50.0f), 8.0f, -115.0f }, { FVector(26.0f, 9.0f, 48.0f), 8.0f, -105.0f }, { FVector(28.0f, 22.0f, 56.0f), 10.0f, -95.0f }, { FVector(16.0f, 22.0f, 38.0f), 12.0f, -75.0f } },
 		{ { FVector(12.0f, -18.0f, 58.0f), 5.0f, -130.0f }, { FVector(15.0f, -5.0f, 66.0f), -15.0f, -95.0f }, { FVector(9.0f, 5.0f, 68.0f), 5.0f, -95.0f }, { FVector(12.0f, 21.0f, 64.0f), 28.0f, -125.0f }, { FVector(18.0f, 22.0f, 54.0f), -15.0f, -120.0f } },
 	};
@@ -3346,7 +3391,13 @@ void UAedirCombatComponent::UpdateLeadFoot()
 	if (const UAedirFistArms* Fists = Creature->FindComponentByClass<UAedirFistArms>(); Fists && FMath::Max(Fists->GetRaised(EAedirHand::Left), Fists->GetRaised(EAedirHand::Right)) > 0.f)
 	{
 		const float Across = static_cast<float>(Fists->GetMouseAim().X);
-		const int32 Side = Across > Fists->LeadFootSwitchAcross ? 1 : Across < -Fists->LeadFootSwitchAcross ? -1 : 0;
+		int32 Side = Across > Fists->LeadFootSwitchAcross ? 1 : Across < -Fists->LeadFootSwitchAcross ? -1 : 0;
+		// The body turned to a side draws that side's foot back, wherever the mouse is.
+		const float Turned = Fists->GetWaistYaw();
+		if (FMath::Abs(Turned) > Fists->LeadFootWaistDegrees)
+		{
+			Side = Turned > 0.f ? 1 : -1;
+		}
 		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 		if (Side != LeadSwitchSide)
 		{
@@ -3372,6 +3423,12 @@ void UAedirCombatComponent::UpdateLeadFoot()
 	}
 	const FAedirArmDynamics& Arm = GetArm(Carrying);
 	const FVector Local = Creature->GetActorTransform().InverseTransformPosition(Arm.HandWorld + Arm.WeaponDir * AedirLeadFootBladeReachCm);
+	// The body turned to a side draws that side's foot back, wherever the blade is.
+	if (const float Turned = GetSwingTwistDegrees(); FMath::Abs(Turned) > LeadFootTurnDegrees)
+	{
+		bLeadFootRight = Turned < 0.f;
+		return;
+	}
 	if (Local.Y > AedirLeadFootSwitchCm)
 	{
 		bLeadFootRight = false;
@@ -4723,6 +4780,41 @@ void UAedirCombatComponent::StrikeFixedThing(EAedirHand Hand, FAedirArmDynamics&
 	}
 }
 
+bool UAedirCombatComponent::IsOnArmedHandFront(FName Bone, const FVector& At) const
+{
+	const USkeletalMeshComponent* Body = Creature ? Creature->GetMesh() : nullptr;
+	if (!bArmedHandFrontGuards || !Body || (Creature->Stats && (Creature->Stats->IsDead() || Creature->Stats->IsKnockedOut())))
+	{
+		return false;
+	}
+	const FString Name = Bone.ToString();
+	const bool bFinger = Name.StartsWith(TEXT("index_")) || Name.StartsWith(TEXT("middle_")) || Name.StartsWith(TEXT("ring_")) || Name.StartsWith(TEXT("pinky_")) || Name.StartsWith(TEXT("thumb_"));
+	if (!bFinger && !Name.StartsWith(TEXT("hand_")))
+	{
+		return false;
+	}
+	const bool bLeft = Name.EndsWith(TEXT("_l"));
+	const EAedirHand Hand = bLeft ? EAedirHand::Left : EAedirHand::Right;
+	const UAedirFistArms* Fists = Creature->FindComponentByClass<UAedirFistArms>();
+	const AAedirItemActor* Item = GetHeldItem(Hand);
+	const bool bOnGrip = (Item && Item->ItemClass == EAedirItemClass::Weapon) || IsSecondaryGripHand(Hand) || (bLeft && Fists && GetHeldItem(EAedirHand::Right) && Fists->GetGripAlpha() > 0.5f);
+	const FName Wrist(bLeft ? TEXT("hand_l") : TEXT("hand_r"));
+	const FName Root(bLeft ? TEXT("middle_01_l") : TEXT("middle_01_r"));
+	const FName Next(bLeft ? TEXT("middle_02_l") : TEXT("middle_02_r"));
+	if (!bOnGrip || Body->GetBoneIndex(Wrist) == INDEX_NONE || Body->GetBoneIndex(Root) == INDEX_NONE || Body->GetBoneIndex(Next) == INDEX_NONE)
+	{
+		return false;
+	}
+	// The closed fingers go from their roots round to the palm: the back of the hand is the side away from them.
+	const FVector Knuckle = Body->GetBoneLocation(Root);
+	const FVector Middle = FMath::Lerp(Body->GetBoneLocation(Wrist), Knuckle, 0.5);
+	const FVector Front = (Knuckle - Middle).GetSafeNormal();
+	const FVector Back = -FVector::VectorPlaneProject(Body->GetBoneLocation(Next) - Knuckle, Front).GetSafeNormal();
+	const FVector From = At - Middle;
+	const double Ahead = FVector::DotProduct(From, Front);
+	return Ahead > HandGuardFromCm && Ahead >= FVector::DotProduct(From, Back);
+}
+
 FName UAedirCombatComponent::GetStruckPart(FName Bone)
 {
 	EAedirLimb Limb = EAedirLimb::LeftArm;
@@ -4813,7 +4905,10 @@ void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, 
 	LastSlicePoint[Index] = At;
 	LastSliceTime[Index] = Now;
 	const float Severity = FMath::Lerp(AedirSliceSeverityMinMax.X, AedirSliceSeverityMinMax.Y, FMath::SmoothStep(AedirSliceLeastSpeed, AedirSliceFullSpeed, Speed)) * (1.f - Armour.Protection);
-	if (Victim->Wounds->AddSlice(Bone, At, Hit.ImpactNormal, Severity, Motion, Speed))
+	Victim->Wounds->SetStriker(HeldItem->GetRootComponent());
+	const bool bOpened = Victim->Wounds->AddSlice(Bone, At, Hit.ImpactNormal, Severity, Motion, Speed);
+	Victim->Wounds->SetStriker(nullptr);
+	if (bOpened)
 	{
 		UAedirSfxSubsystem::Play(this, EAedirSfx::Cut, At, FMath::Lerp(0.2f, 0.7f, FMath::SmoothStep(AedirSliceLeastSpeed, AedirSliceFullSpeed, Speed)));
 		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Slice] %s's edge opens %s's %s at %.0f cm/s, %.2f deep"), *Creature->GetName(), *Victim->GetName(), *Bone.ToString(), Speed, Severity);
@@ -4883,6 +4978,22 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 			{
 				UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0 && TipVelocity.Size() > MinImpactSpeed, LogAedir, Log, TEXT("[Hit] %s's %s touched %s on %s at %.0f cm/s and did not count: the swing spent its force on %s %s"),
 					*Creature->GetName(), Hand == EAedirHand::Right ? TEXT("right") : TEXT("left"), *Victim->GetName(), *Part.ToString(), TipVelocity.Size(), *GetNameSafe(StrokeSpentOn[Index].Get()), *StrokeSpentPart[Index].ToString());
+				if (!bPassing && !Arm.LodgedIn.IsValid())
+				{
+					BlockAgainstBody(Arm, 0.f);
+				}
+				continue;
+			}
+
+			// The knuckles of a hand closed on a weapon, turned to the blow, stop it as the weapon itself would.
+			if (Victim->Combat && Victim->Combat->IsOnArmedHandFront(Hit.BoneName, Hit.ImpactPoint))
+			{
+				UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0 && TipVelocity.Size() > MinImpactSpeed, LogAedir, Log, TEXT("[Hit] %s's %s is stopped on the front of %s's %s at %.0f cm/s, no harm done"),
+					*Creature->GetName(), Hand == EAedirHand::Right ? TEXT("right") : TEXT("left"), *Victim->GetName(), *Hit.BoneName.ToString(), TipVelocity.Size());
+				if (HeldItem)
+				{
+					SpendStroke(Hand, Victim, NAME_None, TEXT("weapon"));
+				}
 				if (!bPassing && !Arm.LodgedIn.IsValid())
 				{
 					BlockAgainstBody(Arm, 0.f);
@@ -5206,6 +5317,7 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		// The blood goes the way the weapon went through the hit, as the swept blade really moved there (the arm's own model
 		// of its tip lags behind a blade swung by the fists, and pointed it astray).
 		// An edge that glances off bare skin still opens it, shallow; off steel or mail it only bruises what is under it.
+		Victim->Wounds->SetStriker(HeldItem ? HeldItem->GetRootComponent() : Creature->GetMesh(), HeldItem ? NAME_None : FName(Hand == EAedirHand::Left ? TEXT("hand_l") : TEXT("hand_r")));
 		const bool bMetalOver = Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft;
 		if (bGlance && Landed == EAedirDamageType::Slash && !bMetalOver)
 		{
@@ -5220,6 +5332,7 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		{
 			Victim->Wounds->AddWound(Bone, Hit.ImpactPoint, Hit.ImpactNormal, bGlance ? EAedirDamageType::Blunt : Landed, Energy * DamageShare, VictimZoneProtection, TipVelocity, RelativeSpeed);
 		}
+		Victim->Wounds->SetStriker(nullptr);
 		LastSlicePoint[HandIndex(Hand)] = Hit.ImpactPoint;
 		LastSliceVictim[HandIndex(Hand)] = Victim;
 		LastSliceTime[HandIndex(Hand)] = GetWorld()->GetTimeSeconds();

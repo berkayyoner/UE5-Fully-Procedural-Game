@@ -256,6 +256,7 @@ public:
 
 	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	// Server only. Poison damages the user; every use is reported through OnUsed.
@@ -421,6 +422,12 @@ private:
 	bool bHeldCollision = false;
 	void WeldToHand();
 	void UnweldFromHand();
+	// Just before the physics steps: when the hand's body (or the item's own, for its resting box) has been resized since the
+	// item was made part of it, the welded shapes have come out carrying a scale; they are then welded anew.
+	void MendWelds();
+	FDelegateHandle MendWeldsHandle;
+	FVector HandScaleSeen = FVector::ZeroVector;
+	FVector RestScaleSeen = FVector::ZeroVector;
 	TEnumAsByte<ECollisionResponse> FreePawnResponse = ECR_Block;
 
 	bool bPassesOwnBody = false;

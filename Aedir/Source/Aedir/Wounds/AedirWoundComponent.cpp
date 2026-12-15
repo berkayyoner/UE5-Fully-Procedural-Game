@@ -495,7 +495,7 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		Outward = Spray;
 	}
 	UE_LOG(LogAedir, Log, TEXT("[Wound] spray of %s at %s: %.1f cm from where the blow was found, towards %s, the blow going %s"), *ResolvedBone.ToString(), *At.ToCompactString(), FVector::Dist(At, WorldLocation), *Spray.ToCompactString(), *Direction.ToCompactString());
-	MulticastWoundSpray(At, Spray, Severity, Type, Outward, FMath::Lerp(WoundSpraySlowShare, 1.f, SprayForce) * SprayShareNow);
+	MulticastWoundSpray(At, Spray, Severity, Type, Outward, FMath::Lerp(WoundSpraySlowShare, 1.f, SprayForce) * SprayShareNow, ResolvedBone, SprayStriker.Get(), SprayStrikerBone);
 	SprayForce = 1.f;
 }
 
@@ -1210,7 +1210,7 @@ void UAedirWoundComponent::UpdateBloodStreams(FAedirWoundVisual& Visual, const F
 		return;
 	}
 	const FVector3f Way(Slope.GetSafeNormal());
-	FVector4f* Running = Visual.Streams.IsEmpty() ? nullptr : &Visual.Streams.Last();
+	FVector4f* Running = Visual.Streams.IsEmpty() ? nullptr : &Visual.Streams[FMath::Clamp(Visual.RunningStream, 0, Visual.Streams.Num() - 1)];
 	const float Turned = Running ? FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector3f::DotProduct(FVector3f(Running->X, Running->Y, Running->Z), Way), -1.f, 1.f))) : 180.f;
 	if (Turned > BloodStreamTurnDegrees)
 	{
@@ -1226,22 +1226,21 @@ void UAedirWoundComponent::UpdateBloodStreams(FAedirWoundVisual& Visual, const F
 		Shed = Visual.NewWayShed;
 		if (Visual.Streams.Num() >= FMath::Clamp(BloodStreamsMax, 1, 4))
 		{
-			int32 Shortest = 0;
+			// What has run stays where it ran: with no room for another way, the fresh blood goes down the nearest one there is.
+			int32 Nearest = 0;
 			for (int32 Index = 1; Index < Visual.Streams.Num(); ++Index)
 			{
-				Shortest = Visual.Streams[Index].W < Visual.Streams[Shortest].W ? Index : Shortest;
+				const auto Along = [&](int32 At) { return FVector3f::DotProduct(FVector3f(Visual.Streams[At].X, Visual.Streams[At].Y, Visual.Streams[At].Z), Way); };
+				Nearest = Along(Index) > Along(Nearest) ? Index : Nearest;
 			}
-			Visual.Streams.RemoveAt(Shortest);
+			Visual.RunningStream = Nearest;
 		}
-		Running = &Visual.Streams.Add_GetRef(FVector4f(Way.X, Way.Y, Way.Z, 0.f));
-		UE_CLOG(CVarAedirSkinBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Wounds] blood from the wound on %s runs a new way (turned %.0f degrees), %d streams"), *Wound.Bone.ToString(), Turned, Visual.Streams.Num());
-	}
-	else
-	{
-		const FVector3f Bent = FMath::Lerp(FVector3f(Running->X, Running->Y, Running->Z), Way, FMath::Min(DeltaTime * BloodStreamFollowPerSecond, 1.f)).GetSafeNormal();
-		Running->X = Bent.X;
-		Running->Y = Bent.Y;
-		Running->Z = Bent.Z;
+		else
+		{
+			Visual.RunningStream = Visual.Streams.Add(FVector4f(Way.X, Way.Y, Way.Z, 0.f));
+			UE_CLOG(CVarAedirSkinBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Wounds] blood from the wound on %s runs a new way (turned %.0f degrees), %d streams"), *Wound.Bone.ToString(), Turned, Visual.Streams.Num());
+		}
+		Running = &Visual.Streams[Visual.RunningStream];
 	}
 	Visual.NewWaySeconds = 0.f;
 	Visual.NewWayShed = 0.f;
@@ -1454,7 +1453,7 @@ FVector UAedirWoundComponent::FindWoundOutward(FName Bone, const FVector& Normal
 	return Outward.IsNearlyZero() ? FVector::UpVector : Outward;
 }
 
-void UAedirWoundComponent::MulticastWoundSpray_Implementation(FVector Location, FVector Direction, float Severity, EAedirWoundType Type, FVector Outward, float Force)
+void UAedirWoundComponent::MulticastWoundSpray_Implementation(FVector Location, FVector Direction, float Severity, EAedirWoundType Type, FVector Outward, float Force, FName Bone, USceneComponent* Striker, FName StrikerBone)
 {
 	if (IsDedicatedServer())
 	{
@@ -1464,6 +1463,6 @@ void UAedirWoundComponent::MulticastWoundSpray_Implementation(FVector Location, 
 	UWorld* World = GetWorld();
 	if (UAedirBloodSubsystem* Blood = World ? World->GetSubsystem<UAedirBloodSubsystem>() : nullptr)
 	{
-		Blood->SpawnSpray(Location, Direction, Severity, Type, Outward, Force);
+		Blood->SpawnSpray(Location, Direction, Severity, Type, Outward, Force, GetBodyMesh(), Bone, Striker, StrikerBone);
 	}
 }

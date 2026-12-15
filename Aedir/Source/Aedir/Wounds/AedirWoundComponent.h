@@ -44,6 +44,8 @@ struct FAedirWoundVisual
 	// pose (xyz) and how far it has got (w, 0 to 1 of a run's length): the body turned, fresh blood runs a new way from
 	// the wound and the old stream stays where it ran.
 	TArray<FVector4f, TInlineAllocator<4>> Streams;
+	// The one fresh blood runs down now.
+	int32 RunningStream = 0;
 	// A new way down the skin waits to have held this long before blood starts a stream down it (a body falling turns
 	// through every way at once), with the blood shed meanwhile.
 	FVector3f NewWay = FVector3f::ZeroVector;
@@ -99,14 +101,10 @@ public:
 	float BloodBleedingDryShare = 0.15f;
 
 	// Blood runs from a wound down the skin the way gravity takes it as the body lies now: turned more than
-	// BloodStreamTurnDegrees from the way it was running, fresh blood starts a new stream (at most BloodStreamsMax, the
-	// shortest given up for a new one); turned less, the stream bends after it, BloodStreamFollowPerSecond of the way a
-	// second. Where the skin is flatter to the ground than BloodStreamLeastSlope (a wound facing up or down) it does not run.
+	// BloodStreamTurnDegrees from the way it was running, fresh blood starts a new stream (at most BloodStreamsMax;
+	// past that it goes on down the nearest one there is). What has run stays where it ran. Where the skin is flatter to the ground than BloodStreamLeastSlope (a wound facing up or down) it does not run.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds", meta=(ClampMin="1", ClampMax="90"))
 	float BloodStreamTurnDegrees = 30.f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds", meta=(ClampMin="0", ClampMax="10"))
-	float BloodStreamFollowPerSecond = 1.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds", meta=(ClampMin="0", ClampMax="1"))
 	float BloodStreamLeastSlope = 0.25f;
@@ -365,7 +363,20 @@ private:
 	void UpdateArterialBleeding(float DeltaTime);
 
 	UFUNCTION(NetMulticast, Unreliable)
-	void MulticastWoundSpray(FVector Location, FVector Direction, float Severity, EAedirWoundType Type, FVector Outward, float Force);
+	void MulticastWoundSpray(FVector Location, FVector Direction, float Severity, EAedirWoundType Type, FVector Outward, float Force, FName Bone, USceneComponent* Striker, FName StrikerBone);
+
+public:
+	// What strikes the wounds opened next, a weapon or the body whose fist it is with the hand's bone: half of the blood
+	// thrown flies off it. Nothing when it is done.
+	void SetStriker(USceneComponent* Striker, FName Bone = NAME_None)
+	{
+		SprayStriker = Striker;
+		SprayStrikerBone = Bone;
+	}
+
+private:
+	TWeakObjectPtr<USceneComponent> SprayStriker;
+	FName SprayStrikerBone;
 	// How hard the blow being taken now throws its blood (0 slow, 1 fast).
 	float SprayForce = 1.f;
 

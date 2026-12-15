@@ -62,6 +62,8 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="Aedir|Weather")
 	float GetRainIntensity() const;
+	// How soaked the open ground is (0 to 1).
+	float GetGroundWetness() const { return SmoothedWetness; }
 
 	UFUNCTION(BlueprintPure, Category="Aedir|Weather")
 	float GetSnowIntensity() const;

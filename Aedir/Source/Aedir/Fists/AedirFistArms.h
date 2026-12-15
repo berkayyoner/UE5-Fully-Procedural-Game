@@ -173,14 +173,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeWaistTurnDegrees = 70.f;
 
-	// A weapon held up in the middle is held with the body turned this many degrees to the right, the weapon side drawn
-	// back, not square to the foe.
+	// A weapon held up in the middle is held with the body turned this many degrees to the weapon's side, that side drawn
+	// back, not square to the foe. Drawn to the other side the waist goes from there to BladeWaistTurnDegrees the other way.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeGuardWaistDegrees = 20.f;
+	float BladeGuardWaistDegrees = 28.f;
+
+	// The bare fists' guard is held with the body turned this many degrees to the right, the fists staying on the foe ahead.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
+	float FistGuardWaistDegrees = 22.f;
 
 	// The hips go round with the waist by this share of its turn; the spine twists the rest above them.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0", ClampMax="1"))
-	float WaistHipsShare = 0.35f;
+	float WaistHipsShare = 0.7f;
+
+	// And no further than this many degrees, the feet staying on the ground ahead.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
+	float WaistHipsMaxDegrees = 45.f;
 
 	// A punch turns the waist on round the other way, the punching shoulder going forward: this many degrees at a full punch.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
@@ -207,10 +215,15 @@ public:
 	// share of its way out to the other side for LeadFootSwitchHoldSeconds, so the feet do not shuffle with every punch drawn
 	// back and thrown.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0", ClampMax="1"))
-	float LeadFootSwitchAcross = 0.85f;
+	float LeadFootSwitchAcross = 0.2f;
+
+	// Turned more than this many degrees to a side, the foot on that side never leads: with the body turned right the left
+	// foot is the one ahead.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
+	float LeadFootWaistDegrees = 10.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
-	float LeadFootSwitchHoldSeconds = 0.5f;
+	float LeadFootSwitchHoldSeconds = 0.15f;
 
 	// Drawn round to its own side the fist turns over about the forearm this far, palm going down, as for a hook.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
@@ -336,7 +349,7 @@ public:
 	float BladeGuardDropCm = 22.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeGuardForwardCm = 36.f;
+	float BladeGuardForwardCm = 29.f;
 
 	// The mouse all the way up raises a blade this far round over the head and back, for a blow straight down, the fist this
 	// much further out than in the guard, so the arm stays a little bent over the head and is never thrown straight up.
@@ -494,6 +507,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeWristBendDegrees = 45.f;
 
+	// In the guard the wrist turns the blade this far in or out at most (degrees) to lay its point on the foe ahead, the
+	// body being turned aside.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	float BladeWristSideDegrees = 35.f;
+
+	// The real arm, its joints going only so far, can leave the point off to a side of where the pose has it. Held in the
+	// guard, the wrist gives this much further (degrees at most) against what the blade is seen to be off, closing this
+	// share of it a second.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	float BladeTrimMaxDegrees = 30.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	float BladeTrimRate = 4.f;
+
 	// An arm held up in the guard, or on the grip, may bend its elbow this far round to either side of the way the elbow
 	// folds (degrees); further round, the upper arm is turned about its length until it is no further, so the arm never
 	// bends backwards, the hand kept as it is.
@@ -584,7 +611,17 @@ public:
 	// Drawn round to the right in both hands, the second elbow rises this much more at the end, in cm, so its forearm comes
 	// to the grip along it and the wrist is not bent over.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandElbowRiseCm = 14.f;
+	float TwoHandElbowRiseCm = 0.f;
+
+	// Drawn all the way round to the right the second elbow hangs down at its own side by this share, rather than standing
+	// up in the air where the first elbow's mirror has it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float TwoHandElbowRightHangShare = 0.8f;
+
+	// The grip is never carried further from the second arm's shoulder than this share of that arm's length, so the second
+	// arm stays bent: X in the guard and at the sides, Y thrown out through the middle.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector2D TwoHandSecondReachShare = FVector2D(0.8f, 0.95f);
 
 	// Carried low in both hands, the second elbow stays at least this far below its shoulder, in cm, however the view turns.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
@@ -741,7 +778,7 @@ public:
 	float GetHipDrop() const { return HipDrop; }
 	// Torso turn the fists ask for, FRotator convention.
 	float GetWaistYaw() const { return WaistYaw; }
-	float GetWaistHipsYaw() const { return WaistYaw * FMath::Clamp(WaistHipsShare, 0.f, 1.f); }
+	float GetWaistHipsYaw() const { return FMath::Clamp(WaistYaw * FMath::Clamp(WaistHipsShare, 0.f, 1.f), -WaistHipsMaxDegrees, WaistHipsMaxDegrees); }
 	// How far an arm's fist is turned over about its forearm from the guard's, degrees.
 	float GetFistTurn(EAedirHand Hand) const { return FistTurn[Index(Hand)]; }
 
@@ -787,6 +824,8 @@ private:
 	// Down, falling or getting up, a one-handed blade held in both hands is kept in the one: the other hand lets go of it to
 	// fall and to push off the ground, and takes hold again once the body stands.
 	bool bTwoHandPaused = false;
+	float BladeTrim[2] = { 0.f, 0.f };
+	float BladeTrimUp[2] = { 0.f, 0.f };
 	// A broken (or lost) arm does not come up at all.
 	bool bArmUseless[2] = { false, false };
 	bool HeldNow(int32 Slot) const { return bHeld[Slot] && FlinchLeft[Slot] <= 0.f && !bOnGround[Slot] && !bArmUseless[Slot]; }

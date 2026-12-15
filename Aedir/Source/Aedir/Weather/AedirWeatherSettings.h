@@ -95,6 +95,33 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category="Aedir|Weather|Wet", meta=(ClampMin=1000))
 	float WetReachCm = 12000.f;
 
+	// The ground as a whole shows its wetness to this power: above 1 it looks dry longer as rain begins, while each drop
+	// still leaves a mark of its own, and soaks through all at once after.
+	UPROPERTY(Config, EditAnywhere, Category="Aedir|Weather|Wet", meta=(ClampMin=0.2, ClampMax=5))
+	float WetShowPower = 1.8f;
+
+	// The first drops on dry ground each leave a wet mark: RainMarkMinCm to RainMarkMaxCm across, at every splash seen and
+	// RainMarksPerSquareMetre of them a second on all the ground round the eye in full rain, darkening it by
+	// RainMarkStrength. Once the ground is as wet as RainMarksFadeFrom they fade into it, and are gone at RainMarksGoneAt;
+	// with the rain full on that is about ten to fourteen seconds after it starts.
+	UPROPERTY(Config, EditAnywhere, Category="Aedir|Weather|Wet", meta=(ClampMin=0.1))
+	float RainMarkMinCm = 1.8f;
+
+	UPROPERTY(Config, EditAnywhere, Category="Aedir|Weather|Wet", meta=(ClampMin=0.1))
+	float RainMarkMaxCm = 4.8f;
+
+	UPROPERTY(Config, EditAnywhere, Category="Aedir|Weather|Wet", meta=(ClampMin=0, ClampMax=200))
+	float RainMarksPerSquareMetre = 45.f;
+
+	UPROPERTY(Config, EditAnywhere, Category="Aedir|Weather|Wet", meta=(ClampMin=0, ClampMax=1))
+	float RainMarkStrength = 0.8f;
+
+	UPROPERTY(Config, EditAnywhere, Category="Aedir|Weather|Wet", meta=(ClampMin=0, ClampMax=1))
+	float RainMarksFadeFrom = 0.65f;
+
+	UPROPERTY(Config, EditAnywhere, Category="Aedir|Weather|Wet", meta=(ClampMin=0, ClampMax=1))
+	float RainMarksGoneAt = 0.95f;
+
 	UPROPERTY(Config, EditAnywhere, Category="Aedir|Weather|Effects")
 	TSoftObjectPtr<UNiagaraSystem> RainSystem;
 

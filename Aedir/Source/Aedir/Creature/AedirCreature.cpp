@@ -30,6 +30,7 @@
 #include "Wounds/AedirWoundComponent.h"
 
 static TAutoConsoleVariable<int32> CVarAedirBraies(TEXT("aedir.Braies"), 1, TEXT("Every body wears its linen braies under all else (1), or goes bare under it (0), to look at the body itself."));
+static TAutoConsoleVariable<int32> CVarAedirClutchArmPass(TEXT("aedir.ClutchArmPass"), 1, TEXT("While a hand holds a wound, the body's arms and its own weapon pass each other (1), or push each other (0)."));
 static TAutoConsoleVariable<int32> CVarAedirSelfCollision(TEXT("aedir.SelfCollision"), 1, TEXT("Whether a body stands against its own weapon and its arms against its trunk (1), or passes through them (0)."));
 
 namespace
@@ -205,8 +206,19 @@ void AAedirCreature::ApplyBodyMask()
 			const FString Bone = Part->BodySetup->BoneName.ToString();
 			// The hands carry the body's own bit as well: what this body holds passes through its own hands, which close on it,
 			// and strikes everyone else's.
-			Part->SetMaskFilter(Bone.StartsWith(TEXT("hand")) ? (AedirHandMaskBit | BodyMaskBit) : Bone.StartsWith(TEXT("foot")) || Bone.StartsWith(TEXT("ball")) ? AedirFootMaskBit : 0);
+			Part->SetMaskFilter(Bone.StartsWith(TEXT("hand")) ? (AedirHandMaskBit | BodyMaskBit) : Bone.StartsWith(TEXT("foot")) || Bone.StartsWith(TEXT("ball")) ? AedirFootMaskBit
+				: bArmsPassEachOther && (Bone.StartsWith(TEXT("lowerarm")) || Bone.StartsWith(TEXT("upperarm"))) ? BodyMaskBit : 0);
 		}
+	}
+}
+
+void AAedirCreature::SetArmsPassEachOther(bool bPass)
+{
+	bPass &= CVarAedirClutchArmPass.GetValueOnGameThread() != 0;
+	if (bArmsPassEachOther != bPass)
+	{
+		bArmsPassEachOther = bPass;
+		ApplyBodyMask();
 	}
 }
 

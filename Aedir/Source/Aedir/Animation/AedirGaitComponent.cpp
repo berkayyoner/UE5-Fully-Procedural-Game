@@ -213,6 +213,7 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 		GaitState.FistArmGripRaised = Fists->GetRaised(EAedirHand::Right);
 		GaitState.FistArmGripRight = FMath::Clamp(static_cast<float>(Fists->GetAim().X), 0.f, 1.f) * GaitState.FistArmGripRaised;
 		GaitState.FistArmGripElbowRiseCm = Fists->TwoHandElbowRiseCm;
+		GaitState.FistArmGripRightHang = Fists->TwoHandElbowRightHangShare;
 		GaitState.FistArmGripRestElbowBelowCm = Fists->TwoHandRestElbowBelowShoulderCm;
 		GaitState.FistArmGripWristMaxDegrees = Fists->TwoHandWristMaxDegrees;
 		GaitState.FistArmGripPalmMaxTurnDegrees = Fists->TwoHandPalmMaxTurnDegrees;
@@ -222,6 +223,7 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 		GaitState.FistArmGripGapCm = Fists->GetGripGapCm(RightBlade);
 		GaitState.FistArmBladeUpShare = Fists->BladeGuardUpShare;
 		GaitState.FistArmBladeBendDegrees = Fists->BladeWristBendDegrees;
+		GaitState.FistArmBladeSideDegrees = Fists->BladeWristSideDegrees;
 		GaitState.FistArmElbowFreeDegrees = Fists->ElbowHingeFreeDegrees;
 		GaitState.FistArmEdgeLeadMaxDegrees = Fists->BladeEdgeLeadMaxDegrees;
 		GaitState.FistArmEdgeLeadSpeedMinMax = Fists->BladeEdgeLeadSpeedMinMax;
@@ -481,6 +483,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	}
 	// How far the feet are set one before the other, and the hips and knees sunk: by the fight stance, or the fists' guard.
 	const float StaggerAlpha = FMath::Max(StanceAlpha, FistStanceAlpha * FistStanceFootShare);
+	GaitState.SpineCurlDegrees = StanceBackCurlDegrees * FMath::Max(StanceAlpha, FistStanceAlpha);
 	// Crouched, the body is already low: the stance bends it no further.
 	const float SinkAlpha = FMath::Max(StanceAlpha, FistStanceAlpha * FistStanceBendShare) * (1.f - CrouchAlpha);
 
@@ -1004,7 +1007,10 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	const float ChestStrideYaw = -FMath::Sin(2.f * UE_PI * (Phase - ArmPhaseLag)) * FMath::Lerp(WalkChestTurnDegrees, RunChestTurnDegrees, RunBlend) * StrideTurnScale;
 	// A low reach hinges at the hips as well as along the spine: half of the bend tips the pelvis forward.
 	const float ReachLean = Interaction ? Interaction->GetReachLeanDegrees() : 0.f;
-	GaitState.PelvisRotation = FRotator(BalanceLean.Pitch - ReachLean * AedirReachHipHingeShare, PelvisYaw + SmoothedSwingTwist * AedirSwingPelvisShare + BalanceLean.Yaw, BalanceLean.Roll + TrunkInertia.Y + LoadRoll);
+	// A swing turns the hips with it, as far as they go over the planted feet, and the spine twists the rest.
+	const float SwingTurn = SmoothedSwingTwist * (1.f + AedirSwingPelvisShare);
+	const float SwingHips = FMath::Clamp(SwingTurn * SwingHipsShare, -SwingHipsMaxDegrees, SwingHipsMaxDegrees);
+	GaitState.PelvisRotation = FRotator(BalanceLean.Pitch - ReachLean * AedirReachHipHingeShare, PelvisYaw + SwingHips + BalanceLean.Yaw, BalanceLean.Roll + TrunkInertia.Y + LoadRoll);
 
 	float LookYaw = MovementComponent->GetYawDeltaToControl();
 	float LookPitch = FMath::Clamp(FRotator::NormalizeAxis(CreatureOwner->GetControlRotation().Pitch), -MaxLookPitchDegrees, MaxLookPitchDegrees);
@@ -1111,7 +1117,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	const float TwistTarget = FMath::Clamp(LookYaw * SpineTwistScale, -SpineTwistLimitDegrees, SpineTwistLimitDegrees);
 	SmoothedSpineTwist = FMath::FInterpTo(SmoothedSpineTwist, TwistTarget, DeltaTime, LookInterpSpeed);
 	SmoothedSwingTwist = FMath::FInterpTo(SmoothedSwingTwist, Combat ? Combat->GetSwingTwistDegrees() : 0.f, DeltaTime, AedirSwingTwistInterpSpeed);
-	GaitState.SpineTwistYaw = SmoothedSpineTwist + SmoothedSwingTwist + (Interaction ? Interaction->GetReachTwistDegrees() : 0.f);
+	GaitState.SpineTwistYaw = SmoothedSpineTwist + SwingTurn - SwingHips + (Interaction ? Interaction->GetReachTwistDegrees() : 0.f);
 	// The spine carries the chest from the hips' turn round to its own.
 	GaitState.SpineTwistYaw += ChestStrideYaw - PelvisYaw;
 
@@ -1330,6 +1336,32 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			const float ChestYaw = Facing(Mesh->GetBoneLocation(TEXT("clavicle_r")) - Mesh->GetBoneLocation(TEXT("clavicle_l")));
 			const float HipsYaw = Facing(Mesh->GetBoneLocation(TEXT("thigh_r")) - Mesh->GetBoneLocation(TEXT("thigh_l")));
 			UE_LOG(LogAedir, Log, TEXT("[Waist] %s chest turned %.0f deg, hips %.0f: waist %.0f, swing %.0f, spine twist %.0f, pelvis %.0f"), *GetNameSafe(CreatureOwner), ChestYaw, HipsYaw, Fists->GetWaistYaw(), SmoothedSwingTwist, GaitState.SpineTwistYaw, GaitState.PelvisRotation.Yaw);
+			const auto Spot = [&Frame, Mesh](const TCHAR* Bone) { return Frame.InverseTransformPositionNoScale(Mesh->GetBoneLocation(Bone)); };
+			const auto Bend = [Mesh](const TCHAR* A, const TCHAR* B, const TCHAR* C)
+			{
+				const FVector Upper = (Mesh->GetBoneLocation(B) - Mesh->GetBoneLocation(A)).GetSafeNormal();
+				const FVector Lower = (Mesh->GetBoneLocation(C) - Mesh->GetBoneLocation(B)).GetSafeNormal();
+				return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Upper, Lower), -1.0, 1.0)));
+			};
+			const AAedirItemActor* Held = CreatureOwner->Interaction ? CreatureOwner->Interaction->GetHeldItem(EAedirHand::Right) : nullptr;
+			const FVector Blade = Held ? Frame.InverseTransformVectorNoScale(Held->GetActorForwardVector()) : FVector::ForwardVector;
+			if (const UAedirBodyControlComponent* Muscles = CreatureOwner->FindComponentByClass<UAedirBodyControlComponent>(); Muscles && Held)
+			{
+				const FTransform Hand = Mesh->GetBoneTransform(TEXT("hand_r"));
+				const FVector BladeInHand = Hand.InverseTransformVectorNoScale(Held->GetActorForwardVector());
+				const FVector PoseBlade = Frame.InverseTransformVectorNoScale(Muscles->GetPoseTransform(TEXT("hand_r")).TransformVectorNoScale(BladeInHand));
+				const auto Off = [Muscles, Mesh, &Frame](const TCHAR* Bone)
+				{
+					const FQuat Turn = Frame.GetRotation().Inverse() * (Mesh->GetBoneQuaternion(Bone) * Muscles->GetPoseTransform(Bone).GetRotation().Inverse()) * Frame.GetRotation();
+					return Turn.Rotator().ToCompactString();
+				};
+				UE_LOG(LogAedir, Log, TEXT("[StancePose] the pose's blade yaw %.0f pitch %.0f; the body off the pose: chest %s, upper arm %s, forearm %s, hand %s"), PoseBlade.Rotation().Yaw, PoseBlade.Rotation().Pitch, *Off(TEXT("spine_05")), *Off(TEXT("upperarm_r")), *Off(TEXT("lowerarm_r")), *Off(TEXT("hand_r")));
+			}
+			const FVector Fore = Spot(TEXT("hand_r")) - Spot(TEXT("lowerarm_r"));
+			const FVector ForeL = Spot(TEXT("hand_l")) - Spot(TEXT("lowerarm_l"));
+			UE_LOG(LogAedir, Log, TEXT("[Stance] mouse %.2f, right foot leads %d, feet ahead L %.0f R %.0f; blade yaw %.0f pitch %.0f; forearm yaw L %.0f R %.0f; elbow bent L %.0f R %.0f, over the shoulder L %.0f R %.0f cm"), Fists->GetMouseAim().X, CreatureOwner->Combat && CreatureOwner->Combat->IsLeadFootRight() ? 1 : 0,
+				Spot(TEXT("foot_l")).X, Spot(TEXT("foot_r")).X, Blade.Rotation().Yaw, Blade.Rotation().Pitch, ForeL.Rotation().Yaw, Fore.Rotation().Yaw, Bend(TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l")), Bend(TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r")),
+				Spot(TEXT("lowerarm_l")).Z - Spot(TEXT("upperarm_l")).Z, Spot(TEXT("lowerarm_r")).Z - Spot(TEXT("upperarm_r")).Z);
 		}
 	}
 	GaitState.SpineLeanRoll = InertiaRoll + LocalDirection.Y * SpeedAlpha * MoveDirectionLeanRollDegrees;
@@ -3294,7 +3326,15 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 		}
 		// Lying, an arm jammed under the body or against the ground on its way there folds off its elbow: it is let go of then.
 		ClutchJamRest[Slot] = FMath::Max(ClutchJamRest[Slot] - DeltaTime, 0.f);
-		const bool bJammed = bLying && !bGestureHand[Slot] && ClutchAlpha[Slot] > 0.5f && IsElbowOffHinge(Slot);
+		// Standing, one forced far off the place it holds, or round behind the chest, lets go too and takes hold afresh.
+		bool bForcedOff = false;
+		if (Body && !bLying && !bGestureHand[Slot] && Wanted[Slot] > 0.f && ClutchAlpha[Slot] >= Wanted[Slot] - KINDA_SMALL_NUMBER)
+		{
+			const FVector HandAt = Body->GetBoneLocation(Slot == 0 ? TEXT("hand_l") : TEXT("hand_r"));
+			const FVector Middle = (Body->GetBoneLocation(TEXT("upperarm_l")) + Body->GetBoneLocation(TEXT("upperarm_r"))) * 0.5;
+			bForcedOff = FVector::Dist(HandAt, ClutchTarget[Slot]) > ClutchForcedOffCm * ActorTransform.GetScale3D().X || ActorTransform.InverseTransformVectorNoScale(HandAt - Middle).X < -ClutchBehindCm;
+		}
+		const bool bJammed = bForcedOff || (bLying && !bGestureHand[Slot] && ClutchAlpha[Slot] > 0.5f && IsElbowOffHinge(Slot));
 		ClutchJamSeconds[Slot] = bJammed ? ClutchJamSeconds[Slot] + DeltaTime : 0.f;
 		if (ClutchJamSeconds[Slot] > ClutchJamLetGoSeconds)
 		{
@@ -3336,6 +3376,11 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 		GaitState.ClutchWristTwistDegrees = ClutchWristTwistDegrees;
 		GaitState.ClutchWristTwistSpeed = ClutchWristTwistSpeed;
 		GaitState.ElbowPoleTurnSpeed = ElbowPoleTurnSpeed;
+	}
+	if (CreatureOwner)
+	{
+		const bool bHolding = (ClutchAlpha[0] > ClutchArmPassAlpha && !bGestureHand[0]) || (ClutchAlpha[1] > ClutchArmPassAlpha && !bGestureHand[1]);
+		CreatureOwner->SetArmsPassEachOther(bHolding);
 	}
 	WatchClutch(DeltaTime, ActorTransform);
 }

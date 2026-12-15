@@ -348,9 +348,9 @@ void AAedirWeatherManager::StepWet()
 	if (FMath::Abs(Wet - AppliedWet) > 0.005f)
 	{
 		AppliedWet = Wet;
-		WetDarkenMaterial->SetScalarParameterValue(TEXT("Strength"), Wet * Settings->WetDarkenShare);
+		WetDarkenMaterial->SetScalarParameterValue(TEXT("Strength"), FMath::Pow(Wet, Settings->WetShowPower) * Settings->WetDarkenShare);
 		WetDarkenMaterial->SetScalarParameterValue(TEXT("ReachCm"), Settings->WetReachCm);
-		WetGlossMaterial->SetScalarParameterValue(TEXT("Strength"), Wet * Settings->WetGlossShare);
+		WetGlossMaterial->SetScalarParameterValue(TEXT("Strength"), FMath::Pow(Wet, Settings->WetShowPower) * Settings->WetGlossShare);
 		WetGlossMaterial->SetScalarParameterValue(TEXT("Roughness"), Settings->WetRoughness);
 		WetGlossMaterial->SetScalarParameterValue(TEXT("ReachCm"), Settings->WetReachCm);
 	}

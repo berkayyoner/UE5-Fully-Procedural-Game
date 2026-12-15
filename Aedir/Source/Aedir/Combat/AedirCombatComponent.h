@@ -663,6 +663,14 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat")
 	bool bLeadFootRight = true;
+
+	// A two-handed blade in the fight stance is held with the body turned this many degrees to its side.
+	UPROPERTY(EditAnywhere, Category="Aedir|Combat|Stance")
+	float TwoHandedGuardTurnDegrees = 24.f;
+
+	// Turned more than this many degrees to a side, that side's foot is never the one ahead.
+	UPROPERTY(EditAnywhere, Category="Aedir|Combat|Stance")
+	float LeadFootTurnDegrees = 8.f;
 	// Since when the fists have been held out far enough to one side to change the lead foot, and to which side.
 	double LeadSwitchSince = -1.0;
 	int32 LeadSwitchSide = 0;
@@ -922,6 +930,25 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
 	float StrokeBladeMeetSpeed = 150.f;
 
+	// After two weapons meet, neither hurts anybody until it is swung anew: its striking end has to go at least
+	// StrokeNewSwingCm away from where the meeting left it, a way other than the one the swing was going, so the hands
+	// trembling or springing back off the meeting is no new blow. Having lain still (under StrokeRestSpeed) for
+	// StrokeRestSeconds, a swing on the same way counts as new too.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact", meta=(ClampMin="0.0"))
+	float StrokeNewSwingCm = 45.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact", meta=(ClampMin="0.0"))
+	float StrokeRestSeconds = 0.35f;
+
+	// The front of a hand closed on a weapon, the roots of the fingers turned to the foe, takes no harm: a weapon that
+	// lands there is stopped as by a guard. The front begins HandGuardFromCm out from the middle of the hand towards the
+	// knuckles; the back of the hand and the wrist are hurt as before.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
+	bool bArmedHandFrontGuards = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
+	float HandGuardFromCm = 1.f;
+
 	// Distance in cm between two weapon segments that counts as a clash.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Clash")
 	float ClashRadius = 7.f;
@@ -1054,6 +1081,8 @@ public:
 
 	// Another blade struck the weapon in that hand, carrying this much of its speed into it.
 	void ReceiveClash(EAedirHand Hand, const FVector& Push);
+	// True where a blow lands on the front of a hand closed on a weapon (bArmedHandFrontGuards).
+	bool IsOnArmedHandFront(FName Bone, const FVector& At) const;
 
 	// Local player only. Mouse wheel steps change how far the arm reaches, 0..1.
 	UFUNCTION(BlueprintCallable, Category="Aedir|Combat")
@@ -1330,6 +1359,12 @@ private:
 	void SpendStroke(EAedirHand Hand, const AActor* On, FName Part, const TCHAR* What);
 	// Ends a spent swing once the weapon has slowed or turned (StrokeRestSpeed, StrokeTurnDegrees).
 	void UpdateStroke(EAedirHand Hand, const FVector& TipVelocity);
+	// Spent on another weapon: where the striking end was left, from the body, and since when it has lain still
+	// (StrokeNewSwingCm).
+	bool bStrokeMetWeapon[2] = { false, false };
+	bool bStrokeRested[2] = { false, false };
+	FVector StrokeAnchor[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	float StrokeStillSeconds[2] = { 0.f, 0.f };
 	// Where each hand's striking segment was over the last moments (time, near end, far end), so its speed is taken over a
 	// span long enough that a part jumping for a single frame is not taken for a blow.
 	struct FAedirStrikeTrace
