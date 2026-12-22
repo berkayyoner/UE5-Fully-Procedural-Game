@@ -30,18 +30,24 @@ SKINS = ["/Game/Aedir/Characters/MetaHuman/Build/MHC_AedirMan/Body/Materials/MI_
 # its width as a share of the half width).
 CUT_WIDTH_VARY = 0.45
 CUT_MEANDER = 0.35
-CUT_RAGGED = 0.45
-CUT_RAGGED_FINE = 0.35
-CUT_RAGGED_CM = 0.06
+CUT_RAGGED = 0.4
+CUT_RAGGED_FINE = 0.14
+CUT_RAGGED_CM = 0.012
 CUT_END_SKEW = 0.3
 CUT_TAIL_SHARE = 0.35
 CUT_TAIL_WIDE = 0.15
 # The raw lips of a cut: their colour, how wide they are (cm, from the least to the most along the edge) and how far they
 # cover the skin at the edge.
 LIP = unreal.LinearColor(0.12, 0.006, 0.005, 1.0)
-LIP_MIN_CM = 0.12
-LIP_MAX_CM = 0.4
+LIP_MIN_CM = 0.2
+LIP_MAX_CM = 0.45
 LIP_MOST = 1.0
+# The lips are thick flesh, swollen: raw dark red at the edge, a swollen pink-red further out; the skin rises this high (cm)
+# at their crest, this far out from the edge (cm), and falls away this deep (cm) into the opening, shading them round.
+LIP_SWOLLEN = unreal.LinearColor(0.26, 0.05, 0.04, 1.0)
+LIP_SWELL_CM = 0.2
+LIP_CREST_CM = 0.3
+LIP_DROP_CM = 0.3
 # The skin round a cut, bruised and scraped by the blow: a dark purple red here, a raw grazed pink there, over this far
 # from the edge (cm) and at most this much.
 RIM_BRUISE = unreal.LinearColor(0.05, 0.009, 0.016, 1.0)
@@ -49,7 +55,7 @@ RIM_GRAZE = unreal.LinearColor(0.13, 0.022, 0.017, 1.0)
 RIM_CM = 1.4
 RIM_MOST = 0.6
 # The inside of the skin, seen through a cut where no muscle lies behind it.
-SKIN_INSIDE = unreal.LinearColor(0.035, 0.003, 0.002, 1.0)
+SKIN_INSIDE = unreal.LinearColor(0.16, 0.03, 0.024, 1.0)
 # The muscle: how bright against its picture, how much blood lies on it (from the least to the most, in patches), and how
 # far round a cut it is drawn (cm).
 MUSCLE_TINT = unreal.LinearColor(0.40, 0.20, 0.18, 1.0)
@@ -89,9 +95,10 @@ BONE_BLOOD = unreal.LinearColor(0.07, 0.004, 0.003, 1.0)
 BONE_BLOOD_MIN = 0.6
 BONE_BLOOD_MAX = 0.97
 # The blood on the skin: thick enough to hide it. Its colour fresh and dried, its sheen, how thick it lies however light the
-# wound (the least share of full) and down its runs, how much of it is left inside an open cut, how far out from the edge
-# (cm) it begins to thin, and how far off the skin it is drawn (cm): laid exactly on it, it took the skin's own shadow in
-# fine stripes, and looked thin.
+# wound (the least share of full) and down its runs, how much of it is left inside an open cut, how far in from the edge
+# (cm) it brims full over the lips and fills the cut before it thins over this far (cm), and how far off the skin it is
+# drawn (cm): laid exactly on it, it took the skin's own shadow in fine stripes, and looked thin. Round a cut it wells out
+# all along it, as far from it as this share of its blood's radius, and its runs start from all along its lips.
 BLOOD_FRESH = unreal.LinearColor(0.11, 0.0035, 0.0028, 1.0)
 BLOOD_DRIED = unreal.LinearColor(0.028, 0.006, 0.0045, 1.0)
 BLOOD_FRESH_ROUGHNESS = 0.22
@@ -100,8 +107,30 @@ BLOOD_DRIED_ROUGHNESS = 0.6
 BLOOD_OPACITY = 1.0
 BLOOD_LEAST_SHARE = 1.0
 BLOOD_RUN_SHARE = 1.0
-BLOOD_OVER_CUT = 0.15
-BLOOD_CLEAR_CM = 0.03
+BLOOD_OVER_CUT = 0.05
+BLOOD_FILL_CM = 0.05
+BLOOD_THIN_CM = 0.35
+BLOOD_BRIM_SHARE = 0.55
+# Runs down from a cut's lower lip, each leaving from its own point along the cut: this many per way the blood ran, more
+# for a longer cut (one more per BLOOD_RUNS_PER_CM of its half length), at most BLOOD_RUNS_MAX.
+BLOOD_RUNS_MIN = 2
+BLOOD_RUNS_MAX = 4
+BLOOD_RUNS_PER_CM = 0.35
+# The first run is the main one, as long as the blood has run and BLOOD_RUN_MAIN_CM half wide; the others are shorter
+# (a share of it from Min to Max) and thinner (BLOOD_RUN_THIN_CM half wide, Min to Max).
+BLOOD_RUN_MAIN_CM = 0.32
+BLOOD_RUN_THIN_CM_MIN = 0.13
+BLOOD_RUN_THIN_CM_MAX = 0.2
+BLOOD_RUN_LENGTH_MIN = 0.3
+BLOOD_RUN_LENGTH_MAX = 0.75
+# Wider where it leaves the lip (BLOOD_RUN_LIP_WIDE times more, fading over BLOOD_RUN_LIP_CM), narrowing to its tip
+# (BLOOD_RUN_TIP_SHARE of its width at the end), wandering BLOOD_RUN_WANDER_CM side to side as it runs.
+BLOOD_RUN_LIP_WIDE = 1.2
+BLOOD_RUN_LIP_CM = 0.8
+BLOOD_RUN_TIP_SHARE = 0.55
+BLOOD_RUN_WANDER_CM = 0.35
+# However long the blood has run, a run goes no further than this from the cut (it is spread thin and dries on the way).
+BLOOD_RUN_LONGEST_CM = 16.0
 BLOOD_LIFT_CM = 0.15
 # Cross-sections of a severed limb: how much of the cut flesh is under blood (least and most, in patches).
 FLESH_BLOOD_MIN = 0.55
@@ -336,6 +365,39 @@ def shape(mat, x, y, line, **pins):
     return code
 
 
+# The rounded lips of a cut as a rise of the skin (cm) by how far outside the edge a point is, turned into the way the
+# surface faces (in its tangent space) from how that rise changes across the screen: up to a crest out from the edge, down
+# into the opening.
+LIP_NORMAL_TEMPLATE = """
+float X = -D;
+float H = @SWELL@ * smoothstep(-0.05, @CREST@, X) * (1.0 - smoothstep(@CREST@, @CREST@ * 3.0, X)) - @DROP@ * saturate(D / 0.25);
+float3 Px = ddx(WP); float3 Py = ddy(WP);
+float Hx = ddx(H); float Hy = ddy(H);
+float3 R1 = cross(Py, VN); float3 R2 = cross(VN, Px);
+float Det = dot(Px, R1);
+float3 G = sign(Det) * (Hx * R1 + Hy * R2);
+return normalize(abs(Det) * VN - G);
+"""
+
+
+def lip_code(drop):
+    # The blood over the opening lies flat over it (drop 0): tipped in with the lips, it caught the sky like glass.
+    return LIP_NORMAL_TEMPLATE.replace("@SWELL@", "%.3f" % LIP_SWELL_CM).replace("@CREST@", "%.3f" % LIP_CREST_CM).replace("@DROP@", "%.3f" % drop)
+
+
+def lip_normal(mat, x, y, inside, tangent_space=True, drop=LIP_DROP_CM):
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, x - 300, y)
+    wp.set_editor_property("world_position_shader_offset", unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE)
+    vn = node(mat, unreal.MaterialExpressionVertexNormalWS, x - 300, y + 100)
+    bent = shape(mat, x, y, lip_code(drop), D=inside, WP=wp, VN=vn)
+    bent.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    tangent = node(mat, unreal.MaterialExpressionTransform, x + 250, y,
+                   transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_WORLD,
+                   transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_TANGENT)
+    link(bent, tangent, "")
+    return tangent if tangent_space else bent
+
+
 def colour(mat, x, y, value):
     return node(mat, unreal.MaterialExpressionConstant3Vector, x, y, constant=value)
 
@@ -379,12 +441,13 @@ LIP_WIDTH = "lerp(%.3f, %.3f, N)" % (LIP_MIN_CM, LIP_MAX_CM)
 cover = shape(skin, 3000, 2600, "return D > 0.0 || Side < 0.0 ? 1.0 : max(saturate((1.0 + D / %s) * 1.5) * %.3f, pow(saturate(1.0 + D / %.3f), 1.5) * %.3f * saturate(N * 1.6 - 0.15));"
               % (LIP_WIDTH, LIP_MOST, RIM_CM, RIM_MOST), D=inside, Side=side, N=wobble)
 raw = node(skin, unreal.MaterialExpressionMakeMaterialAttributes, 3000, 2850)
-red = shape(skin, 2800, 2900, "if (Side < 0.0) return Inside; float3 Round = lerp(Bruise, Graze, saturate((N - 0.55) * 4.0)); return lerp(Round, Lip, saturate(1.0 + D / %s));" % LIP_WIDTH,
-            Side=side, D=inside, N=wobble, Inside=colour(skin, 2500, 2800, SKIN_INSIDE), Lip=colour(skin, 2500, 2950, LIP),
+red = shape(skin, 2800, 2900, "if (Side < 0.0) return Inside; float3 Round = lerp(Bruise, Graze, saturate((N - 0.55) * 4.0)); float W = %s; return lerp(Round, lerp(Swollen, Lip, saturate(1.0 + D / (W * 0.45))), saturate(1.0 + D / W));" % LIP_WIDTH,
+            Side=side, D=inside, N=wobble, Inside=colour(skin, 2500, 2800, SKIN_INSIDE), Lip=colour(skin, 2500, 2950, LIP), Swollen=colour(skin, 2500, 3250, LIP_SWOLLEN),
             Bruise=colour(skin, 2500, 3050, RIM_BRUISE), Graze=colour(skin, 2500, 3150, RIM_GRAZE))
 red.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
 link(red, raw, "BaseColor")
 link(shape(skin, 2700, 3000, "return D > -0.3 ? 0.2 : 0.5;", D=inside), raw, "Roughness")
+link(lip_normal(skin, 2600, 3400, inside, skin.get_editor_property("tangent_space_normal")), raw, "Normal")
 # Not the face's: its inside would show behind the eyelids and the lips, and to an eye inside the head.
 lined = node(skin, unreal.MaterialExpressionScalarParameter, 2500, 3300, parameter_name="InsideDrawn", default_value=0.0)
 link(shape(skin, 2800, 3100, "return Side < 0.0 && D <= 0.0 ? Lined : 0.0;", Side=side, D=inside, Lined=lined), raw, "OpacityMask")
@@ -561,7 +624,7 @@ for called in BONE_SLOTS:
 
 # ---- the blood on the skin: thick, dark and wet, drying dark and dull; thin over an open cut and its lips
 import re
-THIN_CODE = "return A * lerp(1.0, %.3f, saturate((D + %.3f) / %.3f));" % (BLOOD_OVER_CUT, BLOOD_CLEAR_CM, BLOOD_CLEAR_CM + 0.17)
+THIN_CODE = "return A * lerp(1.0, %.3f, saturate((D - %.3f) / %.3f));" % (BLOOD_OVER_CUT, BLOOD_FILL_CM, BLOOD_THIN_CM)
 blood = unreal.load_asset("/Game/Aedir/Materials/M_AedirBloodSkin")
 mine = [e for e in unreal.ObjectIterator(unreal.MaterialExpression) if e.get_typed_outer(unreal.Material) == blood]
 known = [e for e in mine if isinstance(e, unreal.MaterialExpressionCustom) and "Cuts.Load" in str(e.get_editor_property("code"))]
@@ -600,7 +663,70 @@ shaped = re.sub(r"saturate\(max\(Spot, Run \* [\d.]+\)\) \* saturate\(D\.x \* [\
                 "saturate(max(Spot, Run * %.2f)) * saturate(D.x * %.2f)" % (BLOOD_RUN_SHARE, BLOOD_LEAST_SHARE / 0.2), str(shaper.get_editor_property("code")))
 if "D.x * %.2f" % (BLOOD_LEAST_SHARE / 0.2) not in shaped:
     unreal.log_error("OUT the blood's thickness was not found in its code")
+# Round a cut its blood wells out all along it (the last row: the way it runs and half its length), not round its middle
+# alone, and its runs start from all along its lips.
+if "Data.Load(int3(i, 7, 0))" not in shaped:
+    for old, new in (("    float3 Q = P - W.xyz;\n", "    float3 Q = P - W.xyz;\n"
+                      "    float4 Cut = Data.Load(int3(i, 7, 0));\n"
+                      "    float Half = max(Cut.w, 0.0);\n"
+                      "    float3 Qc = Q - Cut.xyz * clamp(dot(Q, Cut.xyz), -Half, Half);\n"
+                      "    float Brim = Half > 0.0 ? 1.0 : 1.0;\n"),
+                     ("if (length(Q) > Reach", "if (length(Qc) > Reach"),
+                     ("length(Q) / (W.w * (0.7", "length(Qc) / (W.w * Brim * (0.7"),
+                     ("saturate(length(Q) / max(W.w, 0.01))", "saturate(length(Qc) / max(W.w * Brim, 0.01))"),
+                     ("        float Down = dot(Q, Way);\n        float Across = abs(dot(Q, Side));\n",
+                      "        float Cross = dot(Cut.xyz, Side);\n"
+                      "        float3 Qr = Q - Cut.xyz * clamp(abs(Cross) > 0.2 ? dot(Q, Side) / Cross : dot(Q, Cut.xyz), -Half, Half);\n"
+                      "        float Down = dot(Qr, Way);\n        float Across = abs(dot(Qr, Side));\n")):
+        if shaped.count(old) != 1:
+            unreal.log_error("OUT the blood's code has no %s" % old.strip())
+        shaped = shaped.replace(old, new)
+# A few runs to each way the blood ran, each leaving from its own point along the cut's lower lip (never above the cut nor
+# past its ends), a main one long and thick and the rest shorter and thinner, wide at the lip and narrowing as they go.
+RUNS_CODE = """        // Runs from the lower lip
+        float Deep = abs(dot(Q, Nn.xyz));
+        int Runs = (int)clamp(floor(@LEAST@ + Half * @PERCM@), @LEAST@, @MOST@);
+        float R = 0;
+        [loop] for (int k = 0; k < Runs; k++)
+        {
+            float H1 = frac(sin(D.w * 12.9898 + s * 4.1414 + k * 78.233) * 43758.5453);
+            float H2 = frac(sin(D.w * 39.3468 + s * 11.135 + k * 26.651) * 24634.6345);
+            float From = (k == 0 ? (H1 - 0.5) * 0.8 : H1 * 2.0 - 1.0) * 0.85 * Half;
+            float3 V = Q - Cut.xyz * From;
+            float Down = dot(V, Way);
+            float Length = min(St.w, @LONGEST@) * (k == 0 ? 1.0 : lerp(@SHORT@, @LONG@, H2));
+            if (Down < -0.3 || Down > Length || Deep > min(2.0 + 0.6 * max(Down, 0.0), 8.0)) continue;
+            float Wander = @WANDER@ * (sin(Down * 0.9 + H1 * 6.283) + 0.5 * sin(Down * 2.3 + H2 * 6.283)) * saturate(Down / 1.5);
+            float Across = abs(dot(V, Side) - Wander);
+            float Wide = k == 0 ? @MAIN@ : lerp(@THIN@, @THICK@, H2);
+            Wide *= (1.0 + @LIPWIDE@ * exp(-max(Down, 0.0) / @LIPCM@)) * lerp(1.0, @TIP@, saturate(Down / max(Length, 0.01))) * sqrt(saturate((Length - Down) / 0.8));
+            R = max(R, saturate((Wide - Across) / max(Wide * 0.3, 0.02)) * saturate((Down + 0.3) * 4.0));
+        }
+        Run = max(Run, R);
+"""
+for token, value in (("@LEAST@", BLOOD_RUNS_MIN), ("@MOST@", BLOOD_RUNS_MAX), ("@PERCM@", BLOOD_RUNS_PER_CM), ("@SHORT@", BLOOD_RUN_LENGTH_MIN),
+                     ("@LONG@", BLOOD_RUN_LENGTH_MAX), ("@WANDER@", BLOOD_RUN_WANDER_CM), ("@MAIN@", BLOOD_RUN_MAIN_CM), ("@THIN@", BLOOD_RUN_THIN_CM_MIN),
+                     ("@THICK@", BLOOD_RUN_THIN_CM_MAX), ("@LIPWIDE@", BLOOD_RUN_LIP_WIDE), ("@LIPCM@", BLOOD_RUN_LIP_CM), ("@TIP@", BLOOD_RUN_TIP_SHARE), ("@LONGEST@", BLOOD_RUN_LONGEST_CM)):
+    RUNS_CODE = RUNS_CODE.replace(token, "%.3f" % value)
+shaped, runs_made = re.subn(r"        (?:float Cross = dot\(Cut\.xyz, Side\);|// Runs from the lower lip).*?        Run = max\(Run, R\);\n",
+                            lambda m: RUNS_CODE, shaped, count=1, flags=re.S)
+if not runs_made:
+    unreal.log_error("OUT the blood's runs were not found in its code")
+# The smear round a cut dries towards its edge, but a run is fresh blood still running: wet and sharp-lit, not dull.
+shaped = shaped.replace("Dry += max(D.y, 0.60 * (1.0 - IsBruise) * saturate(length(Qc) / max(W.w * Brim, 0.01))) * Here;",
+                        "Dry += max(D.y, 0.60 * (1.0 - IsBruise) * (Spot >= Run ? 1.0 : 0.0) * saturate(length(Qc) / max(W.w * Brim, 0.01))) * Here;")
+if "(Spot >= Run ? 1.0 : 0.0)" not in shaped:
+    unreal.log_error("OUT the blood's drying was not found in its code")
+shaped = re.sub(r"float Brim = Half > 0\.0 \? [\d.]+ : 1\.0;", "float Brim = Half > 0.0 ? %.3f : 1.0;" % BLOOD_BRIM_SHARE, shaped)
 shaper.set_editor_property("code", shaped)
+# The blood over a cut's lips is shaped by them: rounded over the swollen edge, falling into the cut.
+if not lib.get_material_property_input_node(blood, unreal.MaterialProperty.MP_NORMAL):
+    thinner = [e for e in mine if isinstance(e, unreal.MaterialExpressionCustom) and str(e.get_editor_property("code")).startswith("return A * lerp(1.0,")]
+    if thinner:
+        lib.connect_material_property(lip_normal(blood, 600, 1500, lib.get_inputs_for_material_expression(blood, thinner[0])[1], True, 0.0), "", unreal.MaterialProperty.MP_NORMAL)
+for code in mine:
+    if isinstance(code, unreal.MaterialExpressionCustom) and "float Hx = ddx(H);" in str(code.get_editor_property("code")):
+        code.set_editor_property("code", lip_code(0.0))
 lift = lib.get_material_property_input_node(blood, unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
 if not lift:
     lift = node(blood, unreal.MaterialExpressionMultiply, 600, 1200)

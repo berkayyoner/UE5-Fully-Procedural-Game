@@ -112,6 +112,17 @@ private:
 	float ArmRestAdductionRight = 0.f;
 	float ArmRestForwardDegrees = 0.f;
 	float ElbowRestBendDegrees = 0.f;
+	// The share of a full run the arms are at (ArmRunSpread over the gait's RunArmSpreadShare).
+	float RunArmSpreadFull = 0.1f;
+	// Copied from the fists in PreUpdate: how a blade carried at a run is held (UAedirFistArms::CarriedBladeRun*).
+	float CarriedBladeRunSwingShare = 1.f;
+	float CarriedBladeRunElbowShare = 1.f;
+	float CarriedBladeRunWristDownDegrees = 0.f;
+	float CarriedBladeRunSteadyShare = 0.f;
+	float CarriedBladeRunSteadySeconds = 0.3f;
+	// Where each hand has been of late in mesh space, followed always, so a carried blade's hand is steadied towards it.
+	mutable FVector CarriedHandKept[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	mutable bool bCarriedHandKept[2] = { false, false };
 	float BreathChestDegrees = 0.f;
 	// Thickness of trunk and limbs from strength.
 	float BulkScale = 1.f;
@@ -119,6 +130,7 @@ private:
 	float BreathNeckCounterDegrees = 0.f;
 	float LimpHipBendDegrees = 0.f;
 	float SwingToeClearanceShare = 0.f;
+	float LooseFootFacingShare = 1.f;
 	float LimpKneeBendDegrees = 0.f;
 	float LimpElbowBendDegrees = 0.f;
 	float LimpBackBowDegrees = 0.f;

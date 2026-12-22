@@ -615,6 +615,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			const float DownPeak = FMath::Clamp(static_cast<float>(Down.Y), static_cast<float>(Down.X) + 0.01f, static_cast<float>(Down.Z) - 0.01f);
 			const float DownBump = Share <= DownPeak ? FMath::SmoothStep(static_cast<float>(Down.X), DownPeak, Share) : 1.f - FMath::SmoothStep(DownPeak, static_cast<float>(Down.Z), Share);
 			BladeWristUp[Slot] -= CrossSlow * (1.f - Raise) * DownBump * BladeCrossWristDownDegrees;
+			BladeWristUp[Slot] += CrossSlow * (1.f - Raise) * FMath::SmoothStep(DownPeak, static_cast<float>(Down.Z), Share) * BladeCrossEndWristUpDegrees;
 		}
 		BladeAimWay[Slot] = Look((Forward + Up * BladeGuardUpShare).GetSafeNormal());
 		if (bBlade)

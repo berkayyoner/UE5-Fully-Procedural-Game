@@ -193,9 +193,11 @@ namespace
 	}
 
 	// The skin's blood data: two rows (where, how) and the streams' rows under them: the wound's normal and how many
-	// streams, then a row for each of at most four streams.
+	// streams, then a row for each of at most four streams; last, the way a cut runs and half its length (none for a
+	// bruise), along which its blood wells out and from whose lips it runs.
 	constexpr int32 WoundSkinBloodStreamRow = 2;
-	constexpr int32 WoundSkinBloodRows = 3 + 4;
+	constexpr int32 WoundSkinBloodCutRow = 3 + 4;
+	constexpr int32 WoundSkinBloodRows = WoundSkinBloodCutRow + 1;
 
 	// The open cuts' own data (see AedirEditor/Scripts/anatomy.py): at most this many at once, three rows.
 	constexpr int32 WoundCutSlots = 64;
@@ -1504,9 +1506,18 @@ void UAedirWoundComponent::UpdateSkinBlood()
 			// while it ran; the longest tells the material how far from the wound to look for them.
 			const float FullRunCm = 2.f * (WoundRunHalfLengthMinCm + WoundRunHalfLengthPerSeverityCm * FMath::Clamp(Severity, 0.f, 1.f));
 			float RunCm = 0.f;
-			const int32 StreamCount = Visual && Wound.Type != EAedirWoundType::Bruise ? FMath::Min(Visual->Streams.Num(), WoundSkinBloodRows - WoundSkinBloodStreamRow - 1) : 0;
+			const int32 StreamCount = Visual && Wound.Type != EAedirWoundType::Bruise ? FMath::Min(Visual->Streams.Num(), WoundSkinBloodCutRow - WoundSkinBloodStreamRow - 1) : 0;
 			const FVector Normal = Bind.TransformVectorNoScale(Wound.Normal).GetSafeNormal();
 			Texels[WoundSkinBloodStreamRow * WoundSkinBloodSlots + Slot] = FLinearColor(Normal.X, Normal.Y, Normal.Z, static_cast<float>(StreamCount));
+			if (Wound.Type != EAedirWoundType::Bruise)
+			{
+				// As long as the opening UpdateOpenCuts draws: the blood wells out all along it.
+				const bool bStab = Wound.Type == EAedirWoundType::Puncture;
+				const float CutHalf = bStab ? FMath::Lerp(static_cast<float>(StabHalfWidthMinMaxCm.X), static_cast<float>(StabHalfWidthMinMaxCm.Y), Severity) * 1.6f
+					: FMath::Lerp(static_cast<float>(CutHalfLengthMinMaxCm.X), static_cast<float>(CutHalfLengthMinMaxCm.Y), Severity);
+				const FVector CutWay = FVector::VectorPlaneProject(Bind.TransformVectorNoScale(Wound.Along), Normal).GetSafeNormal();
+				Texels[WoundSkinBloodCutRow * WoundSkinBloodSlots + Slot] = FLinearColor(CutWay.X, CutWay.Y, CutWay.Z, CutWay.IsNearlyZero() ? 0.f : CutHalf);
+			}
 			for (int32 Stream = 0; Stream < StreamCount; ++Stream)
 			{
 				const FVector4f& Flow = Visual->Streams[Stream];

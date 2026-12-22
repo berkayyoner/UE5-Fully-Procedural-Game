@@ -2,6 +2,7 @@
 #include "Aedir.h"
 
 #include "Items/AedirItemActor.h"
+#include "Fists/AedirFistArms.h"
 
 #include "Animation/AnimNodeBase.h"
 #include "BoneContainer.h"
@@ -33,6 +34,8 @@ namespace
 	constexpr float AedirHeelLiftRangeShare = 0.2f;
 	constexpr float AedirHeelRaiseCm = 7.f;
 	constexpr float AedirFootLooseGain = 3.f;
+	// A loose foot's toes are turned to the planted way only while they reach out this share of the foot at least, level.
+	constexpr double AedirLooseFootToesLevelShare = 0.2;
 	constexpr float AedirWristFollowShare = 0.25f;
 	// At a full run (the run spread at its most, 0.6) the free hand is turned about 20 degrees in.
 	constexpr float AedirRunWristInwardDegrees = 34.f;
@@ -203,11 +206,21 @@ void FAedirProceduralAnimProxy::PreUpdate(UAnimInstance* InAnimInstance, float D
 	ArmRestAdductionRight = Gait->ArmRestAdductionDegrees * Gait->ArmRestSignRight;
 	ArmRestForwardDegrees = Gait->ArmRestForwardDegrees;
 	ElbowRestBendDegrees = Gait->ElbowRestBendDegrees;
+	RunArmSpreadFull = Gait->RunArmSpreadShare;
+	if (const UAedirFistArms* Fists = Owner->FindComponentByClass<UAedirFistArms>())
+	{
+		CarriedBladeRunSwingShare = Fists->CarriedBladeRunSwingShare;
+		CarriedBladeRunElbowShare = Fists->CarriedBladeRunElbowShare;
+		CarriedBladeRunWristDownDegrees = Fists->CarriedBladeRunWristDownDegrees;
+		CarriedBladeRunSteadyShare = Fists->CarriedBladeRunSteadyShare;
+		CarriedBladeRunSteadySeconds = Fists->CarriedBladeRunSteadySeconds;
+	}
 	BreathChestDegrees = Gait->BreathChestDegrees;
 	BreathClavicleDegrees = Gait->BreathClavicleDegrees;
 	BreathNeckCounterDegrees = Gait->BreathNeckCounterDegrees;
 	LimpHipBendDegrees = Gait->LimpHipBendDegrees;
 	SwingToeClearanceShare = Gait->SwingToeClearanceShare;
+	LooseFootFacingShare = Gait->LooseFootFacingShare;
 	LimpKneeBendDegrees = Gait->LimpKneeBendDegrees;
 	LimpElbowBendDegrees = Gait->LimpElbowBendDegrees;
 	LimpBackBowDegrees = Gait->LimpBackBowDegrees;
@@ -805,6 +818,12 @@ void FAedirProceduralAnimProxy::ApplyBulk(FCompactPose& Pose, const FBoneContain
 
 void FAedirProceduralAnimProxy::ApplyArm(FCSPose<FCompactPose>& CSPose, const FBoneContainer& Bones, const FName& ClavicleName, const FName& HumerusName, const FName& RadiusName, const FName& HandName, float ArmSwingDegrees, float ElbowDegrees, float ReachAlpha, float RestRollDegrees, float ClavicleRollDegrees) const
 {
+	// A blade carried at a run swings less and bends its elbow less, and its wrist turns the point down and forward.
+	const int32 ArmSlot = ClavicleName == BoneNameSet.LeftClavicle ? 0 : 1;
+	const float Run = RunArmSpreadFull > KINDA_SMALL_NUMBER ? FMath::Clamp(GaitData.ArmRunSpread / RunArmSpreadFull, 0.f, 1.f) : 0.f;
+	const float Carried = GaitData.FistArmArmed[ArmSlot] ? Run * (1.f - FMath::Clamp(GaitData.FistArmAlpha[ArmSlot], 0.f, 1.f)) : 0.f;
+	ArmSwingDegrees *= FMath::Lerp(1.f, CarriedBladeRunSwingShare, Carried);
+	ElbowDegrees *= FMath::Lerp(1.f, CarriedBladeRunElbowShare, Carried);
 	// The rest pose fades out as reach, swing or guard targets take the arm, and is off while dead.
 	const float RestAlpha = FMath::Clamp(1.f - ReachAlpha, 0.f, 1.f) * GaitData.MotionAlpha;
 	const float RestElbowDegrees = ElbowDegrees + ElbowRestBendDegrees * RestAlpha;
@@ -839,7 +858,25 @@ void FAedirProceduralAnimProxy::ApplyArm(FCSPose<FCompactPose>& CSPose, const FB
 		// Running, a free hand turns in towards the body at the wrist, as a runner's does.
 		const float InwardSign = ClavicleName == BoneNameSet.LeftClavicle ? 1.f : -1.f;
 		const float RunWristDegrees = InwardSign * AedirRunWristInwardDegrees * GaitData.ArmRunSpread * RestAlpha;
-		RotateBone(CSPose, Hand, ActorRotationToMesh(FRotator(RestElbowDegrees * AedirWristFollowShare, RunWristDegrees, 0.f).Quaternion()));
+		RotateBone(CSPose, Hand, ActorRotationToMesh(FRotator(RestElbowDegrees * AedirWristFollowShare - CarriedBladeRunWristDownDegrees * Carried, RunWristDegrees, 0.f).Quaternion()));
+	}
+
+	// The carried blade's hand is steadied against the trunk's bob and turn: the upper arm turns it part way back towards
+	// where it has been of late.
+	if (Humerus.IsValid() && Hand.IsValid())
+	{
+		const FVector Shoulder = CSPose.GetComponentSpaceTransform(Humerus).GetLocation();
+		const FVector HandNow = CSPose.GetComponentSpaceTransform(Hand).GetLocation();
+		const float Follow = 1.f - FMath::Exp(-PoseDeltaSeconds / FMath::Max(CarriedBladeRunSteadySeconds, 0.01f));
+		FVector& Kept = CarriedHandKept[ArmSlot];
+		Kept = bCarriedHandKept[ArmSlot] ? FMath::Lerp(Kept, HandNow, Follow) : HandNow;
+		bCarriedHandKept[ArmSlot] = true;
+		const float Steady = CarriedBladeRunSteadyShare * Carried;
+		if (Steady > KINDA_SMALL_NUMBER)
+		{
+			const FVector Want = FMath::Lerp(HandNow, Kept, Steady);
+			RotateBone(CSPose, Humerus, FQuat::FindBetweenVectors(HandNow - Shoulder, Want - Shoulder));
+		}
 	}
 }
 
@@ -1913,8 +1950,28 @@ void FAedirProceduralAnimProxy::ApplyLeg(FCSPose<FCompactPose>& CSPose, FCSPose<
 	// A foot in the air knows nothing of the ground and keeps its rest angle to the shin, as does a heel peeling off behind the body.
 	const FQuat FlatFootRotation = FootTiltMesh * RefCSPose.GetComponentSpaceTransform(Foot).GetRotation();
 	const FQuat ShinFootRotation = TibiaDelta * FemurDelta * FootTransform.GetRotation();
-	const float LooseAlpha = FMath::Max(FMath::Clamp(FootLift * AedirFootLooseGain, 0.f, 1.f), HeelAlpha);
+	// Off the ground in a jump the foot goes loose as fast as the gait eases it, not at once; just down again it lies flat
+	// as that eases back.
+	const float LiftLoose = FMath::Clamp(FootLift * AedirFootLooseGain, 0.f, 1.f);
+	const float AirLoose = FMath::Clamp(GaitData.AirFootLoose, 0.f, 1.f);
+	const float LooseAlpha = FMath::Max(GaitData.bFeetInAir ? FMath::Min(LiftLoose, AirLoose) : FMath::Max(LiftLoose, AirLoose), HeelAlpha);
 	FQuat FootRotation = FQuat::Slerp(FlatFootRotation, ShinFootRotation, LooseAlpha);
+	const FCompactPoseBoneIndex Ball = ResolveCompactBone(Bones, BallName);
+	// The shin carries the hips' turn down to a loose foot: in a fight stance, with the hips turned aside, a foot in the air
+	// or stepping would point off with them. It keeps the way a planted foot points, about the upright, its angle to the
+	// shin left as it is, so it lands as it will stand.
+	if (Ball.IsValid() && LooseAlpha > 0.f && LooseFootFacingShare > 0.f)
+	{
+		const FVector BallInFoot = CSPose.GetLocalSpaceTransform(Ball).GetLocation();
+		const FVector FlatToes = FVector::VectorPlaneProject(FlatFootRotation.RotateVector(BallInFoot), UpMeshDirection);
+		const FVector LooseToes = FVector::VectorPlaneProject(FootRotation.RotateVector(BallInFoot), UpMeshDirection);
+		const double Least = BallInFoot.Size() * AedirLooseFootToesLevelShare;
+		if (FlatToes.Size() > Least && LooseToes.Size() > Least)
+		{
+			const double Off = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(LooseToes, FlatToes), UpMeshDirection), FVector::DotProduct(LooseToes, FlatToes));
+			FootRotation = FQuat(UpMeshDirection, Off * FMath::Clamp(LooseFootFacingShare, 0.f, 1.f)) * FootRotation;
+		}
+	}
 	// A kick lands with the instep and the shin: the foot is stretched, its toes pointed on along the shin.
 	if (KickToePoint > AedirReachAlphaThreshold)
 	{
@@ -1924,7 +1981,6 @@ void FAedirProceduralAnimProxy::ApplyLeg(FCSPose<FCompactPose>& CSPose, FCSPose<
 	}
 	// The toes never go into the ground: a heel peeling up behind the body, or a foot swung through low, turns its toes up
 	// about the ankle just enough to keep the ball of the foot as high off the ground as it stands flat.
-	const FCompactPoseBoneIndex Ball = ResolveCompactBone(Bones, BallName);
 	if (Ball.IsValid() && GroundZ > -UE_BIG_NUMBER * 0.5f)
 	{
 		const FVector BallInFoot = CSPose.GetLocalSpaceTransform(Ball).GetLocation();

@@ -128,6 +128,11 @@ struct AEDIR_API FAedirGaitState
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	float RightFootLift = 0.f;
 
+	// Off the ground (a jump, a fall) the feet hang loose off the shins, this share of the way (0..1), eased in on take-off
+	// and out again on landing so they do not snap between hanging and lying flat.
+	float AirFootLoose = 0.f;
+	bool bFeetInAir = false;
+
 	// Swing knee flexion in degrees, driven by the lift of the swinging foot.
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	float KneeBend = 0.f;
@@ -532,6 +537,20 @@ public:
 	// swung through from behind does not drag them along with the foot hanging toes down.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0", ClampMax="1"))
 	float SwingToeClearanceShare = 0.6f;
+
+	// A foot off the ground (in the air, stepping, peeling up behind) points its toes this share of the way a planted foot
+	// does, the way the body faces, and not round with the hips the shin carries: 0 lets it turn with the hips, as in a fight
+	// stance's turned hips, where it pointed sideways in a jump.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0", ClampMax="1"))
+	float LooseFootFacingShare = 1.f;
+
+	// How fast (1/s) the feet go loose off the shins on leaving the ground in a jump or fall, and flat again on landing,
+	// where the ground itself already lays them down.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0.1"))
+	float AirFootLooseInterpSpeed = 8.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0.1"))
+	float AirFootLandInterpSpeed = 20.f;
 
 	// How early in a step the foot is highest: 1 halfway, less sooner (0.7 at about 37% of the step).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0.3", ClampMax="1"))

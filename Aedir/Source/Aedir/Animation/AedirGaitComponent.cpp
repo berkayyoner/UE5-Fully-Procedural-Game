@@ -838,6 +838,8 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	GaitState.RightGroundZ = bAirborne || (bKicking && KickFoot == 1) ? -UE_BIG_NUMBER : static_cast<float>(Contact[1].Z);
 	GaitState.LeftFootLift = Lift[0];
 	GaitState.RightFootLift = Lift[1];
+	GaitState.AirFootLoose = FMath::FInterpTo(GaitState.AirFootLoose, bAirborne ? 1.f : 0.f, DeltaTime, bAirborne ? AirFootLooseInterpSpeed : AirFootLandInterpSpeed);
+	GaitState.bFeetInAir = bAirborne;
 	GaitState.LeftFootRot = ComputeFootTilt(TargetNormal[0], ActorUp, GaitState.LeftFootRot, DeltaTime);
 	GaitState.RightFootRot = ComputeFootTilt(TargetNormal[1], ActorUp, GaitState.RightFootRot, DeltaTime);
 
@@ -980,6 +982,27 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	UpdateOwnArmHold();
 	LogWrists();
 	LogLegs();
+	{
+		// Which way each foot's toes point against the body's facing and against the hips, every frame (aedir.FootYawLog 1).
+		static IConsoleVariable* FootYawLog = IConsoleManager::Get().RegisterConsoleVariable(TEXT("aedir.FootYawLog"), 0, TEXT("Log each foot's yaw against the body's facing and its hips every frame (1)."));
+		const USkeletalMeshComponent* Skin = CreatureOwner->GetMesh();
+		if (FootYawLog && FootYawLog->GetInt() != 0 && CreatureOwner->IsPlayerControlled() && Skin && Skin->GetBoneIndex(TEXT("ball_l")) != INDEX_NONE)
+		{
+			const auto Heading = [&ActorTransform](const FVector& Way)
+			{
+				const FVector Local = ActorTransform.InverseTransformVectorNoScale(Way);
+				return FMath::RadiansToDegrees(FMath::Atan2(Local.Y, Local.X));
+			};
+			const auto Tip = [Skin](const TCHAR* Ball, const TCHAR* Ankle) { return (Skin->GetBoneLocation(Ball) - Skin->GetBoneLocation(Ankle)).Rotation().Pitch; };
+			const float FootL = Heading(Skin->GetBoneLocation(TEXT("ball_l")) - Skin->GetBoneLocation(TEXT("foot_l")));
+			const float FootR = Heading(Skin->GetBoneLocation(TEXT("ball_r")) - Skin->GetBoneLocation(TEXT("foot_r")));
+			// The hips face square to the line between the thighs.
+			const float Hips = Heading(Skin->GetBoneLocation(TEXT("thigh_r")) - Skin->GetBoneLocation(TEXT("thigh_l"))) - 90.f;
+			UE_LOG(LogAedir, Display, TEXT("[FootYaw] t %.3f air %d stance %.2f fists %.2f lift L %.2f R %.2f air loose %.2f | foot yaw L %.1f R %.1f | hips %.1f | foot to hips L %.1f R %.1f | ankle up L %.1f R %.1f | toes pitch L %.1f R %.1f"),
+				GetWorld()->GetTimeSeconds(), bAirborne ? 1 : 0, StanceAlpha, FistStanceAlpha, Lift[0], Lift[1], GaitState.AirFootLoose, FootL, FootR, Hips, FMath::FindDeltaAngleDegrees(Hips, FootL), FMath::FindDeltaAngleDegrees(Hips, FootR),
+				Skin->GetBoneLocation(TEXT("foot_l")).Z - BottomZ, Skin->GetBoneLocation(TEXT("foot_r")).Z - BottomZ, Tip(TEXT("ball_l"), TEXT("foot_l")), Tip(TEXT("ball_r"), TEXT("foot_r")));
+		}
+	}
 	ResolveArmReach(EAedirHand::Left, Combat, Interaction, ActorTransform, ProtectiveLeftTarget, ProtectiveAlpha, LeftReachTarget, LeftReachAlpha);
 	ResolveArmReach(EAedirHand::Right, Combat, Interaction, ActorTransform, ProtectiveRightTarget, ProtectiveAlpha, RightReachTarget, RightReachAlpha);
 
