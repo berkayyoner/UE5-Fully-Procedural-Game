@@ -334,7 +334,8 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 	float PunchWanted = bSteering ? FMath::Clamp((Inward - PunchSlowSpeed) / FMath::Max(PunchFastSpeed - PunchSlowSpeed, KINDA_SMALL_NUMBER), 0.f, 1.f) : 0.f;
 	// Thrown, the punch stays out while the arm, behind the mouse on its spring, is still coming round in to the middle, and
 	// PunchHoldSeconds after: it lands straight out in front instead of spending itself at the side on the way in.
-	const bool bArmComingIn = bSteering && Punch > 0.f && FMath::Abs(static_cast<float>(Aim.X)) > CenterDeadZone && FMath::Sign(AimSpeed.X) == -FMath::Sign(Aim.X);
+	// Coming back from running on past the end of the field is not coming in.
+	const bool bArmComingIn = bSteering && Punch > 0.f && FMath::Abs(static_cast<float>(Aim.X)) > CenterDeadZone && FMath::Abs(Aim.X) < 1.0 && FMath::Sign(AimSpeed.X) == -FMath::Sign(Aim.X);
 	PunchHoldLeft = bArmComingIn ? PunchHoldSeconds : FMath::Max(PunchHoldLeft - DeltaTime, 0.f);
 	if (bSteering && PunchHoldLeft > 0.f)
 	{
@@ -484,7 +485,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		const float FistLower = bBlade ? 0.f : FMath::Max(-UpDown, 0.f);
 		const float FistRaise = bBlade ? 0.f : Raise;
 		// Lowered, a fist's far points at the sides come in nearer the body (FallingSideInShare), so it comes down from there.
-		const float OwnSideRadius = FMath::Lerp(SideRadiusCm, TwoHandSideRadiusCm, Slot == 1 && bBlade ? GripAlpha : 0.f) * (1.f - FistLower * FallingSideInShare);
+		const float OwnSideRadius = FMath::Lerp(bBlade ? BladeSideRadiusCm : SideRadiusCm, TwoHandSideRadiusCm, Slot == 1 && bBlade ? GripAlpha : 0.f) * (1.f - FistLower * FallingSideInShare);
 		const float Radius = FMath::Lerp(bBlade ? BladeGuardForwardCm : GuardForwardCm, bBlade && Theta * Side < 0.f ? BladeCrossRadiusCm : OwnSideRadius, FMath::Abs(SinT)) + ArmPunch * PunchReachCm * (bBlade && Slot == 1 ? FMath::Lerp(1.f, TwoHandPunchReachShare, GripAlpha) : 1.f) * CosT * CosT + (bBlade ? Raise * BladeUpReachCm + ArmPunch * BladeLookUpPunchCm * FMath::Clamp(ViewPitch / FMath::Max(BladeLookUpFullDegrees, 1.f), 0.f, 1.f) + FMath::Max(-UpDown, 0.f) * BladeDownReachCm : FMath::Max(-UpDown, 0.f) * FistDownReachCm);
 		const FVector Out = Forward * CosT + Right * SinT;
 		const FVector Along = -Forward * SinT + Right * CosT;
@@ -504,8 +505,8 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			const double B = FVector::DotProduct(V, Up);
 			return V - Out * A - Up * B + Out * (A * CosP - B * SinP) + Up * (A * SinP + B * CosP);
 		};
-		// A blade held up in the middle is lower, before the chest; raised or drawn round it comes up to the fist's height.
-		const float Height = GuardHeightCm - (bBlade ? BladeGuardDropCm * (1.f - FMath::Abs(SinT)) * (1.f - Raise) : 0.f);
+		// A blade held up in the middle is lower, before the chest; raised or drawn round it comes up nearer the fist's height.
+		const float Height = GuardHeightCm - (bBlade ? (BladeGuardDropCm * (1.f - FMath::Abs(SinT)) + BladeHoldLowerCm) * (1.f - Raise) : 0.f);
 		// Lowered, round at the sides the fist is drawn further back too (FallingSideBackCm), so it is brought down from above
 		// and behind rather than swept across from up high.
 		const FVector FistFromChest = Tip(Out * Radius + Along * (Side * GuardGapCm * 0.5f) + Up * Height) - Forward * (FMath::Abs(SinT) * FistLower * FallingSideBackCm);
@@ -595,23 +596,25 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		// A blade moved slowly bends its wrist down as it is raised, and up (in both hands) or a little down (in one) as it is
 		// drawn across.
 		const float Slow = bBlade ? 1.f - OneTurn : 0.f;
-		const float SideBend = SideShare * (1.f - Raise) * FMath::Lerp(BladeSideWristUpDegrees, BladeTwoHandSideWristUpDegrees, bBlade ? GripAlpha : 0.f);
+		// On the way out to its own side the wrist is already bent up by the split, so the point keeps looking ahead.
+		const bool bOwnWay = bFollows && bOwnSide && AimSide != 0.f;
+		const float OwnUp = bBlade && bOwnWay ? FMath::SmoothStep(0.f, Split, Share) * Slow * FMath::Lerp(BladeOwnSideWristUpDegrees, BladeTwoHandOwnSideWristUpDegrees, GripAlpha) : 0.f;
+		const float SideBend = FMath::Max(SideShare * FMath::Lerp(BladeSideWristUpDegrees, BladeTwoHandSideWristUpDegrees, bBlade ? GripAlpha : 0.f), OwnUp) * (1.f - Raise);
 		const float RaisedBend = FMath::Lerp(FMath::Max(SideBend, Raise * BladeRaiseWristUpDegrees), SideBend - Raise * BladeRaiseSlowWristDownDegrees, Slow);
 		BladeWristUp[Slot] = bBlade ? RaisedBend - Lower * BladeLowerWristDownDegrees : 0.f;
 		// Going by the head on the way across, the blade is bent down out of the way and comes up again at the side.
 		if (bBlade)
 		{
 			const float CrossSlow = bFollows && !bOwnSide && AimSide != 0.f ? Slow : 0.f;
-			BladeWristUp[Slot] -= FMath::Sin(UE_PI * FMath::Clamp(FMath::Abs(static_cast<float>(Aim.X)), 0.f, 1.f)) * (1.f - Raise) * BladeSweepWristDownDegrees * (1.f - CrossSlow) * FMath::Lerp(1.f, BladeTwoHandSweepWristDownShare, GripAlpha);
+			BladeWristUp[Slot] -= FMath::Sin(UE_PI * FMath::Clamp(FMath::Abs(static_cast<float>(Aim.X)), 0.f, 1.f)) * (1.f - Raise) * BladeSweepWristDownDegrees * (1.f - CrossSlow) * (bOwnWay ? OneTurn : 1.f) * FMath::Lerp(1.f, BladeTwoHandSweepWristDownShare, GripAlpha);
 			const float Peak = FMath::Clamp(BladeCrossWristUpPeak, 0.01f, 0.99f);
 			const float Bump = Share <= Peak ? FMath::SmoothStep(0.f, 1.f, Share / Peak) : 1.f - FMath::SmoothStep(0.f, 1.f, (Share - Peak) / (1.f - Peak));
 			BladeWristUp[Slot] += CrossSlow * (1.f - Raise) * Bump * FMath::Lerp(BladeAloneCrossWristUpDegrees, BladeTwoHandCrossWristUpDegrees, GripAlpha);
-			// In both hands, on its own side, it bends down towards the split so the point stays on the foe.
-			if (bFollows && bOwnSide && AimSide != 0.f)
-			{
-				const float Rise = Share <= Split ? FMath::SmoothStep(0.f, 1.f, Share / Split) : 1.f - FMath::SmoothStep(0.f, 1.f, (Share - Split) / (1.f - Split));
-				BladeWristUp[Slot] -= GripAlpha * (1.f - Raise) * Rise * BladeTwoHandSideWristDownDegrees;
-			}
+			// Going on round past the head on the other side it bends down, most at the peak, and back by the end.
+			const FVector Down = BladeCrossWristDownStartPeakEnd;
+			const float DownPeak = FMath::Clamp(static_cast<float>(Down.Y), static_cast<float>(Down.X) + 0.01f, static_cast<float>(Down.Z) - 0.01f);
+			const float DownBump = Share <= DownPeak ? FMath::SmoothStep(static_cast<float>(Down.X), DownPeak, Share) : 1.f - FMath::SmoothStep(DownPeak, static_cast<float>(Down.Z), Share);
+			BladeWristUp[Slot] -= CrossSlow * (1.f - Raise) * DownBump * BladeCrossWristDownDegrees;
 		}
 		BladeAimWay[Slot] = Look((Forward + Up * BladeGuardUpShare).GetSafeNormal());
 		if (bBlade)
@@ -621,12 +624,12 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			const FVector Level = Seen ? FVector::VectorPlaneProject(Seen->GetActorForwardVector(), Up) : FVector::ZeroVector;
 			if (bStill && Level.Size() > 0.3)
 			{
-				const float Aside = static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(Level, Right), FVector::DotProduct(Level, Forward))));
+				const float Aside = static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(Level, Right), FVector::DotProduct(Level, Forward)))) + Side * BladeGuardTipInDegrees;
 				BladeTrim[Slot] = FMath::Clamp(BladeTrim[Slot] - FMath::Clamp(Aside, -30.f, 30.f) * FMath::Min(DeltaTime * BladeTrimRate, 0.5f), -BladeTrimMaxDegrees, BladeTrimMaxDegrees);
 				const float High = static_cast<float>(FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(Seen->GetActorForwardVector(), Up), -1.0, 1.0)) - FMath::Asin(FMath::Clamp(FVector::DotProduct(Look((Forward + Up * BladeGuardUpShare).GetSafeNormal()), Up), -1.0, 1.0))));
 				BladeTrimUp[Slot] = FMath::Clamp(BladeTrimUp[Slot] - FMath::Clamp(High, -30.f, 30.f) * FMath::Min(DeltaTime * BladeTrimRate, 0.5f), -BladeTrimMaxDegrees, BladeTrimMaxDegrees);
 			}
-			BladeAimWay[Slot] = BladeAimWay[Slot].RotateAngleAxis(-BladeTrimUp[Slot] * (1.f - Share) * (1.f - Raise) * (1.f - Lower), Right).RotateAngleAxis(BladeTrim[Slot] * (1.f - Share), Up);
+			BladeAimWay[Slot] = BladeAimWay[Slot].RotateAngleAxis(-BladeTrimUp[Slot] * (1.f - Share) * (1.f - Raise) * (1.f - Lower), Right).RotateAngleAxis((BladeTrim[Slot] - Side * BladeGuardTipInDegrees) * (1.f - Share), Up);
 		}
 		else
 		{
@@ -669,9 +672,15 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			const FVector ElbowBone = Mesh->GetBoneLocation(TEXT("lowerarm_l"));
 			const float ArmLength = static_cast<float>(FVector::Dist(ShoulderL, ElbowBone) + FVector::Dist(ElbowBone, Mesh->GetBoneLocation(TEXT("hand_l"))));
 			const AAedirItemActor* Gripped = AedirFistsHeldItem(Owner, 1);
-			const FVector Second = FistWorld[Slot] - (Gripped ? Gripped->GetActorForwardVector() : FVector::ZeroVector) * (Gripped ? GetGripGapCm(Gripped) : 0.f);
-			const FVector Reach = Second - ShoulderL;
-			const float Most = ArmLength * FMath::Lerp(static_cast<float>(TwoHandSecondReachShare.X), static_cast<float>(TwoHandSecondReachShare.Y), ArmPunch);
+			// The second hand lies off the first down the grip and across it, to the other side of the hold: with it on the grip,
+			// as far off as it really is now, before that a grip's gap down the blade.
+			const FVector DownGrip = -(Gripped ? Gripped->GetActorForwardVector() : FVector::ZeroVector) * (Gripped ? GetGripGapCm(Gripped) : 0.f);
+			const FVector Second = FistWorld[Slot] + FMath::Lerp(DownGrip, Mesh->GetBoneLocation(TEXT("hand_l")) - Mesh->GetBoneLocation(TEXT("hand_r")), GripAlpha);
+			// Where that shoulder is about to be: the trunk turning fast carries it round on ahead of the pose that was read.
+			const FVector Pivot(Owner->GetActorLocation().X, Owner->GetActorLocation().Y, ShoulderL.Z);
+			const FVector ShoulderSoon = Pivot + FRotator(0.f, WaistYawRate * TwoHandShoulderLeadSeconds, 0.f).RotateVector(ShoulderL - Pivot);
+			const FVector Reach = Second - ShoulderSoon;
+			const float Most = ArmLength * FMath::Lerp(FMath::Lerp(static_cast<float>(TwoHandSecondReachShare.X), static_cast<float>(TwoHandSecondReachShare.Y), ArmPunch * CosT * CosT), TwoHandSecondReachRaisedShare, Raise);
 			const float Beyond = static_cast<float>(Reach.Size()) - Most;
 			if (Beyond > 0.f && Most > KINDA_SMALL_NUMBER)
 			{

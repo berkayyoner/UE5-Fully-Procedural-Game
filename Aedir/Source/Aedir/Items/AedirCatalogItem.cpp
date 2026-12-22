@@ -23,6 +23,7 @@
 #include "Rendering/PositionVertexBuffer.h"
 #include "StaticMeshResources.h"
 #include "UObject/StrongObjectPtr.h"
+#include "Misc/ScopeExit.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
 #include "TimerManager.h"
@@ -180,7 +181,7 @@ void AAedirCatalogItem::BuildSplitParts(const FAedirItemDef& Def, UStaticMeshCom
 		Part->SetWorldScale3D(Scale3D);
 		Part->SetRelativeRotation(Model->GetRelativeRotation());
 		Part->SetRelativeLocation(Model->GetRelativeLocation());
-		SplitPartHomes.Add(Part->GetRelativeTransform());
+		SplitPartHomes.Add(FTransform(Part->GetRelativeRotation(), RelativeToHome(Part->GetRelativeLocation()), Part->GetRelativeScale3D()));
 		// Lying, the pieces are pushed together across the gap the body filled, so they lie side by side.
 		if (!bWorn)
 		{
@@ -228,7 +229,11 @@ void AAedirCatalogItem::WearSplitParts(const FAedirItemDef& Def)
 			continue;
 		}
 		const FVector Scale = Part->GetComponentScale();
-		Part->SetRelativeTransform(SplitPartHomes.IsValidIndex(Index) ? SplitPartHomes[Index] : Part->GetRelativeTransform());
+		if (SplitPartHomes.IsValidIndex(Index))
+		{
+			const FTransform& Home = SplitPartHomes[Index];
+			Part->SetRelativeTransform(FTransform(Home.GetRotation(), HomeToRelative(Home.GetLocation()), Home.GetScale3D()));
+		}
 		Part->SetWorldScale3D(Scale);
 		FTransform OnCarrier = Part->GetComponentTransform().GetRelativeTransform(CarrierWorld);
 		OnCarrier.SetScale3D(FVector::OneVector);
@@ -284,6 +289,10 @@ void AAedirCatalogItem::SetClothOn(UWorld* World, bool bOn)
 void AAedirCatalogItem::ApplyWornLook()
 {
 	const FAedirItemDef* Def = UAedirItemCatalog::Find(CatalogId);
+	ON_SCOPE_EXIT
+	{
+		LogWornPlaces();
+	};
 	if (Def && !Def->PartMeshPaths.IsEmpty())
 	{
 		WearSplitParts(*Def);
@@ -295,10 +304,16 @@ void AAedirCatalogItem::ApplyWornLook()
 	if (Def && Def->WornMeshPath.IsEmpty() && Body)
 	{
 		const float Growth = GetWornGrowth();
-		for (const TObjectPtr<UStaticMeshComponent>& Detail : DetailMeshes)
+		for (int32 Index = 0; Index < DetailMeshes.Num(); ++Index)
 		{
+			UStaticMeshComponent* Detail = DetailMeshes[Index];
 			if (Detail && !SplitParts.Contains(Detail))
 			{
+				// Its place on the item spreads with the bone the item hangs from, as the bone's own scale spreads what hangs on it.
+				if (DetailHomesCm.IsValidIndex(Index))
+				{
+					Detail->SetRelativeLocation(HomeToRelative(DetailHomesCm[Index]));
+				}
 				Detail->SetWorldScale3D(Detail->GetComponentScale() * (Growth / AppliedWornGrowth));
 			}
 		}
@@ -525,6 +540,10 @@ void AAedirCatalogItem::BuildVisual(const FAedirItemDef& Def)
 				{
 					FitRestBox(Model);
 				}
+				for (const TObjectPtr<UStaticMeshComponent>& Detail : DetailMeshes)
+				{
+					DetailHomesCm.Add(Detail ? RelativeToHome(Detail->GetRelativeLocation()) : FVector::ZeroVector);
+				}
 				return;
 			}
 		}
@@ -645,6 +664,7 @@ void AAedirCatalogItem::ClearDetails()
 	}
 
 	DetailMeshes.Reset();
+	DetailHomesCm.Reset();
 	for (const TObjectPtr<UPoseableMeshComponent>& Piece : LaidPieces)
 	{
 		if (Piece)
@@ -723,6 +743,47 @@ void AAedirCatalogItem::OnConstruction(const FTransform& Transform)
 		AppliedCatalogId = NAME_None;
 		ApplyDefinition();
 	}
+}
+
+void AAedirCatalogItem::LogWornPlaces() const
+{
+	const USkeletalMeshComponent* Body = Holder ? Holder->GetMesh() : nullptr;
+	if (!Body || !bWorn)
+	{
+		return;
+	}
+	// Where the middle of each shown piece sits on the bone it hangs from, in the bone's own cm (its scale taken out), and
+	// how big the body is: the same piece on bodies of every size should read the same here, grown with the body.
+	for (const TObjectPtr<UStaticMeshComponent>& Detail : DetailMeshes)
+	{
+		if (!Detail || !Detail->IsVisible() || !Detail->GetStaticMesh())
+		{
+			continue;
+		}
+		const FName Bone = Detail->GetAttachParent() == Body ? Detail->GetAttachSocketName() : GetAttachParentSocketName();
+		const FTransform BoneWorld = Body->GetSocketTransform(Bone, RTS_World);
+		const FVector Middle = Detail->GetComponentTransform().TransformPosition(Detail->GetStaticMesh()->GetBoundingBox().GetCenter());
+		const FTransform Feet(Holder->GetActorQuat(), Holder->GetActorLocation() - FVector(0.f, 0.f, Holder->GetSimpleCollisionHalfHeight()));
+		UE_LOG(LogAedir, Log, TEXT("[Worn] %s's %s on %s: middle at %s cm on the bone, %s cm from the feet (the bone at %s), the bone %s big, the piece %s"), *CatalogId.ToString(),
+			*Detail->GetName(), *Bone.ToString(), *BoneWorld.InverseTransformPosition(Middle).ToCompactString(), *Feet.InverseTransformPosition(Middle).ToCompactString(),
+			*Feet.InverseTransformPosition(BoneWorld.GetLocation()).ToCompactString(), *BoneWorld.GetScale3D().ToCompactString(), *Detail->GetComponentScale().ToCompactString());
+	}
+}
+
+FVector AAedirCatalogItem::GetCarrierScale() const
+{
+	const USceneComponent* Carrier = Mesh ? Mesh->GetAttachParent() : nullptr;
+	return Carrier ? Carrier->GetSocketTransform(Mesh->GetAttachSocketName()).GetScale3D() : FVector::OneVector;
+}
+
+FVector AAedirCatalogItem::RelativeToHome(const FVector& Relative) const
+{
+	return Mesh ? Relative * Mesh->GetComponentScale() / FVector::Max(GetCarrierScale().GetAbs(), FVector(0.001)) : Relative;
+}
+
+FVector AAedirCatalogItem::HomeToRelative(const FVector& HomeCm) const
+{
+	return Mesh ? HomeCm * GetCarrierScale() / FVector::Max(Mesh->GetComponentScale().GetAbs(), FVector(0.001)) : HomeCm;
 }
 
 float AAedirCatalogItem::GetWornGrowth() const

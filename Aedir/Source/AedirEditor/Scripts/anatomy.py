@@ -2,16 +2,20 @@
 # The body's three layers: what a cut does to the skin, and the muscle and bone under it.
 # - The game gives every open cut to the materials in a small data texture (Cuts, UAedirWoundComponent): three rows, a texel
 #   for each cut: its middle in the bind pose and half its length; the way it runs and half its width; the way off the skin
-#   and how deep it goes (0: only the skin is cut; above 0, up to 1: the muscle is cut to the bone too, and gapes this share
-#   of the skin's half width).
+#   and, in w, how deep it goes and how the muscle gapes: its whole part the depth in hundredths (0: only the skin is cut;
+#   1 to 99: cut into the muscle, short of the bone; 100: through the muscle to the bone), its fraction the share of the
+#   skin's half width the muscle gapes.
 # - M_AedirSkinOpen is the MetaHuman skin with those cuts opened: gone inside a cut, raw red round its lips. The body's and
 #   the face's skins have a copy each on it (<name>_Open), worn only while there is a cut to show. The body's is drawn from
-#   inside too, dark: the last thing behind a cut where the muscle has a gap.
-# - M_AedirMuscle is the muscle under it, drawn only round the cuts, dark under the lips and wet with blood. A deep cut opens
-#   it as well, and the bone shows. Behind any cut lies the dark inside of the muscle on the body's far side.
-# - M_AedirMuscleCut is the flesh of a limb cut across: bundles of muscle with the pale skin between them.
-# - M_AedirBoneCut is a bone's cut end: dense bone round a spongy middle.
-# - The blood on the skin (M_AedirBloodSkin) is thin over an open cut, so the muscle shows.
+#   inside too, dark: the last thing behind a cut where the muscle has a gap. A cut is ragged, of uneven width and torn on
+#   past its ends, its lips raw and the skin round it bruised and grazed.
+# - M_AedirMuscle is the muscle under it, drawn only round the cuts, soaked in blood, dark under the lips. A deep cut opens
+#   it as well, and the bone shows; one short of the bone cuts a dark groove into it, and the bone stays hidden. Behind a cut lies the dark inside of the muscle on the body's far side.
+# - M_AedirMuscleCut is the flesh of a limb cut across: bundles of muscle with the pale skin between them, under blood.
+# - M_AedirBoneCut is a bone's cut end: dense bone round a spongy middle, bloody.
+# - M_AedirBone (an instance a bone, MI_AedirBone_<slot>) is the bones, stained with blood; on the body (Masked 1) drawn only
+#   where a deep cut is open to them, so they never show through whole skin.
+# - The blood on the skin (M_AedirBloodSkin) is thick and dark, thin over an open cut and its lips, so the muscle shows.
 # On a piece cut off the bind pose (place and facing) is in the second to fourth UV instead, round the point PieceAt, with
 # OnPiece 1.
 import unreal
@@ -19,44 +23,121 @@ import unreal
 FOLDER = "/Game/Aedir/Characters/Anatomy"
 SKINS = ["/Game/Aedir/Characters/MetaHuman/Build/MHC_AedirMan/Body/Materials/MI_Body_Baked_VT",
          "/Game/Aedir/Characters/MetaHuman/Build/MHC_AedirMan/Face/Materials/MI_Face_Skin_Baked_LOD3_VT"]
-# The raw lips of a cut: their colour, how wide they are (cm) and how far they cover the skin at the edge.
-LIP = unreal.LinearColor(0.16, 0.008, 0.006, 1.0)
-LIP_CM = 0.25
-LIP_MOST = 0.45
+# The shape of a cut as a blow leaves it, not a clean lens: how much its width swells and narrows along it (a share of its
+# half width, up and down), how far its middle line wanders from side to side (a share of its half width), how ragged its
+# edge is at a coarse and a fine size (shares of its half width) and at the finest (cm), how unevenly long its two ends are
+# (a share of its half length), and the thin tear the skin carries on past each end (as a share of its half length, and
+# its width as a share of the half width).
+CUT_WIDTH_VARY = 0.45
+CUT_MEANDER = 0.35
+CUT_RAGGED = 0.45
+CUT_RAGGED_FINE = 0.35
+CUT_RAGGED_CM = 0.06
+CUT_END_SKEW = 0.3
+CUT_TAIL_SHARE = 0.35
+CUT_TAIL_WIDE = 0.15
+# The raw lips of a cut: their colour, how wide they are (cm, from the least to the most along the edge) and how far they
+# cover the skin at the edge.
+LIP = unreal.LinearColor(0.12, 0.006, 0.005, 1.0)
+LIP_MIN_CM = 0.12
+LIP_MAX_CM = 0.4
+LIP_MOST = 1.0
+# The skin round a cut, bruised and scraped by the blow: a dark purple red here, a raw grazed pink there, over this far
+# from the edge (cm) and at most this much.
+RIM_BRUISE = unreal.LinearColor(0.05, 0.009, 0.016, 1.0)
+RIM_GRAZE = unreal.LinearColor(0.13, 0.022, 0.017, 1.0)
+RIM_CM = 1.4
+RIM_MOST = 0.6
 # The inside of the skin, seen through a cut where no muscle lies behind it.
 SKIN_INSIDE = unreal.LinearColor(0.035, 0.003, 0.002, 1.0)
-# The muscle: how bright against its picture, how much blood lies on it, and how far round a cut it is drawn (cm).
-MUSCLE_TINT = unreal.LinearColor(0.55, 0.42, 0.40, 1.0)
-MUSCLE_BLOOD = unreal.LinearColor(0.20, 0.004, 0.003, 1.0)
-MUSCLE_BLOOD_SHARE = 0.45
+# The muscle: how bright against its picture, how much blood lies on it (from the least to the most, in patches), and how
+# far round a cut it is drawn (cm).
+MUSCLE_TINT = unreal.LinearColor(0.40, 0.20, 0.18, 1.0)
+MUSCLE_BLOOD = unreal.LinearColor(0.075, 0.003, 0.002, 1.0)
+MUSCLE_CLOT = unreal.LinearColor(0.025, 0.002, 0.0015, 1.0)
+MUSCLE_BLOOD_MIN = 0.72
+MUSCLE_BLOOD_MAX = 0.97
 MUSCLE_ROUND_CM = 3.0
+# The inside of the muscle on the body's far side is drawn only behind a cut: this far out from it across the skin (cm,
+# beyond its half length) and this deep under it. Drawn everywhere, it showed wherever the muscle came out through the skin.
+MUSCLE_BACK_REACH_CM = 4.0
+MUSCLE_BACK_DEEP_CM = 30.0
 # The muscle's own lips round a deep cut: how wide they are (cm), how much blood lies on them and how bright they are. And how
 # bright the inside of the muscle is, seen through the cut.
 MUSCLE_LIP_CM = 0.3
-MUSCLE_LIP_BLOOD = 0.85
-MUSCLE_LIP_SHADE = 0.4
-MUSCLE_INSIDE_SHADE = 0.25
-# How much of the blood on the skin is left over an open cut.
+MUSCLE_LIP_BLOOD = 1.0
+MUSCLE_LIP_SHADE = 0.55
+MUSCLE_INSIDE_SHADE = 0.45
+# How wet the muscle is (roughness, dry to soaked).
+# A cut into the muscle short of the bone: a groove in it, at the shallowest this share of the length and of the width of an
+# opening to the bone (growing to all of them as it goes deeper); dark and wet in it, darkest (this bright) down its middle,
+# over this far from its edge (cm).
+GROOVE_LONG = 0.55
+GROOVE_WIDE = 0.45
+GROOVE_DARKEST = 0.12
+GROOVE_FALL_CM = 0.35
+MUSCLE_ROUGH_DRY = 0.45
+MUSCLE_ROUGH_WET = 0.12
+# The bones under the body: drawn only where a cut is open to them, this far round its opening in the muscle (cm) and this
+# deep under the skin (cm). Elsewhere the skin hides them, even where they come out through it as a limb folds.
+BONE_ROUND_CM = 1.5
+BONE_DEEP_CM = 14.0
+# The blood on a bone: how pale the bone is under it, the blood's colour, and how much of it lies on the bone (least to most,
+# in patches).
+BONE_TINT = unreal.LinearColor(0.75, 0.55, 0.48, 1.0)
+BONE_BLOOD = unreal.LinearColor(0.07, 0.004, 0.003, 1.0)
+BONE_BLOOD_MIN = 0.6
+BONE_BLOOD_MAX = 0.97
+# The blood on the skin: thick enough to hide it. Its colour fresh and dried, its sheen, how thick it lies however light the
+# wound (the least share of full) and down its runs, how much of it is left inside an open cut, how far out from the edge
+# (cm) it begins to thin, and how far off the skin it is drawn (cm): laid exactly on it, it took the skin's own shadow in
+# fine stripes, and looked thin.
+BLOOD_FRESH = unreal.LinearColor(0.11, 0.0035, 0.0028, 1.0)
+BLOOD_DRIED = unreal.LinearColor(0.028, 0.006, 0.0045, 1.0)
+BLOOD_FRESH_ROUGHNESS = 0.22
+BLOOD_SPECULAR = 0.3
+BLOOD_DRIED_ROUGHNESS = 0.6
+BLOOD_OPACITY = 1.0
+BLOOD_LEAST_SHARE = 1.0
+BLOOD_RUN_SHARE = 1.0
 BLOOD_OVER_CUT = 0.15
+BLOOD_CLEAR_CM = 0.03
+BLOOD_LIFT_CM = 0.15
+# Cross-sections of a severed limb: how much of the cut flesh is under blood (least and most, in patches).
+FLESH_BLOOD_MIN = 0.55
+FLESH_BLOOD_MAX = 0.95
+# A bone's cut end: the bone, the blood and marrow in it, and how much blood is on it at least.
+BONE_END = unreal.LinearColor(0.42, 0.26, 0.18, 1.0)
+BONE_END_BLOOD = unreal.LinearColor(0.10, 0.006, 0.004, 1.0)
+BONE_END_BLOOD_LEAST = 0.35
 
 lib = unreal.MaterialEditingLibrary
 assets = unreal.EditorAssetLibrary
 tools = unreal.AssetToolsHelpers.get_asset_tools()
 
 # How far inside the nearest cut a point is, in cm (below 0 outside, how far off it); the wobble of its edge; and how far
-# inside the nearest opening in the muscle.
+# inside the nearest opening in the muscle down to the bone, and inside the nearest groove cut into the muscle short of
+# the bone. The third row's w is how deep the cut goes (its whole part, in hundredths: 0 the skin alone, 100 to the bone)
+# and how wide the muscle gapes as a share of the skin's half width (its fraction). A cut is as a blade leaves it: wider here and narrower there, its middle line
+# wandering, its two ends of unequal length and each carried on by a thin tear, its edge ragged at three sizes.
 CUT_CODE = """
 float Best = -100.0;
 float Deep = -100.0;
+float Groove = -100.0;
 float3 C = P * 2.3; float3 F = frac(C); float3 I = floor(C); F = F * F * (3.0 - 2.0 * F);
 float4 Ka = frac(sin(float4(dot(I, float3(127.1, 311.7, 74.7)), dot(I + float3(1,0,0), float3(127.1, 311.7, 74.7)), dot(I + float3(0,1,0), float3(127.1, 311.7, 74.7)), dot(I + float3(1,1,0), float3(127.1, 311.7, 74.7)))) * 43758.5453);
 float4 Kb = frac(sin(float4(dot(I + float3(0,0,1), float3(127.1, 311.7, 74.7)), dot(I + float3(1,0,1), float3(127.1, 311.7, 74.7)), dot(I + float3(0,1,1), float3(127.1, 311.7, 74.7)), dot(I + float3(1,1,1), float3(127.1, 311.7, 74.7)))) * 43758.5453);
 float Noise = lerp(lerp(lerp(Ka.x, Ka.y, F.x), lerp(Ka.z, Ka.w, F.x), F.y), lerp(lerp(Kb.x, Kb.y, F.x), lerp(Kb.z, Kb.w, F.x), F.y), F.z);
+float3 C2 = P * 7.1 + 3.7; float3 F2 = frac(C2); float3 I2 = floor(C2); F2 = F2 * F2 * (3.0 - 2.0 * F2);
+float4 La = frac(sin(float4(dot(I2, float3(127.1, 311.7, 74.7)), dot(I2 + float3(1,0,0), float3(127.1, 311.7, 74.7)), dot(I2 + float3(0,1,0), float3(127.1, 311.7, 74.7)), dot(I2 + float3(1,1,0), float3(127.1, 311.7, 74.7)))) * 43758.5453);
+float4 Lb = frac(sin(float4(dot(I2 + float3(0,0,1), float3(127.1, 311.7, 74.7)), dot(I2 + float3(1,0,1), float3(127.1, 311.7, 74.7)), dot(I2 + float3(0,1,1), float3(127.1, 311.7, 74.7)), dot(I2 + float3(1,1,1), float3(127.1, 311.7, 74.7)))) * 43758.5453);
+float Fine = lerp(lerp(lerp(La.x, La.y, F2.x), lerp(La.z, La.w, F2.x), F2.y), lerp(lerp(Lb.x, Lb.y, F2.x), lerp(Lb.z, Lb.w, F2.x), F2.y), F2.z);
+float Grit = frac(sin(dot(floor(P * 19.0), float3(12.9898, 78.233, 37.719))) * 43758.5453);
 [loop] for (int i = 0; i < (int)Count; i++)
 {
     float4 A = Cuts.Load(int3(i, 0, 0));
     float3 Q = P - A.xyz;
-    float Reach = A.w + 4.0;
+    float Reach = A.w * (1.0 + @END_SKEW@ + @TAIL_SHARE@) + 4.0;
     if (dot(Q, Q) > Reach * Reach) continue;
     float4 B = Cuts.Load(int3(i, 1, 0));
     float4 N = Cuts.Load(int3(i, 2, 0));
@@ -64,20 +145,83 @@ float Noise = lerp(lerp(lerp(Ka.x, Ka.y, F.x), lerp(Ka.z, Ka.w, F.x), F.y), lerp
     if (abs(Out) > 1.5 + A.w * 0.6) continue;
     // The other side of a hand or an ear is as near, and faces away.
     if (dot(Facing, N.xyz) < 0.0) continue;
+    // Each cut its own: a number from where it lies.
+    float Seed = frac(sin(dot(A.xyz, float3(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2832;
+    float T = dot(Q, B.xyz);
+    float Along = abs(T);
+    float Side = dot(Q, cross(N.xyz, B.xyz));
+    // The ends: one longer than the other, as the blade came in and went out.
+    float Skew = @END_SKEW@ * sin(Seed * 1.7);
+    float Long = max(A.w * (T > 0.0 ? 1.0 + Skew : 1.0 - Skew), 0.01);
+    float U = saturate(Along / Long);
+    // Wider and narrower along it, and its middle line wandering, the more the further from the ends.
+    float Vary = 1.0 + @WIDTH_VARY@ * (0.6 * sin(T * 1.3 / max(A.w, 0.5) * 3.0 + Seed) + 0.4 * sin(T * 2.9 + Seed * 2.3));
+    float Wander = @MEANDER@ * B.w * (sin(T * 0.9 + Seed * 3.1) + 0.5 * sin(T * 2.2 + Seed)) * (1.0 - U * U);
+    float Across = abs(Side - Wander);
+    float Lens = B.w * sqrt(saturate(1.0 - U * U)) * max(Vary, 0.25);
+    // Past each end the skin is torn on, a thin split narrowing to nothing.
+    float Tail = B.w * @TAIL_WIDE@ * saturate(1.0 - (Along - Long) / max(Long * @TAIL_SHARE@, 0.01)) * step(Long * 0.7, Along);
+    float Wide = max(Lens, Tail);
+    float Ragged = B.w * (@RAGGED@ * (Noise - 0.5) + @RAGGED_FINE@ * (Fine - 0.5)) + @RAGGED_CM@ * (Grit - 0.5);
+    float Past = max(Along - Long * (1.0 + @TAIL_SHARE@), 0.0);
+    Best = max(Best, Wide > 0.0 ? Wide + Ragged * saturate(Wide / max(B.w * 0.3, 0.01)) - Across : -length(float2(Past, Across)));
+    float Depth = floor(N.w + 0.0001) / 100.0;
+    float Share = frac(N.w + 0.0001);
+    if (Depth <= 0.0 || Share <= 0.0) continue;
+    // The muscle tears more than the skin: a shorter opening, its edge more ragged and notched along the fibres. Short of
+    // the bone it is a groove, narrower and shorter the shallower it goes.
+    float Short = Long * (Depth >= 1.0 ? 0.85 : lerp(@GROOVE_LONG@, 0.85, Depth));
+    float V = saturate(Along / Short);
+    float Torn = 0.82 + 0.36 * Noise + 0.2 * (Fine - 0.5);
+    float Gape = B.w * Share * (Depth >= 1.0 ? 1.0 : lerp(@GROOVE_WIDE@, 1.0, Depth)) * sqrt(saturate(1.0 - V * V)) * max(Vary, 0.25) * Torn;
+    float In = Along < Short ? Gape - Across : -length(float2(Along - Short, Across));
+    if (Depth >= 1.0) Deep = max(Deep, In); else Groove = max(Groove, In);
+}
+return float4(Best, Noise, Deep, Groove);
+"""
+for key, value in (("END_SKEW", CUT_END_SKEW), ("TAIL_SHARE", CUT_TAIL_SHARE), ("WIDTH_VARY", CUT_WIDTH_VARY), ("MEANDER", CUT_MEANDER),
+                   ("TAIL_WIDE", CUT_TAIL_WIDE), ("GROOVE_LONG", GROOVE_LONG), ("GROOVE_WIDE", GROOVE_WIDE), ("RAGGED", CUT_RAGGED), ("RAGGED_FINE", CUT_RAGGED_FINE), ("RAGGED_CM", CUT_RAGGED_CM)):
+    CUT_CODE = CUT_CODE.replace("@%s@" % key, "%.3f" % value)
+
+# How far inside the opening of the nearest cut to the bone a point of a bone is (cm, below 0 outside it), whatever way the
+# skin over it faces: 1 on a bone not on the body (Masked 0), where everything is shown.
+BONE_CODE = """
+if (Masked < 0.5) return 1.0;
+float Best = -100.0;
+[loop] for (int i = 0; i < (int)Count; i++)
+{
+    float4 N = Cuts.Load(int3(i, 2, 0));
+    // Only a cut to the bone (its depth, the whole part of w, 100) lays a bone bare.
+    float Share = frac(N.w + 0.0001);
+    if (N.w < 99.5 || Share <= 0.0) continue;
+    float4 A = Cuts.Load(int3(i, 0, 0));
+    float3 Q = P - A.xyz;
+    float Under = -dot(Q, N.xyz);
+    if (Under < -1.0 || Under > @DEEP@) continue;
+    float4 B = Cuts.Load(int3(i, 1, 0));
     float Along = abs(dot(Q, B.xyz));
     float Across = abs(dot(Q, cross(N.xyz, B.xyz)));
-    float Wide = B.w * sqrt(saturate(1.0 - Along * Along / max(A.w * A.w, 0.0001))) * (0.9 + 0.2 * Noise);
-    Best = max(Best, Along < A.w ? Wide - Across : -length(float2(Along - A.w, Across)));
-    float Share = saturate(N.w);
-    if (Share <= 0.0) continue;
-    // The muscle tears more than the skin: a shorter opening, its edge more ragged and notched along the fibres.
-    float Long = max(A.w * 0.85, 0.01);
-    float Torn = 0.82 + 0.36 * Noise;
-    float Gape = B.w * Share * sqrt(saturate(1.0 - Along * Along / (Long * Long))) * Torn;
-    Deep = max(Deep, Along < Long ? Gape - Across : -length(float2(Along - Long, Across)));
+    float Long = max(A.w, 0.01);
+    float Gape = max(B.w * Share, 0.3) * sqrt(saturate(1.0 - Along * Along / (Long * Long)));
+    Best = max(Best, Along < Long ? Gape - Across : -length(float2(Along - Long, Across)));
 }
-return float3(Best, Noise, Deep);
-"""
+return Best + @ROUND@;
+""".replace("@DEEP@", "%.2f" % BONE_DEEP_CM).replace("@ROUND@", "%.2f" % BONE_ROUND_CM)
+
+# Whether a point of the muscle's far side lies behind a cut: across the skin from it no further than its half length and
+# MUSCLE_BACK_REACH_CM, and under it no deeper than MUSCLE_BACK_DEEP_CM.
+MUSCLE_BACK_CODE = """
+[loop] for (int i = 0; i < (int)Count; i++)
+{
+    float4 A = Cuts.Load(int3(i, 0, 0));
+    float4 N = Cuts.Load(int3(i, 2, 0));
+    float3 Q = P - A.xyz;
+    float Under = -dot(Q, N.xyz);
+    if (Under < -2.0 || Under > @DEEP@) continue;
+    if (length(Q + N.xyz * Under) < A.w + @REACH@) return 1.0;
+}
+return 0.0;
+""".replace("@DEEP@", "%.2f" % MUSCLE_BACK_DEEP_CM).replace("@REACH@", "%.2f" % MUSCLE_BACK_REACH_CM)
 
 
 def node(mat, kind, x, y, **props):
@@ -146,7 +290,7 @@ def cuts(mat, x, y, position=None, faces=True):
         pin.set_editor_property("input_name", name)
         pins.append(pin)
     code.set_editor_property("inputs", pins)
-    code.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    code.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     code.set_editor_property("code", CUT_CODE)
     link(position, code, "P")
     link(data, code, "Cuts")
@@ -158,7 +302,22 @@ def cuts(mat, x, y, position=None, faces=True):
     link(code, inside, "")
     link(code, noise, "")
     link(code, deep, "")
+    groove = node(mat, unreal.MaterialExpressionComponentMask, x + 200, y + 360, r=False, g=False, b=False, a=True)
+    link(code, groove, "")
+    MADE[mat.get_name()] = (position, data, groove)
     return inside, noise, deep
+
+
+# The place and the data texture each material's cuts were read with, for more code over the same cuts.
+MADE = {}
+
+
+def inside_at(mat):
+    return MADE[mat.get_name()][0]
+
+
+def cuts_data(mat):
+    return MADE[mat.get_name()][1]
 
 
 def shape(mat, x, y, line, **pins):
@@ -213,14 +372,19 @@ skin = assets.duplicate_asset(master.get_path_name().split(".")[0], FOLDER + "/M
 whole = lib.get_material_property_input_node(skin, unreal.MaterialProperty.MP_MATERIAL_ATTRIBUTES)
 skin.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
 skin.set_editor_property("two_sided", True)
-inside, _, _ = cuts(skin, 2600, 2600)
+inside, wobble, _ = cuts(skin, 2600, 2600)
 side = node(skin, unreal.MaterialExpressionTwoSidedSign, 2500, 3200)
-cover = shape(skin, 3000, 2600, "return D > 0.0 || Side < 0.0 ? 1.0 : saturate(1.0 + D / %.3f) * %.3f;" % (LIP_CM, LIP_MOST), D=inside, Side=side)
+# The raw lip, of uneven width along the edge; past it the skin the blow bruised and grazed, in patches, fading out.
+LIP_WIDTH = "lerp(%.3f, %.3f, N)" % (LIP_MIN_CM, LIP_MAX_CM)
+cover = shape(skin, 3000, 2600, "return D > 0.0 || Side < 0.0 ? 1.0 : max(saturate((1.0 + D / %s) * 1.5) * %.3f, pow(saturate(1.0 + D / %.3f), 1.5) * %.3f * saturate(N * 1.6 - 0.15));"
+              % (LIP_WIDTH, LIP_MOST, RIM_CM, RIM_MOST), D=inside, Side=side, N=wobble)
 raw = node(skin, unreal.MaterialExpressionMakeMaterialAttributes, 3000, 2850)
-red = shape(skin, 2800, 2900, "return Side < 0.0 ? Inside : Lip;", Side=side, Inside=colour(skin, 2500, 2800, SKIN_INSIDE), Lip=colour(skin, 2500, 2950, LIP))
+red = shape(skin, 2800, 2900, "if (Side < 0.0) return Inside; float3 Round = lerp(Bruise, Graze, saturate((N - 0.55) * 4.0)); return lerp(Round, Lip, saturate(1.0 + D / %s));" % LIP_WIDTH,
+            Side=side, D=inside, N=wobble, Inside=colour(skin, 2500, 2800, SKIN_INSIDE), Lip=colour(skin, 2500, 2950, LIP),
+            Bruise=colour(skin, 2500, 3050, RIM_BRUISE), Graze=colour(skin, 2500, 3150, RIM_GRAZE))
 red.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
 link(red, raw, "BaseColor")
-link(number(skin, 2700, 3000, 0.25), raw, "Roughness")
+link(shape(skin, 2700, 3000, "return D > -0.3 ? 0.2 : 0.5;", D=inside), raw, "Roughness")
 # Not the face's: its inside would show behind the eyelids and the lips, and to an eye inside the head.
 lined = node(skin, unreal.MaterialExpressionScalarParameter, 2500, 3300, parameter_name="InsideDrawn", default_value=0.0)
 link(shape(skin, 2800, 3100, "return Side < 0.0 && D <= 0.0 ? Lined : 0.0;", Side=side, D=inside, Lined=lined), raw, "OpacityMask")
@@ -254,29 +418,38 @@ muscle.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
 muscle.set_editor_property("two_sided", True)
 inside, noise, deep = cuts(muscle, -800, 400, None, False)
 side = node(muscle, unreal.MaterialExpressionTwoSidedSign, -600, 900)
-# 1 at the edge of an opening in the muscle, 0 away from it.
-lip = shape(muscle, -600, 250, "return Side < 0.0 ? 0.0 : saturate(1.0 + Deep / %.3f);" % MUSCLE_LIP_CM, Deep=deep, Side=side)
+groove = MADE[muscle.get_name()][2]
+# 1 at the edge of an opening or a groove in the muscle (and in the groove), 0 away from it.
+lip = shape(muscle, -600, 250, "return Side < 0.0 ? 0.0 : saturate(1.0 + max(Deep, Groove) / %.3f);" % MUSCLE_LIP_CM, Deep=deep, Groove=groove, Side=side)
 picture = node(muscle, unreal.MaterialExpressionTextureSample, -900, -300, texture=unreal.load_asset(FOLDER + "/T_AnatomyMuscle_A"))
 bumps = node(muscle, unreal.MaterialExpressionTextureSample, -900, 0, texture=unreal.load_asset(FOLDER + "/T_AnatomyMuscle_N"), sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
 tinted = node(muscle, unreal.MaterialExpressionMultiply, -600, -300)
 link(picture, tinted, "A", "RGB")
 link(colour(muscle, -800, -150, MUSCLE_TINT), tinted, "B")
-wet = shape(muscle, -450, 0, "return max(saturate((Noise - 0.35) * 2.0 + 0.4 * (1.0 - saturate(D / 0.5))) * %.3f, Lip * %.3f);" % (MUSCLE_BLOOD_SHARE, MUSCLE_LIP_BLOOD), Noise=noise, D=inside, Lip=lip)
+# Soaked in blood under a cut: all of it in patches, thickest in the cut and at the lips of a deep one, darkest where it
+# has clotted in the hollows (where the picture is darkest) and in the cut itself.
+wet = shape(muscle, -450, 0, "return max(lerp(%.3f, %.3f, saturate((Noise - 0.3) * 2.0 + 0.5 * saturate(D / 0.6))), Lip * %.3f);" % (MUSCLE_BLOOD_MIN, MUSCLE_BLOOD_MAX, MUSCLE_LIP_BLOOD), Noise=noise, D=inside, Lip=lip)
+gore = shape(muscle, -450, -100, "return lerp(Blood, Clot, saturate(saturate(1.0 - dot(Picture, float3(0.6, 0.3, 0.1)) * 2.5) * 0.7 + 0.3 * saturate(D / 0.8) + saturate(G / %.3f)));" % GROOVE_FALL_CM,
+             Blood=colour(muscle, -650, -150, MUSCLE_BLOOD), Clot=colour(muscle, -650, -50, MUSCLE_CLOT), Picture=picture, D=inside, G=groove)
+gore.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
 bloody = node(muscle, unreal.MaterialExpressionLinearInterpolate, -250, -300)
 link(tinted, bloody, "A")
-link(colour(muscle, -450, -150, MUSCLE_BLOOD), bloody, "B")
+link(gore, bloody, "B")
 link(wet, bloody, "Alpha")
-shade = shape(muscle, -450, 250, "return Side < 0.0 ? %.3f : lerp(0.3, 1.0, saturate(D / 0.45)) * lerp(1.0, %.3f, Lip);" % (MUSCLE_INSIDE_SHADE, MUSCLE_LIP_SHADE), D=inside, Lip=lip, Side=side)
+# Down a groove it is darker the deeper in, as the light does not reach.
+shade = shape(muscle, -450, 250, "return Side < 0.0 ? %.3f : lerp(0.45, 1.0, saturate(D / 0.45)) * lerp(1.0, %.3f, Lip) * lerp(1.0, %.3f, saturate(G / %.3f));"
+              % (MUSCLE_INSIDE_SHADE, MUSCLE_LIP_SHADE, GROOVE_DARKEST, GROOVE_FALL_CM), D=inside, Lip=lip, Side=side, G=groove)
 shaded = node(muscle, unreal.MaterialExpressionMultiply, -50, -300)
 link(bloody, shaded, "A")
 link(shade, shaded, "B")
 lib.connect_material_property(shaded, "", unreal.MaterialProperty.MP_BASE_COLOR)
 lib.connect_material_property(bumps, "RGB", unreal.MaterialProperty.MP_NORMAL)
-lib.connect_material_property(shape(muscle, -250, 100, "return lerp(0.45, 0.18, W);", W=wet), "", unreal.MaterialProperty.MP_ROUGHNESS)
-# Open where a deep cut is. Its inside is drawn all over the body while there is any cut: the muscle has gaps, and through one
-# the world behind the body would show.
+lib.connect_material_property(shape(muscle, -250, 100, "return lerp(%.3f, %.3f, W);" % (MUSCLE_ROUGH_DRY, MUSCLE_ROUGH_WET), W=wet), "", unreal.MaterialProperty.MP_ROUGHNESS)
+# Open where a deep cut is. Its inside is drawn behind a cut: the muscle has gaps, and through one the world behind the body
+# would show. Nowhere else, or it shows where the muscle comes out through the skin as the body folds.
 many = node(muscle, unreal.MaterialExpressionScalarParameter, -500, 600, parameter_name="CutCount", default_value=0.0)
-drawn = shape(muscle, -250, 450, "return (D > -%.2f && Deep <= 0.0) || (Side < 0.0 && Count > 0.5) ? 1.0 : 0.0;" % MUSCLE_ROUND_CM, D=inside, Deep=deep, Count=many, Side=side)
+behind = shape(muscle, -500, 700, MUSCLE_BACK_CODE, P=inside_at(muscle), Cuts=cuts_data(muscle), Count=many)
+drawn = shape(muscle, -250, 450, "return (D > -%.2f && Deep <= 0.0) || (Side < 0.0 && Count > 0.5 && Behind > 0.5) ? 1.0 : 0.0;" % MUSCLE_ROUND_CM, D=inside, Deep=deep, Count=many, Side=side, Behind=behind)
 lib.connect_material_property(drawn, "", unreal.MaterialProperty.MP_OPACITY_MASK)
 lib.set_material_usage(muscle, unreal.MaterialUsage.MATUSAGE_SKELETAL_MESH)
 lib.recompile_material(muscle)
@@ -296,18 +469,20 @@ float3 C = Bent * 0.8; float3 I = floor(C); float3 F = frac(C);
 }
 float Grain = frac(sin(dot(floor(Bent * 22.0), float3(12.9898, 78.233, 37.719))) * 43758.5453);
 float Between = 1.0 - smoothstep(0.0, 0.14, Best.y - Best.x);
-float3 Meat = lerp(float3(0.10, 0.006, 0.006), float3(0.24, 0.022, 0.018), Best.z) * (0.8 + 0.35 * Grain);
+float3 Meat = lerp(float3(0.08, 0.005, 0.005), float3(0.17, 0.016, 0.013), Best.z) * (0.8 + 0.35 * Grain);
 float Blood = saturate(0.5 + 0.35 * sin(Bent.x * 1.1 + 0.7) + 0.35 * sin(Bent.y * 1.3 + Bent.z * 0.9));
-float3 Seen = lerp(Meat, float3(0.30, 0.10, 0.08), Between * 0.3 * (1.0 - Blood));
-return lerp(Seen, float3(0.085, 0.002, 0.002), Blood * 0.65);
-"""
+float3 Seen = lerp(Meat, float3(0.22, 0.07, 0.055), Between * 0.25 * (1.0 - Blood));
+// Blood over all of it, pooled in the seams between the bundles, darker where it has clotted.
+float3 Shed = lerp(float3(0.07, 0.0025, 0.002), float3(0.025, 0.002, 0.0015), saturate(Between * 0.8 + Grain * 0.3));
+return lerp(Seen, Shed, lerp(@LEAST@, @MOST@, saturate(Blood + Between * 0.5)));
+""".replace("@LEAST@", "%.3f" % FLESH_BLOOD_MIN).replace("@MOST@", "%.3f" % FLESH_BLOOD_MAX)
 fresh(FOLDER + "/M_AedirMuscleCut")
 flesh = tools.create_asset("M_AedirMuscleCut", FOLDER, unreal.Material, unreal.MaterialFactoryNew())
 flesh.set_editor_property("two_sided", True)
 meat = shape(flesh, -400, 0, BUNDLES, P=node(flesh, unreal.MaterialExpressionLocalPosition, -700, 0))
 meat.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
 lib.connect_material_property(meat, "", unreal.MaterialProperty.MP_BASE_COLOR)
-lib.connect_material_property(number(flesh, -400, 250, 0.22), "", unreal.MaterialProperty.MP_ROUGHNESS)
+lib.connect_material_property(number(flesh, -400, 250, MUSCLE_ROUGH_WET), "", unreal.MaterialProperty.MP_ROUGHNESS)
 lib.recompile_material(flesh)
 save(flesh)
 
@@ -319,39 +494,132 @@ where = node(bone, unreal.MaterialExpressionLocalPosition, -900, 0)
 pores = node(bone, unreal.MaterialExpressionNoise, -650, 0, scale=6.0, levels=3, output_min=0.0, output_max=1.0)
 link(where, pores, "")
 mix = node(bone, unreal.MaterialExpressionLinearInterpolate, -350, 0)
-link(colour(bone, -650, 250, unreal.LinearColor(0.52, 0.40, 0.28, 1.0)), mix, "A")
-link(colour(bone, -650, 400, unreal.LinearColor(0.22, 0.035, 0.02, 1.0)), mix, "B")
-link(pores, mix, "Alpha")
+link(colour(bone, -650, 250, BONE_END), mix, "A")
+link(colour(bone, -650, 400, BONE_END_BLOOD), mix, "B")
+link(shape(bone, -500, 100, "return saturate(%.3f + Pores * 1.2);" % BONE_END_BLOOD_LEAST, Pores=pores), mix, "Alpha")
 lib.connect_material_property(mix, "", unreal.MaterialProperty.MP_BASE_COLOR)
-lib.connect_material_property(number(bone, -350, 250, 0.4), "", unreal.MaterialProperty.MP_ROUGHNESS)
+lib.connect_material_property(number(bone, -350, 250, 0.25), "", unreal.MaterialProperty.MP_ROUGHNESS)
 lib.recompile_material(bone)
 save(bone)
 
-# ---- the blood on the skin, thin over an open cut
+# ---- the bones: their own pictures, under blood; on the body drawn only where a cut is open to them (Masked 1, set by the
+# game), on a piece cut off or a stump all of them (their ends stand out of the flesh)
+BONE_SLOTS = {}
+for slot in unreal.load_asset(FOLDER + "/SK_AnatomyBones").get_editor_property("materials"):
+    BONE_SLOTS[str(slot.get_editor_property("material_slot_name"))] = None
+for called in BONE_SLOTS:
+    fresh("%s/MI_AedirBone_%s" % (FOLDER, called))
+fresh(FOLDER + "/M_AedirBone")
+bare = tools.create_asset("M_AedirBone", FOLDER, unreal.Material, unreal.MaterialFactoryNew())
+bare.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+look = node(bare, unreal.MaterialExpressionTextureSampleParameter2D, -1100, -300, parameter_name="Picture", texture=unreal.load_asset("/Engine/EngineResources/WhiteSquareTexture"))
+own = node(bare, unreal.MaterialExpressionVectorParameter, -1100, -100, parameter_name="Tint", default_value=BONE_TINT)
+pale = node(bare, unreal.MaterialExpressionMultiply, -850, -250)
+link(look, pale, "A", "RGB")
+link(own, pale, "B")
+where = node(bare, unreal.MaterialExpressionPreSkinnedPosition, -1300, 200)
+bone_place = node(bare, unreal.MaterialExpressionVertexInterpolator, -1000, 400)
+link(where, bone_place, "")
+patches = node(bare, unreal.MaterialExpressionNoise, -1100, 150, scale=0.35, levels=3, output_min=0.0, output_max=1.0)
+link(bone_place, patches, "")
+stained = node(bare, unreal.MaterialExpressionLinearInterpolate, -500, -250)
+link(pale, stained, "A")
+link(colour(bare, -800, -50, BONE_BLOOD), stained, "B")
+link(shape(bare, -800, 100, "return lerp(%.3f, %.3f, smoothstep(0.3, 0.7, N));" % (BONE_BLOOD_MIN, BONE_BLOOD_MAX), N=patches), stained, "Alpha")
+lib.connect_material_property(stained, "", unreal.MaterialProperty.MP_BASE_COLOR)
+lib.connect_material_property(number(bare, -500, 0, 0.2), "", unreal.MaterialProperty.MP_ROUGHNESS)
+masked = node(bare, unreal.MaterialExpressionScalarParameter, -1000, 500, parameter_name="Masked", default_value=0.0)
+bone_cuts = node(bare, unreal.MaterialExpressionTextureObjectParameter, -1000, 600, parameter_name="Cuts", texture=blank_cuts())
+bone_count = node(bare, unreal.MaterialExpressionScalarParameter, -1000, 700, parameter_name="CutCount", default_value=0.0)
+open_to = shape(bare, -600, 450, BONE_CODE, P=bone_place, Cuts=bone_cuts, Count=bone_count, Masked=masked)
+lib.connect_material_property(open_to, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+bare.set_editor_property("opacity_mask_clip_value", 0.0)
+lib.set_material_usage(bare, unreal.MaterialUsage.MATUSAGE_SKELETAL_MESH)
+lib.recompile_material(bare)
+save(bare)
+for called in BONE_SLOTS:
+    was = unreal.load_asset("/Game/Characters/MaleSkeleton/Materials/%s" % called)
+    if called in ("UpperTeeth", "LowerTeeth") or not was:
+        BONE_SLOTS[called] = was
+        continue
+    mine = tools.create_asset("MI_AedirBone_%s" % called, FOLDER, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+    lib.set_material_instance_parent(mine, bare)
+    picture = None
+    if isinstance(was, unreal.MaterialInstance):
+        for t in was.get_editor_property("texture_parameter_values"):
+            if str(t.parameter_info.name) == "DiffuseColorMap" and t.parameter_value:
+                picture = t.parameter_value
+    if picture:
+        lib.set_material_instance_texture_parameter_value(mine, "Picture", picture)
+    else:
+        # No picture of its own (cartilage, discs): its plain colour, paled as the bone's is.
+        plain = lib.get_material_instance_vector_parameter_value(was, "DiffuseColor")
+        lib.set_material_instance_vector_parameter_value(mine, "Tint", unreal.LinearColor(plain.r * BONE_TINT.r, plain.g * BONE_TINT.g, plain.b * BONE_TINT.b, 1.0))
+    lib.update_material_instance(mine)
+    save(mine)
+    BONE_SLOTS[called] = mine
+
+# ---- the blood on the skin: thick, dark and wet, drying dark and dull; thin over an open cut and its lips
+import re
+THIN_CODE = "return A * lerp(1.0, %.3f, saturate((D + %.3f) / %.3f));" % (BLOOD_OVER_CUT, BLOOD_CLEAR_CM, BLOOD_CLEAR_CM + 0.17)
 blood = unreal.load_asset("/Game/Aedir/Materials/M_AedirBloodSkin")
 mine = [e for e in unreal.ObjectIterator(unreal.MaterialExpression) if e.get_typed_outer(unreal.Material) == blood]
 known = [e for e in mine if isinstance(e, unreal.MaterialExpressionCustom) and "Cuts.Load" in str(e.get_editor_property("code"))]
 if known:
-    # Thinned by an earlier run: only the code that reads the cuts is brought up to date.
+    # Thinned by an earlier run: only the code that reads the cuts, and how it thins the blood, are brought up to date.
     for code in known:
-        code.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        code.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
         code.set_editor_property("code", CUT_CODE)
+    for code in mine:
+        if isinstance(code, unreal.MaterialExpressionCustom) and str(code.get_editor_property("code")).startswith(("return A * lerp(1.0,", "float Lip = lerp(1.0,")):
+            code.set_editor_property("code", THIN_CODE)
 else:
     place = [e for e in mine if isinstance(e, unreal.MaterialExpressionVertexInterpolator)][0]
     amount = lib.get_material_property_input_node(blood, unreal.MaterialProperty.MP_OPACITY)
     inside, _, _ = cuts(blood, 200, 900, place)
-    thin = shape(blood, 600, 900, "return A * lerp(1.0, %.3f, saturate(D * 6.0));" % BLOOD_OVER_CUT, A=amount, D=inside)
+    thin = shape(blood, 600, 900, THIN_CODE, A=amount, D=inside)
     lib.connect_material_property(thin, "", unreal.MaterialProperty.MP_OPACITY)
+# How much it reflects: at the engine's default its sheen under an open sky went milky white all over it.
+sheen = lib.get_material_property_input_node(blood, unreal.MaterialProperty.MP_SPECULAR)
+if not sheen:
+    sheen = node(blood, unreal.MaterialExpressionConstant, 600, 1350)
+    lib.connect_material_property(sheen, "", unreal.MaterialProperty.MP_SPECULAR)
+if isinstance(sheen, unreal.MaterialExpressionConstant):
+    sheen.set_editor_property("r", BLOOD_SPECULAR)
+# Its colours, sheen and thickness, as blood_look.py built the material (its fresh and dried colour, their roughness, and
+# the opacity over all), and in the code that shapes it: as thick at the least wound as BLOOD_LEAST_SHARE (the game gives
+# no wound less than 0.2), and its runs as thick as the blood round the wound.
+by_name = {e.get_name(): e for e in mine}
+by_name["MaterialExpressionConstant3Vector_0"].set_editor_property("constant", BLOOD_FRESH)
+by_name["MaterialExpressionConstant3Vector_1"].set_editor_property("constant", BLOOD_DRIED)
+by_name["MaterialExpressionConstant_0"].set_editor_property("r", BLOOD_FRESH_ROUGHNESS)
+by_name["MaterialExpressionConstant_1"].set_editor_property("r", BLOOD_DRIED_ROUGHNESS)
+by_name["MaterialExpressionMultiply_0"].set_editor_property("const_b", BLOOD_OPACITY)
+shaper = by_name["MaterialExpressionCustom_0"]
+shaped = re.sub(r"saturate\(max\(Spot, Run \* [\d.]+\)\) \* saturate\(D\.x \* [\d.]+\)",
+                "saturate(max(Spot, Run * %.2f)) * saturate(D.x * %.2f)" % (BLOOD_RUN_SHARE, BLOOD_LEAST_SHARE / 0.2), str(shaper.get_editor_property("code")))
+if "D.x * %.2f" % (BLOOD_LEAST_SHARE / 0.2) not in shaped:
+    unreal.log_error("OUT the blood's thickness was not found in its code")
+shaper.set_editor_property("code", shaped)
+lift = lib.get_material_property_input_node(blood, unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+if not lift:
+    lift = node(blood, unreal.MaterialExpressionMultiply, 600, 1200)
+    link(node(blood, unreal.MaterialExpressionVertexNormalWS, 400, 1200), lift, "A")
+    lib.connect_material_property(lift, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+if isinstance(lift, unreal.MaterialExpressionMultiply):
+    lift.set_editor_property("const_b", BLOOD_LIFT_CM)
+else:
+    unreal.log_error("OUT the blood is moved off the skin by something else: %s" % lift.get_name())
 lib.recompile_material(blood)
 save(blood)
 
 # ---- the models: their materials, and their points kept where the game can read them (a limb cut off is made from them)
-for name, slots in (("SK_AnatomyMuscle", {"Muscle": muscle}), ("SK_AnatomyBones", None)):
+for name, slots in (("SK_AnatomyMuscle", {"Muscle": muscle}), ("SK_AnatomyBones", BONE_SLOTS)):
     mesh = unreal.load_asset("%s/%s" % (FOLDER, name))
     worn = []
     for slot in mesh.get_editor_property("materials"):
         called = str(slot.get_editor_property("material_slot_name"))
-        mat = slots.get(called) if slots else unreal.load_asset("/Game/Characters/MaleSkeleton/Materials/%s" % called)
+        mat = slots.get(called)
         if mat:
             slot.set_editor_property("material_interface", mat)
         worn.append(slot)

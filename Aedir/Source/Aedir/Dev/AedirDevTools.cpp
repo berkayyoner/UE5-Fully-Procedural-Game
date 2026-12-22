@@ -1211,7 +1211,7 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	}
 	else if (!DevToolsIsToken(TypeToken, TEXT("Cut")))
 	{
-		DevToolsReport(TEXT("Usage: Wound <Bruise|Cut|Puncture> [bone=upperarm_l] [joules=60] [way=0] [deep]"));
+		DevToolsReport(TEXT("Usage: Wound <Bruise|Cut|Puncture> [bone=upperarm_l] [joules=60] [way=0] [deep] [depth=0..1]"));
 		return;
 	}
 
@@ -1219,6 +1219,7 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	float Energy = DevToolsWoundEnergyJoules;
 	float WayDegrees = 0.f;
 	int32 Level = 1;
+	float Depth = -1.f;
 	for (int32 Index = 1; Index < Tokens.Num(); ++Index)
 	{
 		FString BoneName = Tokens[Index];
@@ -1238,6 +1239,12 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 		if (BoneName == TEXT("deep"))
 		{
 			Level = 2;
+			continue;
+		}
+		// depth=<0..1>: as far from the skin to the bone: 0 the skin alone, between into the muscle, 1 to the bone.
+		if (BoneName.StartsWith(TEXT("depth=")))
+		{
+			Depth = FMath::Clamp(FCString::Atof(*BoneName.RightChop(6)), 0.f, 1.f);
 			continue;
 		}
 		if (BoneName.StartsWith(TEXT("bone=")))
@@ -1265,7 +1272,16 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	}
 	// A bruise needs its place worn first: enough at once to bring it up.
 	const float Joules = DamageType == EAedirDamageType::Blunt ? FMath::Max(Energy, Player->Wounds->BluntBruiseJoules + 1.f) : Energy;
-	const FVector Way = Player->GetActorRightVector().RotateAngleAxis(-WayDegrees, Normal);
+	FVector Way = Player->GetActorRightVector().RotateAngleAxis(-WayDegrees, Normal);
+	if (Depth >= 0.f)
+	{
+		// Into the muscle, as an edge as fast as cuts that far (the wound takes the depth from the edge's speed).
+		const UAedirWoundComponent* Wounds = Player->Wounds;
+		const FVector2D Shares = Wounds->MuscleCutShareMinMax;
+		Level = Depth <= 0.f ? 0 : Depth >= 1.f ? 2 : 1;
+		const float Fast = FMath::Clamp((Depth - static_cast<float>(Shares.X)) / FMath::Max(static_cast<float>(Shares.Y - Shares.X), 0.01f), 0.f, 1.f);
+		Way *= FMath::Lerp(Wounds->EdgeCutLeastSpeed + 1.f, Wounds->MuscleCutLeastSpeed - 1.f, Fast);
+	}
 	Player->Wounds->SetCutWay(Way, Normal, Level);
 	const bool bOpened = Player->Wounds->AddWound(Bone, Location, Normal, DamageType, Joules, 0.f, Normal);
 	DevToolsReport(bOpened ? FString::Printf(TEXT("%s wound on %s"), *TypeToken, *Bone.ToString()) : TEXT("The wound was not created"));

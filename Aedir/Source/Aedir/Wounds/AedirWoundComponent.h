@@ -138,8 +138,8 @@ public:
 
 	// Blunt blows wear a place before they mark it: each adds its energy, all of it from BluntFastSpeed up and none of it at
 	// BluntSlowSpeed or below (cm/s), less what armour takes; the face takes FaceBluntShare times as much. The place bruises
-	// once its wear reaches BluntBruiseJoules and the skin splits and bleeds at BluntSplitJoules, worse the more it takes
-	// after; the wear wanes by half every BluntWearHalfLifeSeconds.
+	// once its wear reaches BluntBruiseJoules, darker the more it takes, at its darkest from BluntDarkestJoules; a blunt
+	// blow never opens the skin. The wear wanes by half every BluntWearHalfLifeSeconds.
 	UPROPERTY(EditAnywhere, Category="Aedir|Wounds|Blunt")
 	float BluntSlowSpeed = 250.f;
 
@@ -168,8 +168,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds", meta=(ClampMin="0", Units="cm/s"))
 	float EdgeCutLeastSpeed = 420.f;
 
-	// A blade faster than EdgeCutLeastSpeed goes this deep into the body, through the skin, before the muscle stops it;
-	// slower, and all that is not an edge, stops at the skin.
+	// The skin is this thick: a blade faster than EdgeCutLeastSpeed goes through it and on into the muscle; slower, and all
+	// that is not an edge, stops at the skin.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="4", Units="cm"))
 	float SkinThicknessCm = 1.2f;
 
@@ -180,6 +180,11 @@ public:
 	// How deep such an edge goes: to the bone where it struck, within these (cm; the belly has no bone near).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
 	FVector2D MuscleCutDepthMinMaxCm = FVector2D(1.6f, 7.f);
+
+	// An edge past the skin but short of MuscleCutLeastSpeed cuts into the muscle this share of the way from the skin to the
+	// bone: the least just past EdgeCutLeastSpeed, the most just short of MuscleCutLeastSpeed.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
+	FVector2D MuscleCutShareMinMax = FVector2D(0.25f, 0.8f);
 
 	// A cut to the bone is at least this bad (0 to 1), and its muscle gapes this share of the skin over it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="1"))
@@ -199,11 +204,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="1"))
 	float BareBoneHealedShare = 0.5f;
 
-	// What an edge this fast goes through: 0 nothing, 1 the skin, 2 the muscle as well. What is worn over it slows it for the
-	// muscle by the share it protects.
+	// What an edge this fast goes through: 0 nothing, 1 the skin and into the muscle, 2 the muscle as well to the bone. What
+	// is worn over it slows it for the muscle by the share it protects.
 	int32 GetCutLevel(float Speed, float Protection = 0.f) const;
-	// How deep (cm, as the body stands) an edge of that level goes in there before something stops it.
-	float GetCutDepthCm(int32 Level, FName Bone, const FVector& WorldLocation) const;
+	// How far from the skin to the bone an edge of that level going this fast (cm/s; below 0 not known, the least) cuts: 0
+	// the skin alone, 1 to the bone.
+	float GetCutDeepShare(int32 Level, float Speed) const;
+	// How deep (cm, as the body stands) an edge of that level and speed goes in there before something stops it.
+	float GetCutDepthCm(int32 Level, FName Bone, const FVector& WorldLocation, float Speed = -1.f) const;
 
 	// An open cut gapes and shows the muscle under the skin: half its length and half its width, from the slightest cut to
 	// the worst (cm), and half the width of the hole a point leaves. It closes as it heals.
@@ -220,8 +228,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="5", Units="cm"))
 	float BoneProudCm = 0.9f;
 
-	// How the edge that opens the next wound goes and lies: the cut runs where its sweep meets the skin. Taken by that wound.
-	// Level as GetCutLevel has it.
+	// How the edge that opens the next wound goes and lies: the cut runs where its sweep meets the skin, and goes as deep as
+	// its level (as GetCutLevel has it) and its speed (Motion against the body) take it. Taken by that wound.
 	void SetCutWay(const FVector& Motion, const FVector& Blade, int32 Level = 0)
 	{
 		CutMotion = Motion;
@@ -233,10 +241,39 @@ public:
 	float BluntBruiseJoules = 90.f;
 
 	UPROPERTY(EditAnywhere, Category="Aedir|Wounds|Blunt")
-	float BluntSplitJoules = 320.f;
+	float BluntDarkestJoules = 320.f;
 
 	UPROPERTY(EditAnywhere, Category="Aedir|Wounds|Blunt")
 	float BluntWearHalfLifeSeconds = 120.f;
+
+	// Blows struck by someone landing on one place again and again crush it. A blow lands on the same place when it is within
+	// CrushSameSpotCm of where the last ones landed on that part, and adds to them while it comes no more than
+	// CrushKeepSeconds after the one before; longer apart, the place starts again. A blow counts only past CrushLeastBlowJoules
+	// (less what armour takes). The place is bruised deep once it has taken CrushDeepBruiseJoules in at least two blows; its
+	// flesh is crushed at CrushFleshJoulesBlows (joules, and the least number of blows); its bone breaks or is crushed at
+	// CrushBoneJoulesBlows.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0.5", Units="cm"))
+	float CrushSameSpotCm = 8.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0.1", Units="s"))
+	float CrushKeepSeconds = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0"))
+	float CrushLeastBlowJoules = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0"))
+	float CrushDeepBruiseJoules = 100.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush")
+	FVector2D CrushFleshJoulesBlows = FVector2D(220.f, 4.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush")
+	FVector2D CrushBoneJoulesBlows = FVector2D(400.f, 6.f);
+
+	// Server only. A blunt blow struck by someone lands on this place: adds it to the blows before it there, bruises the place
+	// as deep as they have gone together and breaks the bone of a limb under it once they crush it. Says how far the place
+	// has newly come with this blow (EAedirCrush::None when no further).
+	EAedirCrush AddCrush(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, float EnergyJoules, float ArmorProtection);
 
 	// How much less blood (out of 100) a body has room for with a cut, a stab or a limb off, the worst of each, until it is
 	// closed; all of them together no more than BloodRoomLostMax. Opened or opened again, the worst lets this much out at once.
@@ -412,6 +449,19 @@ private:
 		double Time = 0.0;
 	};
 	TMap<FName, FAedirBluntWear> BluntWear;
+
+	// A place blows have been landing on lately: on which part, where on it, how much they have brought, how many there were,
+	// when the last came (server time) and how far it has come.
+	struct FAedirCrushSpot
+	{
+		FName Bone;
+		FVector Offset = FVector::ZeroVector;
+		float Joules = 0.f;
+		int32 Blows = 0;
+		double Time = 0.0;
+		EAedirCrush Reached = EAedirCrush::None;
+	};
+	TArray<FAedirCrushSpot> CrushSpots;
 
 	// Opens a wound of this kind and badness, or makes one already there that bad (bAdd: that much worse).
 	void OpenWound(FName ResolvedBone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirWoundType Type, float Severity, bool bAdd, const FVector& SprayDirection, float MergeCm = -1.f);

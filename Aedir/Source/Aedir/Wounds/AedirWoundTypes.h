@@ -12,6 +12,16 @@ enum class EAedirWoundType : uint8
 	Puncture
 };
 
+// How far blunt blows landing on one place again and again have crushed it.
+UENUM(BlueprintType)
+enum class EAedirCrush : uint8
+{
+	None,
+	DeepBruise,
+	FleshCrushed,
+	BoneCrushed
+};
+
 // One procedural wound on a creature. Replicated, so keep it compact.
 USTRUCT()
 struct AEDIR_API FAedirWound
@@ -54,12 +64,22 @@ struct AEDIR_API FAedirWound
 	UPROPERTY()
 	bool bToBone = false;
 
+	// How far a cut goes from the skin in towards the bone, 0 to 255: 0 the skin alone, more into the muscle under it, 255
+	// through the muscle to the bone.
+	UPROPERTY()
+	uint8 Deep255 = 0;
+
 	// Server world time the bone was laid bare, kept by the server alone.
 	double BaredTime = 0.0;
 
 	float GetSeverity() const
 	{
 		return static_cast<float>(Severity255) / 255.f;
+	}
+
+	float GetDeepShare() const
+	{
+		return static_cast<float>(Deep255) / 255.f;
 	}
 };
 

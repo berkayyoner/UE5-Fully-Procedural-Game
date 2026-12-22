@@ -132,7 +132,16 @@ private:
 
 	bool BuildLaidArmour(const FAedirItemDef& Def);
 
-	// The pieces of a pair worn apart, and where each sits on the item as the whole model had it.
+	// Where each shown model sits on the item, in cm as on a bone of scale one. Under a bone of another scale its place spreads
+	// with the bone's scale whatever the root's own scale is (the root of a shaped body is held at one), as it was fitted.
+	TArray<FVector> DetailHomesCm;
+	// The scale of the bone or component the item hangs from, which it passes on to what hangs from the item; one when loose.
+	FVector GetCarrierScale() const;
+	// A place on the root as it is now into that home measure, and back.
+	FVector RelativeToHome(const FVector& Relative) const;
+	FVector HomeToRelative(const FVector& HomeCm) const;
+
+	// The pieces of a pair worn apart, and where each sits on the item as the whole model had it (its place in the home measure).
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> SplitParts;
 	TArray<FTransform> SplitPartHomes;
@@ -140,6 +149,8 @@ private:
 	float AppliedWornGrowth = 1.f;
 	// How many times as big as the body the worn pieces were fitted on the body wearing it is.
 	float GetWornGrowth() const;
+	// Logs where each worn piece sits on its bone.
+	void LogWornPlaces() const;
 
 public:
 	// Worn pieces were fitted on a body of this size; on a bigger or smaller one they are grown or shrunk as it is.

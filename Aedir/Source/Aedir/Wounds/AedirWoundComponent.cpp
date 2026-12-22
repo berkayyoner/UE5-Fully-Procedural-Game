@@ -446,7 +446,7 @@ bool UAedirWoundComponent::AddWound(FName Bone, const FVector& WorldLocation, co
 	}
 
 	// A blunt blow wears the place, by how fast it came; the face wears soonest. A bruise comes up once it has taken enough,
-	// and with more the skin splits and bleeds.
+	// darker with more; it never opens the skin.
 	const float Fast = SpeedCmPerSec < 0.f ? 1.f : FMath::SmoothStep(BluntSlowSpeed, FMath::Max(BluntFastSpeed, BluntSlowSpeed + 1.f), SpeedCmPerSec);
 	const bool bFace = ResolvedBone.ToString().StartsWith(TEXT("head"));
 	const float Added = EnergyJoules * Fast * (1.f - WoundArmorSeverityFactor * FMath::Clamp(ArmorProtection, 0.f, 1.f)) * (bFace ? FaceBluntShare : 1.f);
@@ -458,19 +458,72 @@ bool UAedirWoundComponent::AddWound(FName Bone, const FVector& WorldLocation, co
 	}
 	Wear.Time = Now;
 	Wear.Joules += Added;
-	UE_LOG(LogAedir, Log, TEXT("%s: %s takes %.0f J of a blunt blow at %.0f cm/s (%.0f counted), worn %.0f, bruises at %.0f, splits at %.0f"), *GetNameSafe(GetOwner()), *ResolvedBone.ToString(),
-		EnergyJoules, SpeedCmPerSec, Added, Wear.Joules, BluntBruiseJoules, BluntSplitJoules);
+	UE_LOG(LogAedir, Log, TEXT("%s: %s takes %.0f J of a blunt blow at %.0f cm/s (%.0f counted), worn %.0f, bruises at %.0f, darkest at %.0f"), *GetNameSafe(GetOwner()), *ResolvedBone.ToString(),
+		EnergyJoules, SpeedCmPerSec, Added, Wear.Joules, BluntBruiseJoules, BluntDarkestJoules);
 	if (Added <= 0.f || Wear.Joules < BluntBruiseJoules)
 	{
 		return false;
 	}
-	OpenWound(ResolvedBone, WorldLocation, WorldNormal, EAedirWoundType::Bruise, FMath::Clamp(Wear.Joules / FMath::Max(BluntSplitJoules, 1.f), 0.f, 1.f), false, SprayDirection);
-	if (Wear.Joules >= BluntSplitJoules)
-	{
-		const float Over = (Wear.Joules - BluntSplitJoules) / FMath::Max(BluntSplitJoules, 1.f);
-		OpenWound(ResolvedBone, WorldLocation, WorldNormal, EAedirWoundType::Cut, FMath::Clamp(0.15f + 0.5f * Over, 0.15f, 0.7f), false, SprayDirection);
-	}
+	OpenWound(ResolvedBone, WorldLocation, WorldNormal, EAedirWoundType::Bruise, FMath::Clamp(Wear.Joules / FMath::Max(BluntDarkestJoules, 1.f), 0.f, 1.f), false, SprayDirection);
 	return true;
+}
+
+EAedirCrush UAedirWoundComponent::AddCrush(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, float EnergyJoules, float ArmorProtection)
+{
+	USkeletalMeshComponent* Mesh = GetBodyMesh();
+	const float Added = EnergyJoules * (1.f - FMath::Clamp(ArmorProtection, 0.f, 1.f));
+	if (!IsAuthoritative() || !Mesh || Added < CrushLeastBlowJoules)
+	{
+		return EAedirCrush::None;
+	}
+	const FName ResolvedBone = WoundResolveBone(Mesh, Bone);
+	const FVector Offset = WoundBoneTransform(Mesh, ResolvedBone).InverseTransformPosition(WorldLocation);
+	const double Now = GetWoundServerTime();
+	const float Near = CrushSameSpotCm / FMath::Max(static_cast<float>(Mesh->GetComponentScale().X), 0.01f);
+	// Places left alone too long are whole again as far as the next blows go.
+	CrushSpots.RemoveAll([this, Now](const FAedirCrushSpot& Spot) { return Now - Spot.Time > CrushKeepSeconds; });
+	FAedirCrushSpot* Spot = CrushSpots.FindByPredicate([&](const FAedirCrushSpot& Each) { return Each.Bone == ResolvedBone && FVector::Dist(Each.Offset, Offset) <= Near; });
+	if (!Spot)
+	{
+		Spot = &CrushSpots.AddDefaulted_GetRef();
+		Spot->Bone = ResolvedBone;
+		Spot->Offset = Offset;
+	}
+	// The place moves on with the blows, a little towards each new one.
+	Spot->Offset = Spot->Blows > 0 ? FMath::Lerp(Spot->Offset, Offset, 1.f / static_cast<float>(Spot->Blows + 1)) : Offset;
+	Spot->Joules += Added;
+	++Spot->Blows;
+	Spot->Time = Now;
+	EAedirCrush Stage = EAedirCrush::None;
+	if (Spot->Joules >= CrushBoneJoulesBlows.X && Spot->Blows >= FMath::RoundToInt(CrushBoneJoulesBlows.Y))
+	{
+		Stage = EAedirCrush::BoneCrushed;
+	}
+	else if (Spot->Joules >= CrushFleshJoulesBlows.X && Spot->Blows >= FMath::RoundToInt(CrushFleshJoulesBlows.Y))
+	{
+		Stage = EAedirCrush::FleshCrushed;
+	}
+	else if (Spot->Joules >= CrushDeepBruiseJoules && Spot->Blows >= 2)
+	{
+		Stage = EAedirCrush::DeepBruise;
+	}
+	UE_LOG(LogAedir, Log, TEXT("[Crush] %s's %s: blow %d on the same place, %.0f J of it counted, %.0f J together (deep bruise at %.0f, flesh crushed at %.0f in %d blows, bone at %.0f in %d)"),
+		*GetNameSafe(GetOwner()), *ResolvedBone.ToString(), Spot->Blows, Added, Spot->Joules, CrushDeepBruiseJoules, CrushFleshJoulesBlows.X, FMath::RoundToInt(CrushFleshJoulesBlows.Y),
+		CrushBoneJoulesBlows.X, FMath::RoundToInt(CrushBoneJoulesBlows.Y));
+	// The blows together bruise the place as deep as they went, darkest once its flesh is crushed.
+	if (Stage != EAedirCrush::None)
+	{
+		const float Deep = FMath::Clamp(Spot->Joules / FMath::Max(CrushFleshJoulesBlows.X, 1.f), 0.f, 1.f);
+		OpenWound(ResolvedBone, WorldLocation, WorldNormal, EAedirWoundType::Bruise, FMath::Clamp(FMath::Max(Deep, GetBluntWear(ResolvedBone) / FMath::Max(BluntDarkestJoules, 1.f)), 0.f, 1.f), false, -WorldNormal);
+	}
+	if (Stage <= Spot->Reached)
+	{
+		return EAedirCrush::None;
+	}
+	Spot->Reached = Stage;
+	static const TCHAR* const Told[] = { TEXT(""), TEXT("is bruised deep"), TEXT("has its flesh crushed"), TEXT("has its bone crushed") };
+	UE_LOG(LogAedir, Log, TEXT("[Crush] %s's %s %s under %d blows on the same place, %.0f J together"), *GetNameSafe(GetOwner()), *ResolvedBone.ToString(), Told[static_cast<int32>(Stage)], Spot->Blows, Spot->Joules);
+	return Stage;
 }
 
 float UAedirWoundComponent::GetBluntWear(FName Bone) const
@@ -525,6 +578,9 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		Way = FVector::CrossProduct(Skin, Reference.GetUnitAxis(EAxis::X));
 	}
 	const bool bToBone = Type == EAedirWoundType::Cut && CutLevel >= 2;
+	// Past the skin an edge cuts on into the muscle, the further the faster it came, and through it to the bone.
+	const float Deep = Type == EAedirWoundType::Cut ? GetCutDeepShare(CutLevel, CutMotion.IsNearlyZero() ? -1.f : static_cast<float>(CutMotion.Size())) : 0.f;
+	const uint8 Deep255 = static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Deep, 0.f, 1.f) * 255.f));
 	SetCutWay(FVector::ZeroVector, FVector::ZeroVector);
 	if (bToBone)
 	{
@@ -541,6 +597,7 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		return Wound.Bone == ResolvedBone && Wound.Type == Type && FVector::Dist(Wound.Offset, LocalOffset) <= Merge;
 	});
 
+	const bool bMerged = Existing != nullptr;
 	if (Existing)
 	{
 		Existing->Severity255 = bAdd ? static_cast<uint8>(FMath::Min(255, static_cast<int32>(Existing->Severity255) + static_cast<int32>(AddedSeverity255))) : FMath::Max(Existing->Severity255, AddedSeverity255);
@@ -550,6 +607,7 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 			Existing->bToBone = true;
 			Existing->BaredTime = GetWoundServerTime();
 		}
+		Existing->Deep255 = FMath::Max(Existing->Deep255, Deep255);
 	}
 	else
 	{
@@ -569,6 +627,7 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		NewWound.Severity255 = AddedSeverity255;
 		NewWound.StartServerTime = ServerTime;
 		NewWound.bToBone = bToBone;
+		NewWound.Deep255 = Deep255;
 		NewWound.BaredTime = GetWoundServerTime();
 	}
 
@@ -611,6 +670,9 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		Outward = Spray;
 	}
 	UE_CLOG(bToBone, LogAedir, Log, TEXT("[Layers] %s's %s is cut to the bone"), *GetNameSafe(GetOwner()), *ResolvedBone.ToString());
+	UE_CLOG(!bToBone && Deep > 0.f, LogAedir, Log, TEXT("[Layers] %s's %s is cut through the skin into the muscle, %.0f%% of the way to the bone"), *GetNameSafe(GetOwner()), *ResolvedBone.ToString(), Deep * 100.f);
+	UE_LOG(LogAedir, Log, TEXT("[Wound] %s's %s %s a %s, %.2f bad"), *GetNameSafe(GetOwner()), *ResolvedBone.ToString(), bMerged ? TEXT("worsens") : TEXT("takes"),
+		Type == EAedirWoundType::Bruise ? TEXT("bruise") : Type == EAedirWoundType::Cut ? TEXT("cut") : TEXT("stab"), Severity);
 	UE_LOG(LogAedir, Log, TEXT("[Wound] spray of %s at %s: %.1f cm from where the blow was found, towards %s, the blow going %s"), *ResolvedBone.ToString(), *At.ToCompactString(), FVector::Dist(At, WorldLocation), *Spray.ToCompactString(), *Direction.ToCompactString());
 	MulticastWoundSpray(At, Spray, Severity, Type, Outward, FMath::Lerp(WoundSpraySlowShare, 1.f, SprayForce) * SprayShareNow, ResolvedBone, SprayStriker.Get(), SprayStrikerBone);
 	SprayForce = 1.f;
@@ -1490,13 +1552,31 @@ int32 UAedirWoundComponent::GetCutLevel(float Speed, float Protection) const
 	return Speed < EdgeCutLeastSpeed ? 0 : Speed * (1.f - FMath::Clamp(Protection, 0.f, 1.f)) >= FMath::Max(MuscleCutLeastSpeed, EdgeCutLeastSpeed) ? 2 : 1;
 }
 
-float UAedirWoundComponent::GetCutDepthCm(int32 Level, FName Bone, const FVector& WorldLocation) const
+float UAedirWoundComponent::GetCutDeepShare(int32 Level, float Speed) const
+{
+	if (Level < 1)
+	{
+		return 0.f;
+	}
+	if (Level >= 2)
+	{
+		return 1.f;
+	}
+	const float Fast = Speed < 0.f ? 0.f : FMath::Clamp((Speed - EdgeCutLeastSpeed) / FMath::Max(MuscleCutLeastSpeed - EdgeCutLeastSpeed, 1.f), 0.f, 1.f);
+	return FMath::Lerp(static_cast<float>(MuscleCutShareMinMax.X), static_cast<float>(MuscleCutShareMinMax.Y), Fast);
+}
+
+float UAedirWoundComponent::GetCutDepthCm(int32 Level, FName Bone, const FVector& WorldLocation, float Speed) const
 {
 	const USkeletalMeshComponent* Mesh = GetBodyMesh();
 	const float Scale = Mesh ? static_cast<float>(Mesh->GetComponentScale().X) : 1.f;
-	if (Level < 2 || !Mesh || !Mesh->GetSkinnedAsset())
+	if (Level < 1)
 	{
-		return Level < 1 ? 0.f : SkinThicknessCm * Scale;
+		return 0.f;
+	}
+	if (!Mesh || !Mesh->GetSkinnedAsset())
+	{
+		return SkinThicknessCm * Scale;
 	}
 	// To the nearest bone from there, as both lie in the body's bind pose.
 	float Depth = static_cast<float>(MuscleCutDepthMinMaxCm.Y);
@@ -1511,7 +1591,10 @@ float UAedirWoundComponent::GetCutDepthCm(int32 Level, FName Bone, const FVector
 			Depth = static_cast<float>(FVector::Dist(FVector(*Nearest), Bind));
 		}
 	}
-	return FMath::Clamp(Depth, static_cast<float>(MuscleCutDepthMinMaxCm.X), static_cast<float>(MuscleCutDepthMinMaxCm.Y)) * Scale;
+	// Into the muscle, through the skin and the share of the way on to the bone the edge has the speed for.
+	const float ToBone = FMath::Clamp(Depth, static_cast<float>(MuscleCutDepthMinMaxCm.X), static_cast<float>(MuscleCutDepthMinMaxCm.Y));
+	const float Skin = FMath::Min(SkinThicknessCm, ToBone);
+	return FMath::Lerp(Skin, ToBone, GetCutDeepShare(Level, Speed)) * Scale;
 }
 
 float UAedirWoundComponent::LiftToSkin(const FAedirWound& Wound, const FVector& Point, const FVector& Normal)
@@ -1605,6 +1688,13 @@ void UAedirWoundComponent::OpenSkin(bool bOpen)
 			if (Name == TEXT("UpperTeeth") || Name == TEXT("LowerTeeth"))
 			{
 				BoneLayer->ShowMaterialSection(Slot, Slot, false, 0);
+				continue;
+			}
+			// On the body a bone is drawn only where a cut is open to it (M_AedirBone's Masked): it never shows through whole
+			// skin, as a kneecap would where the knee folds.
+			if (UMaterialInstanceDynamic* Bare = BoneLayer->CreateDynamicMaterialInstance(Slot))
+			{
+				Bare->SetScalarParameterValue(TEXT("Masked"), 1.f);
 			}
 		}
 		MuscleLook = Muscle ? Muscle->CreateDynamicMaterialInstance(0) : nullptr;
@@ -1693,7 +1783,13 @@ void UAedirWoundComponent::UpdateOpenCuts()
 		const FVector Along = FVector::VectorPlaneProject(Bind.TransformVectorNoScale(Wound.Along), Normal).GetSafeNormal();
 		Texels[Count] = FLinearColor(Point.X, Point.Y, Point.Z, Long);
 		Texels[WoundCutSlots + Count] = FLinearColor(Along.X, Along.Y, Along.Z, Wide);
-		Texels[WoundCutSlots * 2 + Count] = FLinearColor(Normal.X, Normal.Y, Normal.Z, Wound.bToBone ? MuscleGapeShare * Gape : 0.f);
+		// How deep it goes in hundredths (0 the skin alone, 100 to the bone) as w's whole part, and how wide the muscle gapes
+		// (a share of the skin's half width, below 1) as its fraction: the materials open the muscle to the bone, cut a groove
+		// into it, or leave it whole.
+		const float Depth = Wound.bToBone ? 1.f : Wound.GetDeepShare();
+		const float MuscleGape = FMath::Clamp(MuscleGapeShare * Gape, 0.f, 0.99f);
+		const float DeepAndGape = Depth > 0.f && MuscleGape > 0.f ? FMath::Clamp(FMath::RoundToFloat(Depth * 100.f), 1.f, 100.f) + MuscleGape : 0.f;
+		Texels[WoundCutSlots * 2 + Count] = FLinearColor(Normal.X, Normal.Y, Normal.Z, DeepAndGape);
 		++Count;
 	}
 	if (Count == CutCount && (Count == 0 || Texels == CutTexels))
@@ -1737,6 +1833,10 @@ void UAedirWoundComponent::UpdateOpenCuts()
 	}
 	TellCuts(MuscleLook, CutData);
 	TellCuts(SkinBlood, CutData);
+	for (int32 Slot = 0; BoneLayer && Slot < BoneLayer->GetNumMaterials(); ++Slot)
+	{
+		TellCuts(Cast<UMaterialInstanceDynamic>(BoneLayer->GetMaterial(Slot)), CutData);
+	}
 }
 
 void UAedirWoundComponent::KeepCutsOnPiece(AActor* Piece, FName Bone)

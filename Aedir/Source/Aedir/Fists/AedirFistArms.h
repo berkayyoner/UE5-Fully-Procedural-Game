@@ -351,13 +351,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeGuardForwardCm = 29.f;
 
+	// A blade is held this much lower all round the arc than the fists' height, in cm (none of it once raised).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float BladeHoldLowerCm = 5.f;
+
+	// Held still in the guard, the wrist turns the blade this far in towards the middle (the right hand's to the left), so
+	// its point is on the foe straight ahead of the body rather than off ahead of the hand.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
+	float BladeGuardTipInDegrees = 5.f;
+
 	// The mouse all the way up raises a blade this far round over the head and back, for a blow straight down, the fist this
 	// much further out than in the guard, so the arm stays a little bent over the head and is never thrown straight up.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeArcUpDegrees = 95.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeUpReachCm = 5.f;
+	float BladeUpReachCm = 18.f;
 
 	// Looking up, a blade's swing reaches this much further out as it is thrown (cm at BladeLookUpFullDegrees up and more),
 	// so a blow at someone above or taller still gets there. The guard itself stays where it is.
@@ -386,9 +395,10 @@ public:
 	// Drawn to its own side, a blade's wrist turns in two steps. Up to this share of the way from the middle it turns in, as
 	// far as BladeSideInDegrees, the wrist still bending the point round ahead, so it keeps looking at the other; from
 	// there to the end it turns back out again,
-	// on to BladeSideOutDegrees the other way, the blade opening out to the side.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeSideTurnSplit = 0.5f;
+	// on to BladeSideOutDegrees the other way, the blade opening out to the side. At 0.5 the point already stood up near
+	// 47 degrees by 60% of the way; from 0.65 on it stays near level there, as in the middle.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.01", ClampMax="0.99"))
+	float BladeSideTurnSplit = 0.65f;
 
 	// In both hands the wrist's second step starts this share of the way out instead (BladeSideTurnSplit in one hand), and
 	// goes from the one turn to the other eased in and out rather than quickly at first, so the second hand on the grip is
@@ -466,10 +476,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
 	float BladeTwoHandSideInDegrees = 70.f;
 
-	// And its wrist bends down by as much as this, most at the split and none at the middle or the end, so the point looks at
-	// the foe rather than up.
+	// Drawn slowly from the middle towards its own side, the wrist bends up as far as this by the split (in one hand alone,
+	// and in both) and stays so until the side's own bend (BladeSideWristUpDegrees) passes it, so the point keeps looking
+	// ahead at the foe as the hand goes out; it is not bent down going there (BladeSweepWristDownDegrees).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
-	float BladeTwoHandSideWristDownDegrees = 19.f;
+	float BladeOwnSideWristUpDegrees = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
+	float BladeTwoHandOwnSideWristUpDegrees = 10.f;
+
+	// Drawn slowly across to the other side, from X of the way the wrist bends the blade down, most (BladeCrossWristDownDegrees)
+	// at Y and back to none at Z, so going round there the blade passes clear of the own head.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
+	float BladeCrossWristDownDegrees = 25.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector BladeCrossWristDownStartPeakEnd = FVector(0.6f, 0.8f, 1.f);
 
 	// In both hands, brought across to the other side, the wrist's second turn ends turned this far (BladeCrossTurnDegrees in
 	// one): from all the way in it went round 120 degrees there, and the second hand, the blade near along its forearm,
@@ -488,11 +510,16 @@ public:
 
 	// Drawn over to the other side, a blade goes round only this share of the arc a fist would, so it does not reach as far.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeCrossArcShare = 0.6f;
+	float BladeCrossArcShare = 0.9f;
 
 	// Over at the other side a blade's hand comes in this close to the chest (a fist SideRadiusCm), so the elbow stays bent.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeCrossRadiusCm = 26.f;
+	float BladeCrossRadiusCm = 34.f;
+
+	// Out at its own side a blade in one hand is this far from the middle of the shoulders (a fist SideRadiusCm, in both
+	// hands TwoHandSideRadiusCm): with the trunk turned round after it, the arm reaches well out to that side.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	float BladeSideRadiusCm = 46.f;
 
 	// Drawn round to the side a blade keeps this share of the middle's angle up or down, the same way (a fist turns the
 	// other way, ArcSideReverse), so the whole sweep is tipped up or down with the mouse and strikes high or low.
@@ -611,17 +638,26 @@ public:
 	// Drawn round to the right in both hands, the second elbow rises this much more at the end, in cm, so its forearm comes
 	// to the grip along it and the wrist is not bent over.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandElbowRiseCm = 0.f;
+	float TwoHandElbowRiseCm = 14.f;
 
 	// Drawn all the way round to the right the second elbow hangs down at its own side by this share, rather than standing
 	// up in the air where the first elbow's mirror has it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
-	float TwoHandElbowRightHangShare = 0.8f;
+	float TwoHandElbowRightHangShare = 0.3f;
 
 	// The grip is never carried further from the second arm's shoulder than this share of that arm's length, so the second
-	// arm stays bent: X in the guard and at the sides, Y thrown out through the middle.
+	// arm stays bent: X in the guard and at the sides, Y thrown out in the middle (as far as the thrust goes out there).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	FVector2D TwoHandSecondReachShare = FVector2D(0.8f, 0.95f);
+	FVector2D TwoHandSecondReachShare = FVector2D(0.8f, 0.88f);
+
+	// The second shoulder is taken where the trunk's turn carries it this long ahead, in seconds, so a fast swing round to
+	// its side does not leave the grip beyond the arm as the shoulder goes back.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="0.2", Units="s"))
+	float TwoHandShoulderLeadSeconds = 0.05f;
+
+	// ...and raised all the way, this share, so both arms go up over the head.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.5", ClampMax="1"))
+	float TwoHandSecondReachRaisedShare = 0.95f;
 
 	// Carried low in both hands, the second elbow stays at least this far below its shoulder, in cm, however the view turns.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
@@ -655,7 +691,7 @@ public:
 	// Held in both hands and drawn round to its own side, the blade comes in this close to the chest (in one hand
 	// SideRadiusCm), so the second arm still reaches it bent.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandSideRadiusCm = 28.f;
+	float TwoHandSideRadiusCm = 34.f;
 
 	// Held in both hands and not raised, the blade is carried as a two-handed sword is: the right hand this far ahead of the
 	// middle of the body, to the side (right positive) and up from it, before the hips, the blade aslant across, its point

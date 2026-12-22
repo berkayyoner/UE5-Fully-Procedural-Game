@@ -282,6 +282,29 @@ public:
 
 	void TakeWind(AAedirCreature* Victim, EAedirBodyZone Zone, float Stamina);
 
+	// Blunt blows landing on one place again and again crush it (how many, how near and how hard: the crush settings on
+	// UAedirWoundComponent). Its flesh crushed, the place takes CrushFleshDamage of the health, a limb that much injury
+	// (CrushFleshInjury, 0 to 1), the head CrushHeadSenses of the senses and the trunk CrushTrunkStamina of the wind; its bone
+	// crushed, a limb breaks there, the neck breaks, the head is knocked senseless and the ribs give for CrushBoneDamage more.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Crush", meta=(ClampMin="0"))
+	float CrushFleshDamage = 8.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Crush", meta=(ClampMin="0", ClampMax="1"))
+	float CrushFleshInjury = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Crush", meta=(ClampMin="0", ClampMax="100"))
+	float CrushHeadSenses = 45.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Crush", meta=(ClampMin="0"))
+	float CrushTrunkStamina = 30.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Crush", meta=(ClampMin="0"))
+	float CrushBoneDamage = 18.f;
+
+	// A blunt blow struck by this body (a fist, a foot, a club) adds to the blows before it on that place of the victim, and
+	// does what the place has come to under them.
+	void CrushPlace(AAedirCreature* Victim, FName Bone, const FVector& At, const FVector& Normal, float EnergyJoules, float Protection);
+
 	// A solid fist knocks a little dust off the body: none below FistDustFromJoules, the most at FistDustFullJoules (the
 	// puff's own look is set on AAedirDustPuff).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Fx")

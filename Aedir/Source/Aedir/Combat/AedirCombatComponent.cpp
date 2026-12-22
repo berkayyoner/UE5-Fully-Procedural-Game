@@ -966,6 +966,68 @@ void UAedirCombatComponent::TakeWind(AAedirCreature* Victim, EAedirBodyZone Zone
 	UE_LOG(LogAedir, Log, TEXT("[Wind] %s loses %.0f stamina to a blow to the body, %.0f left"), *Victim->GetName(), Lost, Victim->Stats->GetStamina());
 }
 
+void UAedirCombatComponent::CrushPlace(AAedirCreature* Victim, FName Bone, const FVector& At, const FVector& Normal, float EnergyJoules, float Protection)
+{
+	if (!Victim || !Victim->Wounds || !IsAuthoritative() || (Victim->Stats && (Victim->Stats->bInvulnerable || Victim->Stats->IsDead())))
+	{
+		return;
+	}
+	const EAedirCrush Reached = Victim->Wounds->AddCrush(Bone, At, Normal, EnergyJoules, Protection);
+	if (Reached < EAedirCrush::FleshCrushed)
+	{
+		return;
+	}
+	const EAedirBodyZone Zone = ClassifyBodyZone(Bone);
+	EAedirLimb Limb = EAedirLimb::LeftArm;
+	const bool bLimb = GetBoneLimb(Bone, Limb);
+	const bool bNeck = Bone.ToString().StartsWith(TEXT("neck"));
+	if (Reached == EAedirCrush::FleshCrushed)
+	{
+		// The flesh under the blows is pulped: it hurts and weakens, a limb can do less with it, the head reels, the trunk
+		// cannot get its breath.
+		const float Taken = Victim->ReceiveCreatureDamage(CrushFleshDamage, Zone == EAedirBodyZone::Head ? EAedirHarm::HeadKnock : EAedirHarm::Knock);
+		if (bLimb && Victim->Combat)
+		{
+			Victim->Combat->ApplyLimbInjury(Limb, CrushFleshInjury);
+		}
+		if (Zone == EAedirBodyZone::Head && Victim->Stats)
+		{
+			Victim->Stats->LoseConsciousness(CrushHeadSenses);
+		}
+		TakeWind(Victim, Zone, CrushTrunkStamina);
+		UE_LOG(LogAedir, Log, TEXT("[Crush] %s's flesh at %s is crushed: %.1f damage%s"), *Victim->GetName(), *Bone.ToString(), Taken,
+			bLimb ? TEXT(", the limb hurt") : Zone == EAedirBodyZone::Head ? TEXT(", the senses shaken") : TEXT(", the wind taken"));
+		return;
+	}
+	// The bone under the blows gives: a limb's breaks there, the neck's kills, the skull's knocks the body senseless, the ribs
+	// cave in.
+	UAedirSfxSubsystem::Play(this, EAedirSfx::Bone, At, 1.f);
+	const float Taken = Victim->ReceiveCreatureDamage(CrushBoneDamage, Zone == EAedirBodyZone::Head ? EAedirHarm::HeadKnock : EAedirHarm::Knock);
+	if (bLimb)
+	{
+		Victim->Wounds->BreakLimb(Limb, FMath::Max(UAedirWoundComponent::GetBoneBreakLevel(Bone), 1));
+		if (Victim->Combat)
+		{
+			Victim->Combat->ApplyLimbInjury(Limb, 1.f);
+		}
+	}
+	else if (bNeck && Victim->Stats)
+	{
+		UE_LOG(LogAedir, Log, TEXT("[Bone] %s's neck breaks under the blows on it."), *Victim->GetName());
+		Victim->Stats->Die();
+	}
+	else if (Zone == EAedirBodyZone::Head && Victim->Stats)
+	{
+		Victim->Stats->LoseConsciousness(100.f);
+	}
+	else
+	{
+		TakeWind(Victim, Zone, CrushTrunkStamina * 2.f);
+	}
+	UE_LOG(LogAedir, Log, TEXT("[Crush] %s's bone at %s is crushed: %.1f damage%s"), *Victim->GetName(), *Bone.ToString(), Taken,
+		bLimb ? TEXT(", the limb broken there") : bNeck ? TEXT(", the neck broken") : Zone == EAedirBodyZone::Head ? TEXT(", knocked senseless") : TEXT(", the ribs or the collarbone broken"));
+}
+
 void UAedirCombatComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
@@ -4934,7 +4996,7 @@ void UAedirCombatComponent::LetEdgeThroughSkin(EAedirHand Hand, const FVector& F
 			const FBodyInstance* Edge = ItemBody->GetBodyInstance(NAME_None, false);
 			const FBodyInstance* Part = Victim->GetMesh()->GetBodyInstance(Hit.BoneName);
 			const int32 Level = Victim->Wounds->GetCutLevel(Speed, Armour.Protection);
-			const float Depth = Hit.bStartPenetrating && Skin->GetDepth(Edge, Part) > 0.f ? Skin->GetDepth(Edge, Part) : Victim->Wounds->GetCutDepthCm(Level, Hit.BoneName, At);
+			const float Depth = Hit.bStartPenetrating && Skin->GetDepth(Edge, Part) > 0.f ? Skin->GetDepth(Edge, Part) : Victim->Wounds->GetCutDepthCm(Level, Hit.BoneName, At, Speed * (1.f - Armour.Protection));
 			Skin->LetIn(Edge, Part, Depth, AedirSkinPassSeconds);
 		}
 	}
@@ -4978,7 +5040,8 @@ void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, 
 	LastSliceTime[Index] = Now;
 	const float Severity = FMath::Lerp(AedirSliceSeverityMinMax.X, AedirSliceSeverityMinMax.Y, FMath::SmoothStep(AedirSliceLeastSpeed, AedirSliceFullSpeed, Speed)) * (1.f - Armour.Protection);
 	Victim->Wounds->SetStriker(HeldItem->GetRootComponent());
-	Victim->Wounds->SetCutWay(Motion, BladeDir, Victim->Wounds->GetCutLevel(Speed, Armour.Protection));
+	// What is worn over the place slows the edge for the muscle under it.
+	Victim->Wounds->SetCutWay(Motion * (1.f - Armour.Protection), BladeDir, Victim->Wounds->GetCutLevel(Speed, Armour.Protection));
 	const bool bOpened = Victim->Wounds->AddSlice(Bone, At, Hit.ImpactNormal, Severity, Motion, Speed);
 	Victim->Wounds->SetStriker(nullptr);
 	Victim->Wounds->SetCutWay(FVector::ZeroVector, FVector::ZeroVector);
@@ -5406,22 +5469,30 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		// An edge that glances off bare skin still opens it, shallow; off steel or mail it only bruises what is under it.
 		Victim->Wounds->SetStriker(HeldItem ? HeldItem->GetRootComponent() : Creature->GetMesh(), HeldItem ? NAME_None : FName(Hand == EAedirHand::Left ? TEXT("hand_l") : TEXT("hand_r")));
 		const bool bMetalOver = Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft;
-		Victim->Wounds->SetCutWay(TipVelocity, BladeAxis, CutLevel);
+		// The edge goes as deep as it came fast along its way through the skin, not only as fast as it came straight in: drawn
+		// fast across the skin it cuts as deep as one driven straight in.
+		const FVector EdgeMotion = (TipVelocity - Victim->GetVelocity()).GetSafeNormal() * EdgeSpeed * ArmorFactor;
+		Victim->Wounds->SetCutWay(EdgeMotion, BladeAxis, CutLevel);
 		if (bGlance && Landed == EAedirDamageType::Slash && !bMetalOver)
 		{
 			// As deep as the blow was hard: a light touch of the edge only marks the skin, or not at all.
 			const float Hard = FMath::SmoothStep(AedirGlanceCutLeastJoules, AedirGlanceCutFullJoules, Energy);
 			if (Hard > 0.f)
 			{
-				Victim->Wounds->AddSlice(Bone, Hit.ImpactPoint, Hit.ImpactNormal, FMath::Lerp(AedirSliceGlanceSeverityMinMax.X, AedirSliceGlanceSeverityMinMax.Y, FMath::Clamp(CutShare / AedirCutGlanceShare, 0.f, 1.f)) * Hard * ArmorFactor, TipVelocity, RelativeSpeed);
+				Victim->Wounds->AddSlice(Bone, Hit.ImpactPoint, Hit.ImpactNormal, FMath::Lerp(AedirSliceGlanceSeverityMinMax.X, AedirSliceGlanceSeverityMinMax.Y, FMath::Clamp(CutShare / AedirCutGlanceShare, 0.f, 1.f)) * Hard * ArmorFactor, TipVelocity, CutLevel >= 1 ? EdgeSpeed : RelativeSpeed);
 			}
 		}
 		else
 		{
-			Victim->Wounds->AddWound(Bone, Hit.ImpactPoint, Hit.ImpactNormal, bGlance ? EAedirDamageType::Blunt : Landed, Energy * DamageShare, VictimZoneProtection, TipVelocity, CutLevel >= 2 ? EdgeSpeed : RelativeSpeed);
+			Victim->Wounds->AddWound(Bone, Hit.ImpactPoint, Hit.ImpactNormal, bGlance ? EAedirDamageType::Blunt : Landed, Energy * DamageShare, VictimZoneProtection, TipVelocity, CutLevel >= 1 ? EdgeSpeed : RelativeSpeed);
 		}
 		Victim->Wounds->SetStriker(nullptr);
 		Victim->Wounds->SetCutWay(FVector::ZeroVector, FVector::ZeroVector);
+		// A fist or a club landing on a place struck again and again crushes it.
+		if (!HeldItem || HeldItem->GetDamageType() == EAedirDamageType::Blunt)
+		{
+			CrushPlace(Victim, Bone, Hit.ImpactPoint, Hit.ImpactNormal, Energy, VictimZoneProtection);
+		}
 		LastSlicePoint[HandIndex(Hand)] = Hit.ImpactPoint;
 		LastSliceVictim[HandIndex(Hand)] = Victim;
 		LastSliceTime[HandIndex(Hand)] = GetWorld()->GetTimeSeconds();
@@ -5478,7 +5549,8 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 	{
 		HeldItem->SetLodged(true);
 	}
-	UE_LOG(LogAedir, Log, TEXT("Cut: %s, share %.2f, at %.0f cm/s %s"), Outcome, CutShare, EdgeSpeed, CutLevel >= 2 ? TEXT("to the bone") : CutLevel == 1 ? TEXT("to the muscle") : TEXT("no deeper than the skin"));
+	UE_LOG(LogAedir, Log, TEXT("Cut: %s, share %.2f, at %.0f cm/s %s (%.0f cm/s into it, %.0f%% worn over it%s%s, on %s)"), Outcome, CutShare, EdgeSpeed, CutLevel >= 2 ? TEXT("to the bone") : CutLevel == 1 ? TEXT("to the muscle") : TEXT("no deeper than the skin"),
+		RelativeSpeed, VictimZoneProtection * 100.f, bFlat ? TEXT(", the flat") : TEXT(""), bPointFirst ? TEXT(", point first") : TEXT(""), *Bone.ToString());
 
 	// What the blow sounds like: steel on plate, a point going in, an edge opening skin, or a dull blow on flesh; a hard one
 	// is heard in the whole body as well.
@@ -7557,6 +7629,7 @@ void UAedirCombatComponent::ApplyBodyPartBlow(AAedirCreature* Victim, const FHit
 	if (Victim->Wounds)
 	{
 		Victim->Wounds->AddWound(Bone, Hit.ImpactPoint, Hit.ImpactNormal, EAedirDamageType::Blunt, Energy, 1.f - ArmorFactor, FootMotion, RelativeSpeed);
+		CrushPlace(Victim, Bone, Hit.ImpactPoint, Hit.ImpactNormal, Energy, 1.f - ArmorFactor);
 	}
 	if (AAedirNpc* VictimNpc = Cast<AAedirNpc>(Victim))
 	{
