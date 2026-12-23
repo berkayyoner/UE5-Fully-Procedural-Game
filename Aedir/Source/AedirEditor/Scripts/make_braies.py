@@ -51,6 +51,7 @@ FRAY_CM, FRAY_OUT_CM = 0.7, 0.12   # the frayed strip under the hem's fold, and 
 HEM_STITCH_CM = 1.0        # the turned hem is sewn down this far over its fold
 BAND_STITCH_CM = 0.3       # the casing the elastic runs in is sewn this far under the band
 CORD_PROXY_CM = 1.2         # how wide the strip the bow's cord is simulated on is
+END_KNOT_CM = 0.5           # how thick the knot tied at each end of the bow's cord is
 SEAM_REACH_CM = 4.0        # the seam distance written for the material is held at this, further off
 TROUSERS = len(argv) > 4 and argv[4] == "trousers"
 WOOL = (74, 63, 52)       # the trousers' wool; the braies are undyed linen
@@ -492,6 +493,7 @@ def string(points, radius=0.32):
     cu.dimensions = "3D"
     cu.bevel_depth = radius
     cu.bevel_resolution = 2
+    cu.use_fill_caps = True
     sp = cu.splines.new("POLY")
     sp.points.add(len(points) - 1)
     for i, p in enumerate(points):
@@ -520,7 +522,20 @@ for side in (1, -1):
     pieces.append(string(loop, 0.32 * (1.05 if TROUSERS else 1.0)))
     tail = [knot + Vector((side * (0.6 + 1.4 * s) + side * 0.6 * math.sin(3 * s), -0.4 - 0.25 * s, -9.0 * BOW * s)) for s in [i / 12 for i in range(13)]]
     pieces.append(string(tail, 0.32 * (1.05 if TROUSERS else 1.0)))
-    cord_lines += [loop, tail]
+    # Each end tied off in a small knot so it does not fray: a rounded lump just short of the cut, a little longer than wide.
+    way = (tail[-1] - tail[-2]).normalized()
+    end_knot = bpy.data.meshes.new("StringEnd")
+    bme = bmesh.new()
+    bmesh.ops.create_uvsphere(bme, u_segments=8, v_segments=6, radius=END_KNOT_CM)
+    bmesh.ops.scale(bme, vec=(1.0, 1.0, 1.35), verts=bme.verts)
+    bmesh.ops.rotate(bme, cent=Vector(), matrix=Vector((0.0, 0.0, 1.0)).rotation_difference(way).to_matrix(), verts=bme.verts)
+    bmesh.ops.translate(bme, vec=tail[-1] - way * END_KNOT_CM * 0.6, verts=bme.verts)
+    bme.to_mesh(end_knot)
+    bme.free()
+    eo = bpy.data.objects.new("StringEnd", end_knot)
+    bpy.context.scene.collection.objects.link(eo)
+    # The strip the cord is simulated on runs on a little past the end, so the knot at it follows whole strip faces.
+    cord_lines += [loop, tail + [tail[-1] + way * END_KNOT_CM * 1.2]]
 knot_mesh = bpy.data.meshes.new("Knot")
 bmk = bmesh.new()
 bmesh.ops.create_uvsphere(bmk, u_segments=10, v_segments=6, radius=0.75 * (0.9 if TROUSERS else 1.0))

@@ -113,6 +113,10 @@ public:
 	// With aedir.CordLog on: how far the bow's cord hangs and swings off where it is skinned, a line every tenth of a second.
 	void LogBraiesCord();
 	FTimerHandle BraiesCordTimer;
+	// For the cord log: each simulated point's way back to the knot over the cord as made (the next point on it) and that
+	// way's length as made, to tell how far the cord has stretched.
+	TArray<int32> BraiesCordWay;
+	TArray<float> BraiesCordMade;
 
 	// The collision mask the body and what it holds share, so its own weapon and fists pass through it.
 	uint8 GetBodyMaskBit() const { return BodyMaskBit; }

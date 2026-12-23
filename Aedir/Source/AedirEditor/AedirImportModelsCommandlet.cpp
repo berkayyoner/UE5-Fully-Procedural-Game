@@ -434,7 +434,7 @@ namespace
 	// A drawstring's bow made cloth: the section of the given material slot (the loops and the hanging ends) is held where
 	// it comes out of the knot and let hang free of its skinned place the further along it is, so the ends swing as the
 	// body moves while the knot stays on the band.
-	int32 MakeCordCloth(const FString& MeshPath, const FString& SlotName, float HoldCm, float ReachCm, float FreeCm, float BendStiffness, float AnimDrive, float KernelCm)
+	int32 MakeCordCloth(const FString& MeshPath, const FString& SlotName, float HoldCm, float ReachCm, float FreeCm, float BendStiffness, float AnimDrive, float KernelCm, int32 Iterations, int32 Substeps, float TetherScale)
 	{
 		USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, *MeshPath);
 		if (!Mesh || !Mesh->GetImportedModel() || Mesh->GetImportedModel()->LODModels.IsEmpty())
@@ -551,6 +551,17 @@ namespace
 					Chaos->AngularVelocityScale = ClothVelocityScale;
 					Chaos->CollisionThickness = 0.3f;
 					Chaos->bUseCCD = true;
+					// Tied to the knot by its length over the cord: no point gets further from it than the cord is long.
+					Chaos->TetherStiffness = { 1.f, 1.f };
+					Chaos->TetherScale = { TetherScale, TetherScale };
+					Chaos->bUseGeodesicDistance = true;
+				}
+				// Short links hanging in a long chain stretch under their own weight unless the solver goes over them often.
+				if (UChaosClothSharedSimConfig* Shared = Cast<UChaosClothSharedSimConfig>(Config.Value))
+				{
+					Shared->IterationCount = Iterations;
+					Shared->MaxIterationCount = FMath::Max(Shared->MaxIterationCount, Iterations * 2);
+					Shared->SubdivisionCount = Substeps;
 				}
 			}
 			// The round cord follows its flat strip through several of the strip's triangles at once, so a twist of the strip
@@ -665,13 +676,16 @@ int32 UAedirImportModelsCommandlet::Main(const FString& Params)
 		return MakeCloth(ClothMesh, Pin, TorsoFrom, Base, Torso, SleeveFrom, Sleeve, Bend, Drive, BackRadius, BackDistance);
 	}
 
-	// -CordCloth=<skeletal mesh path> [-Slot=MedievalBraiesCord -Hold=0.9 -Reach=9 -Free=6 -Bend=0.6 -Drive=0.05 -Kernel=1.5]: the section
-	// of that material slot made cloth, held within Hold cm of the knot, free up to Free cm at Reach cm along and beyond.
+	// -CordCloth=<skeletal mesh path> [-Slot=MedievalBraiesCord -Hold=0.9 -Reach=9 -Free=6 -Bend=0.6 -Drive=0.05 -Kernel=1.5
+	// -Iterations=16 -Substeps=6 -Tether=1]: the section of that material slot made cloth, held within Hold cm of the knot,
+	// free up to Free cm at Reach cm along and beyond, solved Iterations times in Substeps steps a frame, kept within
+	// Tether times its length of the knot.
 	FString CordMesh;
 	if (FParse::Value(*Params, TEXT("CordCloth="), CordMesh))
 	{
 		FString Slot = TEXT("MedievalBraiesCord");
-		float Hold = 0.9f, Reach = 9.f, Free = 6.f, Bend = 0.6f, Drive = 0.05f, Kernel = 1.5f;
+		float Hold = 0.9f, Reach = 9.f, Free = 6.f, Bend = 0.6f, Drive = 0.05f, Kernel = 1.5f, Tether = 1.f;
+		int32 Iterations = 16, Substeps = 6;
 		FParse::Value(*Params, TEXT("Slot="), Slot);
 		FParse::Value(*Params, TEXT("Hold="), Hold);
 		FParse::Value(*Params, TEXT("Reach="), Reach);
@@ -679,7 +693,10 @@ int32 UAedirImportModelsCommandlet::Main(const FString& Params)
 		FParse::Value(*Params, TEXT("Bend="), Bend);
 		FParse::Value(*Params, TEXT("Drive="), Drive);
 		FParse::Value(*Params, TEXT("Kernel="), Kernel);
-		return MakeCordCloth(CordMesh, Slot, Hold, Reach, Free, Bend, Drive, Kernel);
+		FParse::Value(*Params, TEXT("Iterations="), Iterations);
+		FParse::Value(*Params, TEXT("Substeps="), Substeps);
+		FParse::Value(*Params, TEXT("Tether="), Tether);
+		return MakeCordCloth(CordMesh, Slot, Hold, Reach, Free, Bend, Drive, Kernel, Iterations, Substeps, Tether);
 	}
 
 	FString Source;

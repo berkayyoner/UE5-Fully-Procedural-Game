@@ -36,6 +36,7 @@ public class Aedir : ModuleRules
 		{
 			"Sockets",
 			"Chaos",
+			"ClothingSystemRuntimeCommon",
 			"CoreOnline",
 			"RenderCore",
 			"RHI"

@@ -18,6 +18,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "ClothingAsset.h"
 #include "Graphics/AedirScannedMaterial.h"
 #include "Items/AedirCatalogItem.h"
 #include "TimerManager.h"
@@ -358,14 +359,104 @@ void AAedirCreature::LogBraiesCord()
 			}
 		}
 	}
+	// The stretch: along each point's way back to the knot over the cord, how much longer it is now than as made.
+	const UClothingAssetCommon* Cloth = Braies->GetSkeletalMeshAsset() && !Braies->GetSkeletalMeshAsset()->GetMeshClothingAssets().IsEmpty()
+		? Cast<UClothingAssetCommon>(Braies->GetSkeletalMeshAsset()->GetMeshClothingAssets()[0]) : nullptr;
+	const FClothSimulData* Cord = Sim.Find(0);
+	float Stretch = 0.f;
+	float Longest = 0.f;
+	if (Cloth && !Cloth->LodData.IsEmpty() && Cord && Cord->Positions.Num() == Cloth->LodData[0].PhysicalMeshData.Vertices.Num())
+	{
+		const TArray<FVector3f>& Made = Cloth->LodData[0].PhysicalMeshData.Vertices;
+		if (BraiesCordWay.Num() != Made.Num())
+		{
+			// The knot: where the most points crowd within a centimetre; the ways from it over the cord's edges, shortest first.
+			TArray<TArray<int32>> Next;
+			Next.SetNum(Made.Num());
+			const TArray<uint32>& Corners = Cloth->LodData[0].PhysicalMeshData.Indices;
+			for (int32 Corner = 0; Corner + 2 < Corners.Num(); Corner += 3)
+			{
+				for (int32 Side = 0; Side < 3; ++Side)
+				{
+					Next[Corners[Corner + Side]].AddUnique(Corners[Corner + (Side + 1) % 3]);
+					Next[Corners[Corner + (Side + 1) % 3]].AddUnique(Corners[Corner + Side]);
+				}
+			}
+			int32 Crowded = 0;
+			FVector3f Knot = FVector3f::ZeroVector;
+			for (const FVector3f& At : Made)
+			{
+				int32 Near = 0;
+				FVector3f Sum = FVector3f::ZeroVector;
+				for (const FVector3f& Other : Made)
+				{
+					if (FVector3f::DistSquared(At, Other) < 1.f)
+					{
+						++Near;
+						Sum += Other;
+					}
+				}
+				if (Near > Crowded)
+				{
+					Crowded = Near;
+					Knot = Sum / static_cast<float>(Near);
+				}
+			}
+			BraiesCordWay.Init(INDEX_NONE, Made.Num());
+			BraiesCordMade.Init(TNumericLimits<float>::Max(), Made.Num());
+			TArray<bool> Done;
+			Done.Init(false, Made.Num());
+			for (int32 Point = 0; Point < Made.Num(); ++Point)
+			{
+				BraiesCordMade[Point] = FVector3f::Dist(Made[Point], Knot) < 0.9f ? 0.f : BraiesCordMade[Point];
+			}
+			for (int32 Round = 0; Round < Made.Num(); ++Round)
+			{
+				int32 Nearest = INDEX_NONE;
+				for (int32 Point = 0; Point < Made.Num(); ++Point)
+				{
+					Nearest = !Done[Point] && BraiesCordMade[Point] < TNumericLimits<float>::Max() && (Nearest == INDEX_NONE || BraiesCordMade[Point] < BraiesCordMade[Nearest]) ? Point : Nearest;
+				}
+				if (Nearest == INDEX_NONE)
+				{
+					break;
+				}
+				Done[Nearest] = true;
+				for (const int32 Other : Next[Nearest])
+				{
+					const float Way = BraiesCordMade[Nearest] + FVector3f::Dist(Made[Nearest], Made[Other]);
+					if (Way < BraiesCordMade[Other])
+					{
+						BraiesCordMade[Other] = Way;
+						BraiesCordWay[Other] = Nearest;
+					}
+				}
+			}
+		}
+		for (int32 Point = 0; Point < BraiesCordWay.Num(); ++Point)
+		{
+			if (BraiesCordWay[Point] == INDEX_NONE || BraiesCordMade[Point] == TNumericLimits<float>::Max())
+			{
+				continue;
+			}
+			float Now = 0.f;
+			for (int32 At = Point; BraiesCordWay[At] != INDEX_NONE; At = BraiesCordWay[At])
+			{
+				Now += FVector3f::Dist(Cord->Positions[At], Cord->Positions[BraiesCordWay[At]]);
+			}
+			Stretch = FMath::Max(Stretch, Now - BraiesCordMade[Point]);
+			Longest = FMath::Max(Longest, BraiesCordMade[Point]);
+		}
+	}
 	if (Points == 0)
 	{
 		UE_LOG(LogAedir, Display, TEXT("[Cord] no cord simulated (cloth disabled %d, simulation %d)"), Braies->bDisableClothSimulation ? 1 : 0, Braies->GetClothingSimulation() ? 1 : 0);
 		return;
 	}
 	Mean /= Points;
-	UE_LOG(LogAedir, Display, TEXT("[Cord] t %.2f points %d end %s middle %s speed %.0f yaw %.1f"), GetWorld()->GetTimeSeconds(), Points,
-		*Pelvis.InverseTransformPosition(Lowest).ToCompactString(), *Pelvis.InverseTransformPosition(Mean).ToCompactString(), GetVelocity().Size2D(), GetActorRotation().Yaw);
+	UE_LOG(LogAedir, Display, TEXT("[Cord] t %.2f points %d end %s middle %s speed %.0f yaw %.1f stretch %.2f of %.1f cm"), GetWorld()->GetTimeSeconds(), Points,
+		*Pelvis.InverseTransformPosition(Lowest).ToCompactString(), *Pelvis.InverseTransformPosition(Mean).ToCompactString(), GetVelocity().Size2D(), GetActorRotation().Yaw,
+		Stretch, Longest);
 }
 
 void AAedirCreature::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
