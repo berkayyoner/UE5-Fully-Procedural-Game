@@ -478,7 +478,10 @@ float UAedirWoundComponent::GetClotSeconds(EAedirWoundType Type, float Severity)
 	case EAedirWoundType::Cut:
 		return FMath::Lerp(20.f, 80.f, Alpha);
 	case EAedirWoundType::Split:
-		return FMath::Lerp(25.f, 90.f, Alpha);
+	{
+		const FVector2D& Clot = GetDefault<UAedirWoundComponent>()->SplitClotSecondsMinMax;
+		return FMath::Lerp(static_cast<float>(Clot.X), static_cast<float>(Clot.Y), Alpha);
+	}
 	case EAedirWoundType::Puncture:
 		return FMath::Lerp(35.f, 120.f, Alpha);
 	case EAedirWoundType::Bruise:
@@ -518,7 +521,9 @@ float UAedirWoundComponent::ComputeBleedRate(EAedirWoundType Type, float Severit
 		return 0.f;
 	}
 
-	const float BaseRate = (Type == EAedirWoundType::Puncture ? 1.1f : 0.8f) * FMath::Clamp(Severity, 0.f, 1.f);
+	const FVector2D& SplitRate = GetDefault<UAedirWoundComponent>()->SplitBleedPerSecondMinMax;
+	const float BaseRate = Type == EAedirWoundType::Split ? FMath::Lerp(static_cast<float>(SplitRate.X), static_cast<float>(SplitRate.Y), FMath::Clamp(Severity, 0.f, 1.f))
+		: (Type == EAedirWoundType::Puncture ? 1.1f : 0.8f) * FMath::Clamp(Severity, 0.f, 1.f);
 	return BaseRate * (1.f - Age / ClotSeconds);
 }
 
@@ -717,6 +722,17 @@ bool UAedirWoundComponent::IsBoneCrushedAt(FName Bone, const FVector& WorldLocat
 	{
 		return Spot.Reached == EAedirCrush::BoneCrushed && Spot.Bone == ResolvedBone && FVector::Dist(Spot.Offset, Offset) <= Near;
 	});
+}
+
+bool UAedirWoundComponent::IsBoneWornThrough(FName Bone) const
+{
+	const USkeletalMeshComponent* Mesh = GetBodyMesh();
+	if (!Mesh)
+	{
+		return false;
+	}
+	const FName ResolvedBone = WoundResolveBone(Mesh, Bone);
+	return GetBluntWear(ResolvedBone) >= (WoundIsFace(ResolvedBone) ? BoneGivesWearJoules.X : BoneGivesWearJoules.Y);
 }
 
 float UAedirWoundComponent::GetBluntWear(FName Bone) const
@@ -1752,11 +1768,11 @@ void UAedirWoundComponent::UpdateSkinBlood()
 			const float Age = static_cast<float>(FMath::Max(0.0, Now - Wound.StartServerTime));
 			const FTransform Bind = WoundBindPose(Skeleton, WoundResolveBone(Mesh, Wound.Bone));
 			FVector Point = Bind.TransformPosition(Wound.Offset);
-			if (Wound.Type != EAedirWoundType::Bruise)
-			{
-				const FVector Off = Bind.TransformVectorNoScale(Wound.Normal).GetSafeNormal();
-				Point += Off * LiftToSkin(Wound, Point, Off);
-			}
+			// Each on the skin itself: a blow found on the body's collision (a bruise too) lands centimetres off it, and a
+			// bruise drawn round a point that far off the skin barely touches it.
+			const FVector Off = Bind.TransformVectorNoScale(Wound.Normal).GetSafeNormal();
+			const float Lift = LiftToSkin(Wound, Point, Off);
+			Point += Off * Lift;
 			const FAedirWoundVisual* Visual = FindVisual(Wound.Id);
 			// The runs creep down as the wound bleeds, each as far as the old laid-on run went, the way the skin went down
 			// while it ran; the longest tells the material how far from the wound to look for them.
@@ -1802,7 +1818,7 @@ void UAedirWoundComponent::UpdateSkinBlood()
 			Left = bBruise ? Left : 1.f - static_cast<float>(Wound.Washed255) / 255.f;
 			const float Strength = bBruise ? FMath::Lerp(static_cast<float>(BruiseStrengthMinMax.X), static_cast<float>(BruiseStrengthMinMax.Y), FMath::Clamp(Severity, 0.f, 1.f)) * BruiseOpacityScale * Left : FMath::Max(Severity, 0.2f) * Left;
 			How = FLinearColor(Strength, Look, bBruise ? -1.f : RunCm, static_cast<float>(Wound.Id % 17));
-			UE_CLOG(CVarAedirSkinBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Wounds] skin blood %d on %s at %s, radius %.1f, run %.1f cm, strength %.2f, look %.2f"), Slot, *Wound.Bone.ToString(), *Point.ToCompactString(), Where.A, RunCm, Strength, Look);
+			UE_CLOG(CVarAedirSkinBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Wounds] skin blood %d on %s at %s (moved %.1f cm onto the skin), radius %.1f, run %.1f cm, strength %.2f, look %.2f"), Slot, *Wound.Bone.ToString(), *Point.ToCompactString(), Lift, Where.A, RunCm, Strength, Look);
 		}
 		Texels[Slot] = Where;
 		Texels[WoundSkinBloodSlots + Slot] = How;

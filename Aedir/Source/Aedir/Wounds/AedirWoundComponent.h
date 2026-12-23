@@ -343,6 +343,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0", ClampMax="0.9"))
 	float SplitDeepShare = 0.15f;
 
+	// How fast a split bleeds when it opens (blood points a second, of 100), from the mildest to the worst; it slows evenly
+	// to nothing as it clots. Burst skin bleeds a lot at first but soon stops: one split loses a few points in all.
+	// Read from the class defaults.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0"))
+	FVector2D SplitBleedPerSecondMinMax = FVector2D(0.05f, 0.2f);
+
+	// How long a split takes to clot (seconds), from the mildest to the worst; a blow on it opens it again. Read from the
+	// class defaults.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="1"))
+	FVector2D SplitClotSecondsMinMax = FVector2D(15.f, 45.f);
+
+	// Beaten this long (the blunt wear on one bone, joules, waning as it does), the bone of the head (X) or of the trunk
+	// (Y) gives under every blow more: the skull cracks, the ribs break, and each blow on it then hurts past where fists
+	// stop, so a long beating can kill without the bleeding.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0"))
+	FVector2D BoneGivesWearJoules = FVector2D(550.f, 700.f);
+
 	// Server only. A blunt blow struck by someone lands on this place: adds it to the blows before it there, bruises the place
 	// as deep as they have gone together and breaks the bone of a limb under it once they crush it. Says how far the place
 	// has newly come with this blow (EAedirCrush::None when no further).
@@ -350,6 +367,10 @@ public:
 
 	// Whether the place on Bone round WorldLocation (CrushSameSpotCm) has its bone crushed under blows lately.
 	bool IsBoneCrushedAt(FName Bone, const FVector& WorldLocation) const;
+
+	// Whether Bone (the head or the trunk) has been beaten so long, blows anywhere on it together, that its bone gives
+	// under every blow more (BoneGivesWearJoules).
+	bool IsBoneWornThrough(FName Bone) const;
 
 	// Server only: told each time a place newly comes further under blows (the eyes listen for theirs being crushed).
 	FAedirCrushReached OnCrushReached;

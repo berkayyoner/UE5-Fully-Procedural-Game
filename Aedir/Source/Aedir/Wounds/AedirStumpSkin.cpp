@@ -1,11 +1,40 @@
 #include "Wounds/AedirStumpSkin.h"
 
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
+#include "UObject/UObjectIterator.h"
 #include "Wounds/AedirHitchLog.h"
 
 namespace
 {
+	// aedir.StumpSections <mask> [hides]: shows only the stump skin's sections whose bit is set, and with hides 0 draws the
+	// body's own skin round the joint again; to see which part of a stump shows what.
+	FAutoConsoleCommandWithWorldAndArgs AedirStumpSections(TEXT("aedir.StumpSections"), TEXT("aedir.StumpSections <mask> [hides 0/1]: show only the stump skin sections whose bit is set; hides 0 draws the body's hidden skin."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			const int32 Mask = Args.IsValidIndex(0) ? FCString::Atoi(*Args[0]) : -1;
+			for (TObjectIterator<UProceduralMeshComponent> It; It; ++It)
+			{
+				if (It->GetWorld() != World || !It->ComponentTags.Contains(FName(TEXT("AedirStump"))))
+				{
+					continue;
+				}
+				for (int32 Section = 0; Section < It->GetNumSections(); ++Section)
+				{
+					It->SetMeshSectionVisible(Section, (Mask & (1 << Section)) != 0);
+					const UMaterialInterface* Material = It->GetMaterial(Section);
+					UE_LOG(LogTemp, Display, TEXT("[StumpSkin] %s section %d (%s): %s"), *It->GetClass()->GetName(), Section, Material ? *Material->GetName() : TEXT("none"), (Mask & (1 << Section)) ? TEXT("shown") : TEXT("hidden"));
+				}
+				if (Args.IsValidIndex(1))
+				{
+					if (USkeletalMeshComponent* Body = Cast<USkeletalMeshComponent>(It->GetAttachParent()))
+					{
+						Body->SetScalarParameterValueOnMaterials(TEXT("SeverHides"), FCString::Atof(*Args[1]));
+					}
+				}
+			}
+		}));
 	TAutoConsoleVariable<int32> CVarAedirStumpFollow(TEXT("aedir.StumpFollow"), 1, TEXT("The stump's skin follows the body's bones (1), stays as it lay at the cut (0), or follows and logs how far it moved (2)."));
 }
 
