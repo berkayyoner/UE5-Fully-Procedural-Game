@@ -4,6 +4,7 @@
 #include "Combat/AedirCombatTypes.h"
 #include "Components/ActorComponent.h"
 #include "Math/RandomStream.h"
+#include "Wounds/AedirSever.h"
 #include "Wounds/AedirWoundTypes.h"
 #include "AedirWoundComponent.generated.h"
 
@@ -256,6 +257,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="1", ClampMax="3"))
 	float DeepCutWideScale = 1.5f;
 
+	// The flesh inside a deep cut lies under the skin, in the body's shadow: it is given this much light of its own, as a
+	// share of a lit surface's, from night (min) to full day (max), so it reads as red wet flesh and not a black hole.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="2"))
+	FVector2D CutInsideLightMinMax = FVector2D(0.08f, 0.45f);
+
 	// A limb cut off at a joint shows its bone cut with the flesh, standing only this far out of it, on the body and on the
 	// piece.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="5", Units="cm"))
@@ -478,6 +484,10 @@ private:
 	UPROPERTY()
 	TSet<FName> SeveredBones;
 
+	// Where the body's own skin is hidden round each limb cut off, the newest last, at most four (the skin's material
+	// knows four).
+	TArray<FAedirSeverZone> SeverZones;
+
 	// How far in each limb is broken, two bits each in the order of EAedirLimb (see GetBreakLevel).
 	UPROPERTY(Replicated)
 	uint8 BrokenLimbs = 0;
@@ -591,6 +601,10 @@ private:
 	void UpdateOpenCuts();
 	void OpenSkin(bool bOpen);
 	void TellCuts(UMaterialInstanceDynamic* Look, class UTexture2D* Data) const;
+	// Tells the open skins where the body's own skin is hidden round the limbs cut off.
+	void TellSeverZones() const;
+	// The skin on a piece cut off and on its stump is not hidden where the body's own is.
+	void ShowSkinOnPiece(AActor* Piece, FName Bone);
 	// The piece cut off at that bone keeps the cuts it had.
 	void KeepCutsOnPiece(AActor* Piece, FName Bone);
 	// Carries the blood shed since the last update down the skin the way it goes down now.

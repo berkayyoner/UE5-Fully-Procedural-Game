@@ -988,9 +988,25 @@ void UAedirWoundComponent::MulticastSever_Implementation(FName Bone, FVector Pla
 		USkeletalMeshComponent* Body = Character->GetMesh();
 		const FVector Joint = Body->GetBoneLocation(Bone);
 		const FVector TowardBody = (Body->GetBoneLocation(Body->GetParentBone(Bone)) - Joint).GetSafeNormal();
-		if (AActor* Piece = AedirSever::CutLimb(Body, Bone, PlanePoint, PlaneNormal, Push, BoneProudCm))
+		FAedirSeverZone Zone;
+		if (AActor* Piece = AedirSever::CutLimb(Body, Bone, PlanePoint, PlaneNormal, Push, BoneProudCm, &Zone))
 		{
+			// The skin round the joint is hidden on the body, where the stump's own copy of it lies: the skin opens for it.
+			if (Zone.Radius > 0.f)
+			{
+				SeverZones.Add(Zone);
+				while (SeverZones.Num() > 4)
+				{
+					SeverZones.RemoveAt(0);
+				}
+				if (OpenSkins.IsEmpty())
+				{
+					OpenSkin(true);
+				}
+				TellSeverZones();
+			}
 			KeepCutsOnPiece(Piece, Bone);
+			ShowSkinOnPiece(Piece, Bone);
 			// The piece runs from its cut end, which faces back where the body was.
 			FAedirCutPiece& Cut = CutPieces.AddDefaulted_GetRef();
 			Cut.Piece = Piece;
@@ -1037,6 +1053,12 @@ int32 UAedirWoundComponent::RestoreSevered()
 void UAedirWoundComponent::MulticastRestoreSevered_Implementation(const TArray<FName>& Bones)
 {
 	SeveredBones.Reset();
+	SeverZones.Reset();
+	TellSeverZones();
+	if (CutCount == 0 && !OpenSkins.IsEmpty())
+	{
+		OpenSkin(false);
+	}
 	AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
 	if (!Creature)
 	{
@@ -1813,6 +1835,29 @@ void UAedirWoundComponent::TellCuts(UMaterialInstanceDynamic* Look, UTexture2D* 
 	{
 		Look->SetTextureParameterValue(TEXT("Cuts"), Data);
 		Look->SetScalarParameterValue(TEXT("CutCount"), static_cast<float>(CutCount));
+		Look->SetScalarParameterValue(TEXT("CutLight"), FMath::Lerp(CutInsideLightMinMax.X, CutInsideLightMinMax.Y, AAedirWeatherManager::GetDaylight(GetWorld())));
+	}
+}
+
+void UAedirWoundComponent::TellSeverZones() const
+{
+	for (const FAedirOpenSkin& Skin : OpenSkins)
+	{
+		UMaterialInstanceDynamic* Open = Cast<UMaterialInstanceDynamic>(Skin.Open.Get());
+		if (!Open)
+		{
+			continue;
+		}
+		FLinearColor Beyond(0.f, 0.f, 0.f, 0.f);
+		for (int32 Index = 0; Index < 4; ++Index)
+		{
+			const FAedirSeverZone Zone = SeverZones.IsValidIndex(Index) ? SeverZones[Index] : FAedirSeverZone();
+			Open->SetVectorParameterValue(*FString::Printf(TEXT("SeverJoint%d"), Index), FLinearColor(Zone.Joint.X, Zone.Joint.Y, Zone.Joint.Z, Zone.Radius));
+			Open->SetVectorParameterValue(*FString::Printf(TEXT("SeverAxis%d"), Index), FLinearColor(Zone.Axis.X, Zone.Axis.Y, Zone.Axis.Z, Zone.Behind));
+			Beyond.Component(Index) = Zone.Beyond;
+		}
+		Open->SetVectorParameterValue(TEXT("SeverBeyond"), Beyond);
+		Open->SetScalarParameterValue(TEXT("SeverHides"), 1.f);
 	}
 }
 
@@ -1943,6 +1988,7 @@ void UAedirWoundComponent::OpenSkin(bool bOpen)
 			Layer->SetMaterial(Slot, Open);
 		}
 	}
+	TellSeverZones();
 	UE_LOG(LogAedir, Log, TEXT("[Layers] %s's skin opens: %d skins, the muscle under it"), *GetNameSafe(GetOwner()), OpenSkins.Num());
 }
 
@@ -1999,9 +2045,11 @@ void UAedirWoundComponent::UpdateOpenCuts()
 	{
 		return;
 	}
-	if ((Count > 0) != !OpenSkins.IsEmpty())
+	// The skin stays open while a limb is off: its own is hidden round the stump.
+	const bool bOpen = Count > 0 || !SeverZones.IsEmpty();
+	if (bOpen != !OpenSkins.IsEmpty())
 	{
-		OpenSkin(Count > 0);
+		OpenSkin(bOpen);
 	}
 	CutCount = Count;
 	CutTexels = MoveTemp(Texels);
@@ -2074,8 +2122,50 @@ void UAedirWoundComponent::KeepCutsOnPiece(AActor* Piece, FName Bone)
 			Look->CopyParameterOverrides(Worn);
 			TellCuts(Look, Data);
 			Look->SetScalarParameterValue(TEXT("OnPiece"), 1.f);
+			Look->SetScalarParameterValue(TEXT("SeverHides"), 0.f);
 			Look->SetVectorParameterValue(TEXT("PieceAt"), FLinearColor(At.X, At.Y, At.Z, 0.f));
 			Part->SetMaterial(Slot, Look);
+		}
+	}
+}
+
+void UAedirWoundComponent::ShowSkinOnPiece(AActor* Piece, FName Bone)
+{
+	const USkeletalMeshComponent* Mesh = GetBodyMesh();
+	if (!Piece || !Mesh)
+	{
+		return;
+	}
+	// The piece and the stump's copy of the skin round the joint wear the body's open skin, which hides its own skin there:
+	// their copies of it do not.
+	TInlineComponentArray<UMeshComponent*> Parts(Piece);
+	for (USceneComponent* Child : Mesh->GetAttachChildren())
+	{
+		if (UMeshComponent* Left = Cast<UMeshComponent>(Child); Left && AedirSever::IsStumpOf(Left, Bone))
+		{
+			Parts.Add(Left);
+		}
+	}
+	for (UMeshComponent* Part : Parts)
+	{
+		for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+		{
+			UMaterialInstanceDynamic* Worn = Cast<UMaterialInstanceDynamic>(Part->GetMaterial(Slot));
+			if (!Worn)
+			{
+				continue;
+			}
+			if (OpenSkins.ContainsByPredicate([Worn](const FAedirOpenSkin& Skin) { return Skin.Open.Get() == Worn; }))
+			{
+				UMaterialInstanceDynamic* Look = UMaterialInstanceDynamic::Create(Worn->Parent, Part);
+				Look->CopyParameterOverrides(Worn);
+				Look->SetScalarParameterValue(TEXT("SeverHides"), 0.f);
+				Part->SetMaterial(Slot, Look);
+			}
+			else
+			{
+				Worn->SetScalarParameterValue(TEXT("SeverHides"), 0.f);
+			}
 		}
 	}
 }

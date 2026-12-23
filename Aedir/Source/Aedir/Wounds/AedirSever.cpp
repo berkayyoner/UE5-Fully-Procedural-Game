@@ -64,6 +64,10 @@ namespace
 	// Laid double this much further, so no gap opens where the body's own skin bends a little off it.
 	constexpr double SeverCuffOverlapCm = 4.0;
 	constexpr double SeverCuffOverCm = 0.03;
+	// The body's own skin is hidden this much further round what the limb moves in part, so no stretched edge shows.
+	constexpr double SeverHideMarginCm = 1.5;
+	// Skin the limb moves less than this share of stays on the stump whole, past the plane too.
+	constexpr double SeverStumpKeepsShare = 0.4;
 	constexpr double SeverBallParentShare = 0.5;
 	constexpr double SeverLimbLeastShare = 0.04;
 	// The stump's flesh goes back this far under the skin round it, drawn in to this share.
@@ -544,7 +548,7 @@ float AedirSever::GetSeverJoules(FName SeverBone)
 	return BIG_NUMBER;
 }
 
-AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push, float BoneProudCm)
+AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const FVector& PlanePoint, const FVector& PlaneNormal, const FVector& Push, float BoneProudCm, FAedirSeverZone* Zone)
 {
 	UWorld* World = Body ? Body->GetWorld() : nullptr;
 	USkeletalMesh* Asset = Body ? Body->GetSkeletalMeshAsset() : nullptr;
@@ -587,6 +591,95 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 			Layers.Add(Worn);
 		}
 	}
+
+	// The body's own skin round the joint that the limb's bones move only in part: hiding those bones would draw it out to a
+	// point far off. Where it lies in the rest pose, along the limb and round it, is hidden on the body, and the stump wears a
+	// copy of the skin there as it lay.
+	FAedirSeverZone Hidden;
+	{
+		const FReferenceSkeleton& BodySkeleton = Body->GetSkeletalMeshAsset()->GetRefSkeleton();
+		const int32 Root = BodySkeleton.FindBoneIndex(SeverBone);
+		Hidden.Joint = FAnimationRuntime::GetComponentSpaceTransformRefPose(BodySkeleton, Root).GetLocation();
+		// Down the limb: toward the bone below it furthest off (the next joint, not a twist bone at this one).
+		FVector Down = FVector::ZeroVector;
+		for (int32 Bone = Root + 1; Bone < BodySkeleton.GetNum(); ++Bone)
+		{
+			if (BodySkeleton.GetParentIndex(Bone) == Root)
+			{
+				const FVector Toward = FAnimationRuntime::GetComponentSpaceTransformRefPose(BodySkeleton, Bone).GetLocation() - Hidden.Joint;
+				Down = Toward.SizeSquared() > Down.SizeSquared() ? Toward : Down;
+			}
+		}
+		const int32 Parent = BodySkeleton.GetParentIndex(Root);
+		if (Down.SizeSquared() < 1.0 && Parent != INDEX_NONE)
+		{
+			Down = Hidden.Joint - FAnimationRuntime::GetComponentSpaceTransformRefPose(BodySkeleton, Parent).GetLocation();
+		}
+		Hidden.Axis = Down.SizeSquared() < 1.0 ? FVector::UpVector : Down.GetSafeNormal();
+		double Behind = 0.0;
+		double Beyond = 0.0;
+		double Radius = 0.0;
+		for (const USkeletalMeshComponent* Layer : TArray<const USkeletalMeshComponent*>{ Body, FaceMesh })
+		{
+			const USkeletalMesh* LayerAsset = Layer ? Layer->GetSkeletalMeshAsset() : nullptr;
+			const FSkeletalMeshRenderData* LayerRender = LayerAsset ? LayerAsset->GetResourceForRendering() : nullptr;
+			const int32 LayerRoot = LayerAsset ? LayerAsset->GetRefSkeleton().FindBoneIndex(SeverBone) : INDEX_NONE;
+			if (!LayerRender || LayerRender->LODRenderData.IsEmpty() || LayerRoot == INDEX_NONE)
+			{
+				continue;
+			}
+			const FReferenceSkeleton& Skeleton = LayerAsset->GetRefSkeleton();
+			TArray<bool> InLimb;
+			InLimb.Init(false, Skeleton.GetNum());
+			for (int32 Bone = 0; Bone < Skeleton.GetNum(); ++Bone)
+			{
+				InLimb[Bone] = Bone == LayerRoot || (Skeleton.GetParentIndex(Bone) != INDEX_NONE && InLimb[Skeleton.GetParentIndex(Bone)]);
+			}
+			const FSkeletalMeshLODRenderData& Lod = LayerRender->LODRenderData[0];
+			const FSkinWeightVertexBuffer& Weights = Lod.SkinWeightVertexBuffer;
+			for (const FSkelMeshRenderSection& Section : Lod.RenderSections)
+			{
+				for (uint32 Vertex = Section.BaseVertexIndex; Vertex < Section.BaseVertexIndex + Section.NumVertices; ++Vertex)
+				{
+					double Share = 0.0;
+					double All = 0.0;
+					for (uint32 Influence = 0; Influence < Weights.GetMaxBoneInfluences(); ++Influence)
+					{
+						const double Weight = Weights.GetBoneWeight(Vertex, Influence);
+						const int32 Local = Weights.GetBoneIndex(Vertex, Influence);
+						All += Weight;
+						Share += Section.BoneMap.IsValidIndex(Local) && InLimb.IsValidIndex(Section.BoneMap[Local]) && InLimb[Section.BoneMap[Local]] ? Weight : 0.0;
+					}
+					Share = All > 0.0 ? Share / All : 0.0;
+					if (Share <= SeverCuffLeastWeight || Share >= 1.0 - SeverCuffLeastWeight)
+					{
+						continue;
+					}
+					const FVector From = FVector(Lod.StaticVertexBuffers.PositionVertexBuffer.VertexPosition(Vertex)) - Hidden.Joint;
+					const double Along = FVector::DotProduct(From, Hidden.Axis);
+					Behind = FMath::Max(Behind, -Along);
+					Beyond = FMath::Max(Beyond, Along);
+					Radius = FMath::Max(Radius, (From - Hidden.Axis * Along).Size());
+				}
+			}
+		}
+		Hidden.Behind = static_cast<float>(Behind + SeverHideMarginCm);
+		Hidden.Beyond = static_cast<float>(Beyond + SeverHideMarginCm);
+		Hidden.Radius = Radius > 0.0 ? static_cast<float>(Radius + SeverHideMarginCm) : 0.f;
+		UE_LOG(LogAedir, Log, TEXT("[Sever] %s: the body's own skin hidden round the joint, %.1f cm back and %.1f cm on along the limb, %.1f cm round"),
+			*SeverBone.ToString(), Hidden.Behind, Hidden.Beyond, Hidden.Radius);
+		if (Zone)
+		{
+			*Zone = Hidden;
+		}
+	}
+	// Whether a point of the skin in the rest pose lies where the body's own is hidden.
+	const auto InHidden = [&Hidden](const FVector& Rest)
+	{
+		const FVector From = Rest - Hidden.Joint;
+		const double Along = FVector::DotProduct(From, Hidden.Axis);
+		return Hidden.Radius > 0.f && Along > -Hidden.Behind && Along < Hidden.Beyond && (From - Hidden.Axis * Along).SizeSquared() < FMath::Square(Hidden.Radius);
+	};
 
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -847,13 +940,22 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 			To.Tangents.Add(FProcMeshTangent(Turned(Vertex, FVector3f(Static.VertexTangentX(Vertex))), false));
 			return To.Vertices.Add(At);
 		};
-		// Hidden bones are drawn shrunk to a point at the bone they hang from.
-		const FVector DrawnInTo = PieceTransform.InverseTransformPosition(Body->GetBoneLocation(Body->GetParentBone(SeverBone)));
+		// Hidden bones are drawn shrunk to one point carried by the bone they hang from: where that bone carries the rest
+		// pose's origin (by the feet), not at the joint.
+		const FName HangsOn = Body->GetParentBone(SeverBone);
+		const FTransform HangsOnRest = FAnimationRuntime::GetComponentSpaceTransformRefPose(Body->GetSkeletalMeshAsset()->GetRefSkeleton(), Body->GetBoneIndex(HangsOn));
+		const FVector DrawnInTo = PieceTransform.InverseTransformPosition(Body->GetBoneTransform(Body->GetBoneIndex(HangsOn)).TransformPosition(HangsOnRest.InverseTransformPosition(FVector::ZeroVector)));
 		// Where a point of the stump's skin lies: at the cut as the body stands, and further off it drawn in as the body's own is
 		// with the limb's bones hidden, so the one runs into the other.
+		// On the body's own skin, hidden round the joint, the stump's copy lies as the skin stood.
+		const bool bHides = Layer == Body || Layer == FaceMesh;
 		const auto CuffPoint = [&](int32 Vertex)
 		{
 			const FVector Stands(Skinned[Vertex]);
+			if (bHides)
+			{
+				return Stands + Turned(Vertex, FVector3f(Static.VertexTangentZ(Vertex))) * SeverCuffOverCm;
+			}
 			const double Share = LimbShare(Vertex);
 			const double Behind = -FVector::DotProduct(Stands - CutOrigin, CutNormal);
 			const double Own = FMath::SmoothStep(SeverCuffLeastWeight * 2.0, 0.15, Share) * (1.0 - FMath::SmoothStep(SeverCuffMostCm * 0.5, SeverCuffMostCm, Behind));
@@ -862,25 +964,36 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 		int32 LeftOut = 0;
 		FSeverPart Cuff;
 		TMap<int32, int32> CuffRemap;
+		// The body's own skin round the joint that does not go with the limb, or goes with it only in part, stays whole,
+		// wherever the plane runs (under an arm cut off at the shoulder the plane runs down through the side of the chest and
+		// the armpit).
+		FSeverPart CuffWhole;
+		TMap<int32, int32> CuffWholeRemap;
 
 		for (uint32 Triangle = 0; Triangle < Section.NumTriangles; ++Triangle)
 		{
 			const uint32 First = Section.BaseIndex + Triangle * 3;
 			const int32 Corners[3] = { static_cast<int32>(Indices->Get(First)), static_cast<int32>(Indices->Get(First + 1)), static_cast<int32>(Indices->Get(First + 2)) };
 			const bool bOnLimb = IsInLimb(Corners[0]) || IsInLimb(Corners[1]) || IsInLimb(Corners[2]);
-			if (!bMuscle && (LimbShare(Corners[0]) > SeverCuffLeastWeight || LimbShare(Corners[1]) > SeverCuffLeastWeight || LimbShare(Corners[2]) > SeverCuffLeastWeight))
+			const auto RestOf = [&](int32 Vertex) { return FVector(Lod.StaticVertexBuffers.PositionVertexBuffer.VertexPosition(Vertex)); };
+			const bool bCuff = bHides ? InHidden(RestOf(Corners[0])) || InHidden(RestOf(Corners[1])) || InHidden(RestOf(Corners[2]))
+				: LimbShare(Corners[0]) > SeverCuffLeastWeight || LimbShare(Corners[1]) > SeverCuffLeastWeight || LimbShare(Corners[2]) > SeverCuffLeastWeight;
+			if (!bMuscle && bCuff)
 			{
 				bool bNear = true;
 				for (const int32 Corner : Corners)
 				{
 					const int32 Bone = MainBone(Corner);
 					bNear &= (Bone == INDEX_NONE || !Far[Bone]) && GoneShare(Corner) <= SeverCuffLeastWeight
-						&& FVector::DotProduct(FVector(Skinned[Corner]) - CutOrigin, CutNormal) > -(SeverCuffMostCm + SeverCuffOverlapCm);
+						&& (bHides || FVector::DotProduct(FVector(Skinned[Corner]) - CutOrigin, CutNormal) > -(SeverCuffMostCm + SeverCuffOverlapCm));
 				}
+				const bool bStays = bHides && (!bOnLimb || (LimbShare(Corners[0]) < SeverStumpKeepsShare && LimbShare(Corners[1]) < SeverStumpKeepsShare && LimbShare(Corners[2]) < SeverStumpKeepsShare));
+				FSeverPart& Into = bStays ? CuffWhole : Cuff;
+				TMap<int32, int32>& IntoRemap = bStays ? CuffWholeRemap : CuffRemap;
 				for (int32 Index = 0; bNear && Index < 3; ++Index)
 				{
-					int32* Known = CuffRemap.Find(Corners[Index]);
-					Cuff.Triangles.Add(Known ? *Known : CuffRemap.Add(Corners[Index], AddVertex(Cuff, Corners[Index], CuffPoint(Corners[Index]))));
+					int32* Known = IntoRemap.Find(Corners[Index]);
+					Into.Triangles.Add(Known ? *Known : IntoRemap.Add(Corners[Index], AddVertex(Into, Corners[Index], CuffPoint(Corners[Index]))));
 				}
 			}
 			if (!bOnLimb)
@@ -925,15 +1038,22 @@ AActor* AedirSever::CutLimb(USkeletalMeshComponent* Body, FName SeverBone, const
 			Part.AddTo(PieceMuscle, Layer->GetMaterial(Section.MaterialIndex));
 			continue;
 		}
-		if (!Cuff.Triangles.IsEmpty())
+		if (!Cuff.Triangles.IsEmpty() || !CuffWhole.Triangles.IsEmpty())
 		{
 			int32 MaterialIndex = Section.MaterialIndex;
 			if (const FSkeletalMeshLODInfo* LodInfo = LayerAsset->GetLODInfo(0); LodInfo && LodInfo->LODMaterialMap.IsValidIndex(SectionIndex) && LodInfo->LODMaterialMap[SectionIndex] != INDEX_NONE)
 			{
 				MaterialIndex = LodInfo->LODMaterialMap[SectionIndex];
 			}
-			Cuff.Cut(CutOrigin, -CutNormal);
-			Cuffs.Emplace(MoveTemp(Cuff), Layer->GetMaterial(MaterialIndex));
+			if (!Cuff.Triangles.IsEmpty())
+			{
+				Cuff.Cut(CutOrigin, -CutNormal);
+				Cuffs.Emplace(MoveTemp(Cuff), Layer->GetMaterial(MaterialIndex));
+			}
+			if (!CuffWhole.Triangles.IsEmpty())
+			{
+				Cuffs.Emplace(MoveTemp(CuffWhole), Layer->GetMaterial(MaterialIndex));
+			}
 		}
 		if (!Part.Triangles.IsEmpty() || !FarTriangles.IsEmpty())
 		{

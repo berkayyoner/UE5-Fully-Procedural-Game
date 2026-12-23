@@ -70,19 +70,20 @@ class AEDIR_API UAedirBloodSubsystem : public UTickableWorldSubsystem
 public:
 	// The most drops in the air at once; the oldest goes when a new one needs room.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood", meta=(ClampMin="1"))
-	int32 MaxDrops = 700;
+	int32 MaxDrops = 1200;
 
 	// How many drops a cut throws out, back the way the blow came, and a stab.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood")
-	FIntPoint CutDropsMinMax = FIntPoint(100, 150);
+	FIntPoint CutDropsMinMax = FIntPoint(160, 240);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood")
 	FIntPoint PunctureDropsMinMax = FIntPoint(20, 34);
 
-	// Drops of blood are a few millimetres across: each drop of a spray is this big (radius, cm) between the least and the
-	// most, many small and few large (its share of the way up is a random number raised to DropSizeSkew).
+	// Drops thrown by a blow are mostly a millimetre or so across (blood spatter from a blow measures 1 to 4 mm, finer in a
+	// mist): each drop of a spray is this big (radius, cm) between the least and the most, many small and few large (its
+	// share of the way up is a random number raised to DropSizeSkew).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops")
-	FVector2D DropRadiusMinMaxCm = FVector2D(0.08f, 0.26f);
+	FVector2D DropRadiusMinMaxCm = FVector2D(0.03f, 0.14f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops", meta=(ClampMin="1"))
 	float DropSizeSkew = 2.5f;
@@ -92,7 +93,7 @@ public:
 	float LargeDropShare = 0.06f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops")
-	FVector2D LargeDropRadiusMinMaxCm = FVector2D(0.32f, 0.5f);
+	FVector2D LargeDropRadiusMinMaxCm = FVector2D(0.18f, 0.3f);
 
 	// A drop told only its size share (0 to 1) is this big at the least and at the most (radius, cm).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops")
@@ -101,10 +102,10 @@ public:
 	// The fine mist a blow throws with its drops: this many specks per spray at full force, this big (radius, cm), hanging
 	// this long (s), slowed by the air this much (share of their speed lost each second). The mist alone is see-through.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Mist")
-	FIntPoint MistSpecksMinMax = FIntPoint(40, 90);
+	FIntPoint MistSpecksMinMax = FIntPoint(120, 220);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Mist")
-	FVector2D MistRadiusMinMaxCm = FVector2D(0.025f, 0.06f);
+	FVector2D MistRadiusMinMaxCm = FVector2D(0.008f, 0.02f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Mist")
 	FVector2D MistLifeMinMaxSeconds = FVector2D(0.2f, 0.55f);
@@ -112,16 +113,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Mist", meta=(ClampMin="0"))
 	float MistDragPerSecond = 5.f;
 
-	// How a drop is drawn in the air: back along its way as far as it goes in this long (s), its pointed tail this long against
-	// its radius when it hardly moves, at most this many times its radius in all.
+	// How a drop is drawn in the air: a drop in flight is round, seen drawn out only as the eye or a camera blurs it, back
+	// along its way as far as it goes in this long (s); its short tail this long against its radius when it hardly moves, at
+	// most this many times its radius in all.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops", meta=(ClampMin="0"))
-	float DropStretchSeconds = 0.01f;
+	float DropStretchSeconds = 0.002f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops", meta=(ClampMin="0"))
-	float DropTailShare = 1.4f;
+	float DropTailShare = 1.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops", meta=(ClampMin="1"))
-	float DropMostStretch = 7.f;
+	float DropMostStretch = 3.f;
 
 	// A drop that has not landed by then is gone (s); the air slows a drop this much (share of its speed each second).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops", meta=(ClampMin="0.1"))
@@ -182,9 +184,13 @@ public:
 	UPROPERTY(EditAnywhere, Category="Aedir|Blood", meta=(ClampMin="0.05", ClampMax="1"))
 	float SpraySpeedShare = 0.35f;
 
-	// How far to the sides of their way the drops of a spray go (degrees).
+	// How far to the sides of their way the drops of a spray go (degrees), and how wide they fan out across the way the blow
+	// went and the skin faced (degrees to either side): a spray leaves a cut as a flat fan, not a bundle.
 	UPROPERTY(EditAnywhere, Category="Aedir|Blood", meta=(ClampMin="0", ClampMax="60"))
-	float SprayConeDegrees = 11.f;
+	float SprayConeDegrees = 8.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood", meta=(ClampMin="0", ClampMax="80"))
+	float SprayFanDegrees = 35.f;
 
 	// A spray leaves over this long (s), not all in one moment: SprayFromWeaponShare of its drops off the weapon, the fist or
 	// the thing that struck, along SprayWeaponSpreadCm of it to either side of where it struck, the rest out of the wound.
@@ -209,7 +215,7 @@ public:
 	float BurstConeDegrees = 35.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Burst")
-	FVector2D BurstDropRadiusMinMaxCm = FVector2D(0.06f, 0.15f);
+	FVector2D BurstDropRadiusMinMaxCm = FVector2D(0.03f, 0.1f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Burst")
 	FVector2D BurstLifeMinMaxSeconds = FVector2D(0.12f, 0.3f);

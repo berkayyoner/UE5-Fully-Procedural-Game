@@ -388,6 +388,14 @@ void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Di
 	const float MaxSpeed = bCut ? BloodCutSpeedMax : BloodPunctureSpeedMax;
 	const float SeverityScale = FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, Share) * SpraySpeedShare * Thrust;
 	const float ConeHalfAngleRad = FMath::DegreesToRadians(SprayConeDegrees);
+	// The fan turns about the line across both the way the blow went and the way the skin faced; with the two the same, about
+	// the level line across the way.
+	FVector FanAxis = FVector::CrossProduct(SprayDirection, Off);
+	if (FanAxis.SizeSquared() < 0.01)
+	{
+		FanAxis = FVector::CrossProduct(SprayDirection, FVector::UpVector);
+	}
+	FanAxis = FanAxis.SizeSquared() < 0.01 ? FVector::ForwardVector : FanAxis.GetSafeNormal();
 
 	int32 OffStriker = 0;
 	int32 Large = 0;
@@ -396,7 +404,8 @@ void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Di
 		const bool bMist = Index >= DropCount;
 		const bool bLarge = !bMist && Random.FRand() < LargeDropShare;
 		// The mist goes wider and slower than the drops, a fine cloud round them.
-		const FVector DropDirection = Random.VRandCone(SprayDirection, ConeHalfAngleRad * (bMist ? 2.f : 1.f));
+		const FVector Fanned = SprayDirection.RotateAngleAxis(Random.FRandRange(-SprayFanDegrees, SprayFanDegrees), FanAxis);
+		const FVector DropDirection = Random.VRandCone(Fanned, ConeHalfAngleRad * (bMist ? 2.f : 1.f));
 		const float Speed = static_cast<float>(Random.FRandRange(MinSpeed, MaxSpeed)) * SeverityScale * (bLarge ? BloodLargeDropSpeedShare : 1.f);
 		FAedirSprayDrop& Drop = Waiting.AddDefaulted_GetRef();
 		Drop.At = Now + Random.FRandRange(0.f, FMath::Max(SprayOverSeconds, 0.f));
