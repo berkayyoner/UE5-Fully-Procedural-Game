@@ -8,9 +8,6 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Brushes/SlateColorBrush.h"
-#include "Brushes/SlateRoundedBoxBrush.h"
-#include "Brushes/SlateNoResource.h"
-#include "Widgets/Images/SImage.h"
 #include "Settings/AedirSettingsSubsystem.h"
 #include "InputCoreTypes.h"
 #include "Input/Events.h"
@@ -19,65 +16,23 @@
 #include "Travel/AedirTravelSubsystem.h"
 #include "UI/AedirJournalSubsystem.h"
 #include "UI/AedirUIStyle.h"
+#include "UI/SAedirSettingNumber.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
-#include "Widgets/Input/SSlider.h"
 #include "Widgets/Layout/SBox.h"
 
 namespace
 {
 	constexpr float PauseOptionValueWidth = 130.f;
-	// A volume bar is this wide, its percentage beside it this wide.
-	constexpr float PauseSliderWidth = 220.f;
-	constexpr float PauseSliderValueWidth = 52.f;
-	// The bar: a dark groove with a thin worn-brass rim, filled with brass up to the value, faint notches at the quarters,
-	// and a round ivory knob ringed in dark metal.
-	constexpr float PauseSliderHeight = 22.f;
-	constexpr float PauseSliderGrooveHeight = 8.f;
-	constexpr float PauseSliderKnobSize = 16.f;
-	constexpr float PauseSliderNotchHeight = 12.f;
-	const FLinearColor PauseSliderGroove(0.03f, 0.028f, 0.024f, 0.85f);
-	const FLinearColor PauseSliderRim(0.56f, 0.47f, 0.31f, 0.75f);
-	const FLinearColor PauseSliderFill(0.80f, 0.63f, 0.33f, 1.f);
-	const FLinearColor PauseSliderNotch(0.56f, 0.47f, 0.31f, 0.45f);
-	const FLinearColor PauseSliderKnobRing(0.12f, 0.10f, 0.07f, 1.f);
-	const FSlateBrush& PauseSliderGrooveBrush()
-	{
-		static const FSlateRoundedBoxBrush Brush(PauseSliderGroove, PauseSliderGrooveHeight * 0.5f, PauseSliderRim, 1.f);
-		return Brush;
-	}
-	const FSlateBrush& PauseSliderFillBrush()
-	{
-		static const FSlateRoundedBoxBrush Brush(FLinearColor::White, PauseSliderGrooveHeight * 0.5f);
-		return Brush;
-	}
-	const FSlateBrush& PauseSliderNotchBrush()
-	{
-		static const FSlateColorBrush Brush(FLinearColor::White);
-		return Brush;
-	}
-	const FSliderStyle& PauseSliderStyle()
-	{
-		static FSliderStyle Style = []()
-		{
-			FSliderStyle Made = FCoreStyle::Get().GetWidgetStyle<FSliderStyle>("Slider");
-			// The slider itself draws only the knob; the groove and its fill are drawn under it.
-			Made.SetBarThickness(0.f);
-			const FSlateNoResource None;
-			Made.SetNormalBarImage(None);
-			Made.SetHoveredBarImage(None);
-			Made.SetDisabledBarImage(None);
-			FSlateRoundedBoxBrush Knob(FLinearColor::White, PauseSliderKnobSize * 0.5f, PauseSliderKnobRing, 2.f, FVector2D(PauseSliderKnobSize, PauseSliderKnobSize));
-			Made.SetNormalThumbImage(Knob);
-			Made.SetHoveredThumbImage(Knob);
-			Made.SetDisabledThumbImage(Knob);
-			return Made;
-		}();
-		return Style;
-	}
+	// The bars of a settings page's number lines are as long as the list leaves beside its longest number line's name,
+	// within these lengths; Fixed is the marker, the paddings, the typed box and the unit beside the bar.
+	constexpr float PauseNumberBarMin = 90.f;
+	constexpr float PauseNumberBarMax = 220.f;
+	constexpr float PauseNumberBarFixed = 30.f + 20.f + 108.f + 16.f;
+	constexpr float PauseNumberListFallback = 480.f;
 	const TCHAR* const PauseTabNames[] = { TEXT("OPTIONS"), TEXT("JOURNAL") };
 	constexpr float PauseRowFontSize = 18.f;
 	constexpr float PauseSaveRowFontSize = 15.f;
@@ -426,8 +381,8 @@ void SAedirPauseMenu::ToggleDropDown(int32 OptionIndex)
 {
 	const UAedirSettingsSubsystem* Settings = PauseGetSettings(World.Get());
 	const FAedirSettingOption* Option = Settings ? Settings->GetOption(OptionIndex) : nullptr;
-	OpenDropDown = Option && OpenDropDown != OptionIndex ? OptionIndex : INDEX_NONE;
-	DropDownCursor = Option ? FMath::Max(Option->Read(), 0) : 0;
+	OpenDropDown = Option && !Option->bNumber && OpenDropDown != OptionIndex ? OptionIndex : INDEX_NONE;
+	DropDownCursor = OpenDropDown != INDEX_NONE ? FMath::Max(Option->Read(), 0) : 0;
 	RefreshView(true);
 }
 
@@ -479,99 +434,49 @@ TSharedRef<SWidget> SAedirPauseMenu::MakeOptionControl(int32 RowIndex, int32 Opt
 
 	const UAedirSettingsSubsystem* Settings = PauseGetSettings(World.Get());
 	const FAedirSettingOption* Option = Settings ? Settings->GetOption(OptionIndex) : nullptr;
-	const FText ValueText = FText::FromString(Settings ? Settings->GetValueText(OptionIndex) : FString());
+	// A line of any number in a range: the shared bar and typed box.
+	if (Option && Option->bNumber)
+	{
+		return SNew(SAedirSettingNumber)
+			.Range(Option->Range)
+			.Value([this, OptionIndex]()
+			{
+				const UAedirSettingsSubsystem* Now = PauseGetSettings(World.Get());
+				return Now ? Now->GetNumber(OptionIndex) : 0.f;
+			})
+			.OnValueChanged([this, RowIndex, OptionIndex](float NewValue)
+			{
+				SelectedRow = RowIndex;
+				OpenDropDown = INDEX_NONE;
+				if (UAedirSettingsSubsystem* Now = PauseGetSettings(World.Get()))
+				{
+					Now->SetNumber(OptionIndex, NewValue);
+				}
+			})
+			.BarWidth(NumberBarWidth)
+			.TextColor([this, RowIndex]() { return GetRowTextColor(RowIndex); })
+			.IsHighlighted([this, RowIndex]() { return SelectedRow == RowIndex; })
+			.FocusAfterTyping(AsShared())
+			.LogName(Option->Name)
+			.IsEnabled_Lambda([this, OptionIndex]()
+			{
+				const UAedirSettingsSubsystem* Now = PauseGetSettings(World.Get());
+				const FAedirSettingOption* Line = Now ? Now->GetOption(OptionIndex) : nullptr;
+				return Line && (!Line->Enabled || Line->Enabled());
+			});
+	}
+
+	// The value is read every frame, so a line changed by another one (a preset) shows its new value at once.
 	const TSharedRef<SWidget> Value = SNew(STextBlock)
-		.Text(ValueText)
+		.Text_Lambda([this, OptionIndex]()
+		{
+			const UAedirSettingsSubsystem* Now = PauseGetSettings(World.Get());
+			return FText::FromString(Now ? Now->GetValueText(OptionIndex) : FString());
+		})
 		.Font(LightFont(FMath::Max(12.f, PauseRowFontSize - 2.f)))
 		.ColorAndOpacity_Lambda([this, RowIndex]() { return FSlateColor(WithAlpha(GetRowTextColor(RowIndex), 0.85f)); })
 		.ShadowOffset(FVector2D(1.f, 1.f))
 		.ShadowColorAndOpacity(FLinearColor(0.f, 0.f, 0.f, 0.7f));
-
-	// A volume and the like: a bar dragged left and right, its value written beside it.
-	if (Option && Option->bSlider && Option->Values.Num() > 1)
-	{
-		const int32 Steps = Option->Values.Num() - 1;
-		const auto Share = [this, OptionIndex, Steps]()
-		{
-			const UAedirSettingsSubsystem* Now = PauseGetSettings(World.Get());
-			const FAedirSettingOption* Line = Now ? Now->GetOption(OptionIndex) : nullptr;
-			return Line ? FMath::Max(Line->Read(), 0) / static_cast<float>(Steps) : 0.f;
-		};
-		// The knob's middle runs from half a knob in from one end to half a knob in from the other; the fill follows it.
-		const float Travel = PauseSliderWidth - PauseSliderKnobSize;
-		TSharedRef<SOverlay> Groove = SNew(SOverlay)
-			+ SOverlay::Slot().VAlign(VAlign_Center)
-			[
-				SNew(SBox).HeightOverride(PauseSliderGrooveHeight)
-				[
-					SNew(SImage).Image(&PauseSliderGrooveBrush())
-				]
-			]
-			+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(FMargin(1.f, 0.f))
-			[
-				SNew(SBox)
-				.HeightOverride(PauseSliderGrooveHeight - 2.f)
-				.WidthOverride_Lambda([Share, Travel]() { return FOptionalSize(FMath::Max(PauseSliderKnobSize * 0.5f + Share() * Travel - 1.f, 0.f)); })
-				[
-					SNew(SImage)
-					.Image(&PauseSliderFillBrush())
-					.ColorAndOpacity_Lambda([this, RowIndex]() { return FSlateColor(FLinearColor::LerpUsingHSV(PauseSliderFill, IvoryBright, (SelectedRow == RowIndex) ? 0.25f : 0.f)); })
-				]
-			];
-		for (int32 Quarter = 1; Quarter < 4; ++Quarter)
-		{
-			Groove->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(FMargin(PauseSliderKnobSize * 0.5f + Travel * Quarter / 4.f, 0.f, 0.f, 0.f))
-			[
-				SNew(SBox).WidthOverride(1.f).HeightOverride(PauseSliderNotchHeight)
-				[
-					SNew(SImage).Image(&PauseSliderNotchBrush()).ColorAndOpacity(PauseSliderNotch)
-				]
-			];
-		}
-		Groove->AddSlot()
-			[
-					SNew(SSlider)
-					.Style(&PauseSliderStyle())
-					.IndentHandle(true)
-					.Value_Lambda(Share)
-					.StepSize(1.f / Steps)
-					.SliderHandleColor_Lambda([this, RowIndex]() { return FSlateColor((SelectedRow == RowIndex) ? IvoryBright : FLinearColor::LerpUsingHSV(IvoryBright, PauseSliderFill, 0.35f)); })
-					.OnValueChanged_Lambda([this, OptionIndex, Steps](float NewValue)
-					{
-						UAedirSettingsSubsystem* Now = PauseGetSettings(World.Get());
-						const FAedirSettingOption* Line = Now ? Now->GetOption(OptionIndex) : nullptr;
-						const int32 ValueIndex = FMath::Clamp(FMath::RoundToInt(NewValue * Steps), 0, Steps);
-						if (Line && Line->Read() != ValueIndex)
-						{
-							Now->SetOptionValue(OptionIndex, ValueIndex);
-						}
-					})
-			];
-		return SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-			[
-				SNew(SBox).WidthOverride(PauseSliderWidth).HeightOverride(PauseSliderHeight)
-				[
-					Groove
-				]
-			]
-			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(10.f, 0.f, 0.f, 0.f))
-			[
-				SNew(SBox).MinDesiredWidth(PauseSliderValueWidth).HAlign(HAlign_Right)
-				[
-					SNew(STextBlock)
-					.Text_Lambda([this, OptionIndex]()
-					{
-						const UAedirSettingsSubsystem* Now = PauseGetSettings(World.Get());
-						return FText::FromString(Now ? Now->GetValueText(OptionIndex) : FString());
-					})
-					.Font(LightFont(FMath::Max(12.f, PauseRowFontSize - 2.f)))
-					.ColorAndOpacity_Lambda([this, RowIndex]() { return FSlateColor(WithAlpha(GetRowTextColor(RowIndex), 0.85f)); })
-					.ShadowOffset(FVector2D(1.f, 1.f))
-					.ShadowColorAndOpacity(FLinearColor(0.f, 0.f, 0.f, 0.7f))
-				]
-			];
-	}
 
 	if (Option && Option->Values.Num() == 2)
 	{
@@ -823,7 +728,9 @@ TArray<FAedirMenuRow> SAedirPauseMenu::BuildRows() const
 			for (const int32 OptionIndex : Settings->GetPageOptions(PauseGetSettingsPage(Page)))
 			{
 				const FAedirSettingOption* Option = Settings->GetOption(OptionIndex);
-				Result.Add(PauseMakeRow(*Option->Name, static_cast<EPauseAction>(static_cast<int32>(EPauseAction::FirstOptionRow) + OptionIndex), Settings->GetValueText(OptionIndex)));
+				// The value is drawn by the line's own control, which follows it live; leaving it out of the row keeps a bar
+				// being dragged or a box being typed in from being rebuilt under the cursor.
+				Result.Add(PauseMakeRow(*Option->Name, static_cast<EPauseAction>(static_cast<int32>(EPauseAction::FirstOptionRow) + OptionIndex)));
 				// A line that cannot be changed now (its upscaler does it, or this machine lacks it) is shown dimmed.
 				Result.Last().bDimmed = Option->Enabled && !Option->Enabled();
 			}
@@ -892,6 +799,11 @@ TArray<FAedirMenuLine> SAedirPauseMenu::BuildDetailLines(const TArray<FAedirMenu
 		{
 			PauseAddHeader(Result, Option->Name);
 			PauseAddLine(Result, EAedirMenuLineKind::Body, Option->Description);
+			if (Option->bNumber)
+			{
+				PauseAddLine(Result, EAedirMenuLineKind::Dim, FString::Printf(TEXT("Drag the bar, press left and right, or type a number from %s to %s in the box."),
+					*Option->Range.FormatText(Option->Range.Min), *Option->Range.FormatText(Option->Range.Max)));
+			}
 			PauseAddLine(Result, EAedirMenuLineKind::Dim, TEXT("Applies at once and is kept for the next start."));
 		}
 		return Result;
@@ -1021,6 +933,23 @@ void SAedirPauseMenu::RebuildList()
 	const bool bSaveList = CurrentTab == static_cast<int32>(EAedirPauseTab::Options) && (Page == EAedirPausePage::SaveList || Page == EAedirPausePage::LoadList);
 	const FSlateFontInfo RowFont = AedirUIStyle::LightFont(bSaveList ? PauseSaveRowFontSize : PauseRowFontSize, 20);
 	const float RowGap = bSaveList ? 2.f : 5.f;
+
+	// One bar length for the whole page, so its bars line up and the longest number line's name stays whole.
+	if (IsOptionPage())
+	{
+		const UAedirSettingsSubsystem* Settings = PauseGetSettings(World.Get());
+		float LongestName = 0.f;
+		for (const FAedirMenuRow& Row : Rows)
+		{
+			const FAedirSettingOption* Option = Settings ? Settings->GetOption(Row.Index - static_cast<int32>(EPauseAction::FirstOptionRow)) : nullptr;
+			if (Option && Option->bNumber)
+			{
+				LongestName = FMath::Max(LongestName, AedirUIStyle::MeasureText(Row.Name, RowFont).X);
+			}
+		}
+		const float ListWidth = ListBox->GetTickSpaceGeometry().GetLocalSize().X;
+		NumberBarWidth = FMath::Clamp((ListWidth > 0.f ? ListWidth : PauseNumberListFallback) - LongestName - PauseNumberBarFixed, PauseNumberBarMin, PauseNumberBarMax);
+	}
 
 	for (int32 Index = 0; Index < Rows.Num(); ++Index)
 	{
@@ -1177,9 +1106,9 @@ void SAedirPauseMenu::Activate(int32 Action)
 		const int32 OptionIndex = Action - static_cast<int32>(EPauseAction::FirstOptionRow);
 		const UAedirSettingsSubsystem* Settings = PauseGetSettings(World.Get());
 		const FAedirSettingOption* Option = Settings ? Settings->GetOption(OptionIndex) : nullptr;
-		if (Option && Option->bSlider)
+		if (Option && Option->bNumber)
 		{
-			// A bar is dragged, or stepped with left and right; a click on the line opens nothing.
+			// A bar is dragged, or stepped with left and right, and its box typed in; a click on the line opens nothing.
 			OpenDropDown = INDEX_NONE;
 		}
 		else if (Option && Option->Values.Num() > 2)

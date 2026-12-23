@@ -112,6 +112,8 @@ private:
 	int32 CurrentTab = 0;
 	EAedirPausePage Page = EAedirPausePage::Main;
 	int32 SelectedRow = 0;
+	// Length of the bars of the number lines on the open settings page, worked out when its rows are built.
+	float NumberBarWidth = 0.f;
 	TArray<FAedirMenuRow> Rows;
 	TArray<FAedirMenuLine> Lines;
 	TArray<TSharedPtr<SWidget>> RowWidgets;

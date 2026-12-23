@@ -25,21 +25,22 @@ namespace
 	const TCHAR* const SettingsPresetKey = TEXT("GraphicsPreset");
 	constexpr int32 SettingsPresetCustom = 4;
 
-	// The lines of the graphics page a preset sets on top of the quality groups, as a value for each of Low, Medium, High and Epic.
+	// The lines of the graphics page a preset sets on top of the quality groups, as a value for each of Low, Medium, High and Epic:
+	// the place in the list for a line of fixed values, the number itself for a number line.
 	struct FSettingsPresetLine
 	{
 		const TCHAR* Key;
-		int32 Values[SettingsPresetCustom];
+		float Values[SettingsPresetCustom];
 	};
 	const FSettingsPresetLine SettingsPresetLines[] = {
 		{ TEXT("VirtualShadows"), { 0, 0, 1, 1 } },
-		{ TEXT("ShadowResolution"), { 1, 2, 2, 3 } },
+		{ TEXT("ShadowResolution"), { 1024, 2048, 2048, 4096 } },
 		{ TEXT("ContactShadows"), { 0, 0, 1, 1 } },
 		{ TEXT("VolumetricFog"), { 0, 1, 1, 1 } },
 		{ TEXT("MotionBlur"), { 0, 2, 3, 4 } },
 		{ TEXT("DepthOfField"), { 0, 2, 3, 4 } },
 		{ TEXT("Bloom"), { 1, 2, 3, 4 } },
-		{ TEXT("Anisotropy"), { 2, 3, 4, 4 } },
+		{ TEXT("Anisotropy"), { 4, 8, 16, 16 } },
 		{ TEXT("GrassShadows"), { 0, 1, 2, 3 } },
 		{ TEXT("GrassDistance"), { 0, 1, 2, 3 } },
 		{ TEXT("ClothPhysics"), { 0, 1, 1, 1 } },
@@ -68,6 +69,41 @@ namespace
 		}
 		return Values;
 	}
+
+	TAutoConsoleVariable<int32> CVarSettingsLog(
+		TEXT("aedir.SettingsLog"),
+		0,
+		TEXT("1 logs every settings change as [Settings] lines, and the screen place of each number row's bar and box as [SettingsRow] lines."),
+		ECVF_Default);
+
+	// A share shown in percent, on whole percents, five a key press.
+	FAedirSettingRange SettingsPercentRange(float Min, float Max, float StepPercent = 1.f, float KeyStepPercent = 5.f)
+	{
+		FAedirSettingRange Range;
+		Range.Min = Min;
+		Range.Max = Max;
+		Range.Step = StepPercent / 100.f;
+		Range.KeyStep = KeyStepPercent / 100.f;
+		Range.DisplayScale = 100.f;
+		Range.Unit = TEXT("%");
+		return Range;
+	}
+
+	FAedirSettingRange SettingsRange(float Min, float Max, float Step, float KeyStep, int32 Decimals = 0, const TCHAR* Unit = TEXT(""), const TCHAR* ZeroLabel = TEXT(""))
+	{
+		FAedirSettingRange Range;
+		Range.Min = Min;
+		Range.Max = Max;
+		Range.Step = Step;
+		Range.KeyStep = KeyStep;
+		Range.Decimals = Decimals;
+		Range.Unit = Unit;
+		Range.ZeroLabel = ZeroLabel;
+		return Range;
+	}
+
+	// The gamma the tonemapper uses while its variable is 0, its own default curve.
+	constexpr float SettingsDefaultGamma = 2.2f;
 
 	UGameUserSettings* SettingsGetUser()
 	{
@@ -133,6 +169,79 @@ namespace
 	}
 }
 
+float FAedirSettingRange::Clamp(float Value) const
+{
+	float Result = FMath::Clamp(Value, Min, Max);
+	if (Step > 0.f)
+	{
+		Result = FMath::Clamp(Min + FMath::RoundToFloat((Result - Min) / Step) * Step, Min, Max);
+	}
+	return Result;
+}
+
+FString FAedirSettingRange::FormatNumber(float Value) const
+{
+	// Rounded away from -0 so a value at zero never reads "-0".
+	const float Shown = Value * DisplayScale;
+	return FString::Printf(TEXT("%.*f"), Decimals, FMath::Abs(Shown) < 0.5f * FMath::Pow(10.f, -static_cast<float>(Decimals)) ? 0.f : Shown);
+}
+
+FString FAedirSettingRange::FormatText(float Value) const
+{
+	if (!ZeroLabel.IsEmpty() && FMath::IsNearlyZero(Value))
+	{
+		return ZeroLabel;
+	}
+	return FormatNumber(Value) + Unit;
+}
+
+bool FAedirSettingRange::Parse(const FString& Text, float& OutValue) const
+{
+	const FString Trimmed = Text.TrimStartAndEnd();
+	if (!ZeroLabel.IsEmpty() && Trimmed.Equals(ZeroLabel, ESearchCase::IgnoreCase))
+	{
+		OutValue = 0.f;
+		return true;
+	}
+
+	// Digits, a sign and one decimal mark; a comma counts as the decimal mark when there is no point and the number has decimals.
+	const bool bCommaIsDecimal = Decimals > 0 && !Trimmed.Contains(TEXT("."));
+	FString Digits;
+	bool bAnyDigit = false;
+	for (const TCHAR Char : Trimmed)
+	{
+		if (FChar::IsDigit(Char))
+		{
+			Digits.AppendChar(Char);
+			bAnyDigit = true;
+		}
+		else if (Char == TCHAR('.') || (Char == TCHAR('-') && Digits.IsEmpty()))
+		{
+			Digits.AppendChar(Char);
+		}
+		else if (Char == TCHAR(',') && bCommaIsDecimal)
+		{
+			Digits.AppendChar(TCHAR('.'));
+		}
+	}
+	if (!bAnyDigit)
+	{
+		return false;
+	}
+	OutValue = FCString::Atof(*Digits) / (DisplayScale != 0.f ? DisplayScale : 1.f);
+	return true;
+}
+
+float FAedirSettingRange::ToShare(float Value) const
+{
+	return Max > Min ? (FMath::Clamp(Value, Min, Max) - Min) / (Max - Min) : 0.f;
+}
+
+float FAedirSettingRange::FromShare(float Share) const
+{
+	return Clamp(Min + FMath::Clamp(Share, 0.f, 1.f) * (Max - Min));
+}
+
 FAedirGameplaySettings& UAedirSettingsSubsystem::GetValues()
 {
 	static FAedirGameplaySettings Values;
@@ -153,6 +262,7 @@ void UAedirSettingsSubsystem::BuildOptions()
 	BuildPresetOption();
 	BuildDisplayOptions();
 	BuildQualityOptions();
+	BuildNISOptions();
 	BuildAudioOptions();
 	BuildGameplayOptions();
 }
@@ -185,18 +295,50 @@ void UAedirSettingsSubsystem::AddCVar(const TCHAR* Key, const TCHAR* Name, const
 		[Variable, Values](int32 Index) { Variable->Set(Values[Index], ECVF_SetByCode); });
 }
 
-void UAedirSettingsSubsystem::AddFloat(EAedirSettingsPage Page, const TCHAR* Key, const TCHAR* Name, const TCHAR* Description, TArray<FString> Labels, TArray<float> Values, float* Target)
-{
-	AddChoice(Page, Key, Name, Description, MoveTemp(Labels),
-		[Target, Values]() { return SettingsNearestIndex(Values, *Target); },
-		[Target, Values](int32 Index) { *Target = Values[Index]; });
-}
-
 void UAedirSettingsSubsystem::AddBool(EAedirSettingsPage Page, const TCHAR* Key, const TCHAR* Name, const TCHAR* Description, bool* Target)
 {
 	AddChoice(Page, Key, Name, Description, SettingsOffOn,
 		[Target]() { return *Target ? 1 : 0; },
 		[Target](int32 Index) { *Target = Index != 0; });
+}
+
+void UAedirSettingsSubsystem::AddNumber(EAedirSettingsPage Page, const TCHAR* Key, const TCHAR* Name, const TCHAR* Description, const FAedirSettingRange& Range, TFunction<float()> Read, TFunction<void(float)> Apply, TArray<FString> LegacyNames, TArray<float> LegacyValues)
+{
+	FAedirSettingOption Option;
+	Option.Page = Page;
+	Option.Key = Key;
+	Option.Name = Name;
+	Option.Description = Description;
+	Option.bNumber = true;
+	Option.Range = Range;
+	Option.ReadNumber = MoveTemp(Read);
+	Option.ApplyNumber = MoveTemp(Apply);
+	Option.LegacyNames = MoveTemp(LegacyNames);
+	Option.LegacyValues = MoveTemp(LegacyValues);
+	Options.Add(MoveTemp(Option));
+}
+
+void UAedirSettingsSubsystem::AddCVarNumber(const TCHAR* Key, const TCHAR* Name, const TCHAR* Description, const TCHAR* CVarName, const FAedirSettingRange& Range, TArray<FString> LegacyNames, TArray<float> LegacyValues)
+{
+	// A variable that this engine build does not have gets no line in the menu.
+	IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(CVarName);
+	if (!Variable)
+	{
+		return;
+	}
+
+	AddNumber(EAedirSettingsPage::Graphics, Key, Name, Description, Range,
+		[Variable]() { return Variable->GetFloat(); },
+		[Variable](float Value) { Variable->Set(Value, ECVF_SetByCode); },
+		MoveTemp(LegacyNames), MoveTemp(LegacyValues));
+}
+
+void UAedirSettingsSubsystem::AddFloatNumber(EAedirSettingsPage Page, const TCHAR* Key, const TCHAR* Name, const TCHAR* Description, const FAedirSettingRange& Range, float* Target, TArray<FString> LegacyNames, TArray<float> LegacyValues)
+{
+	AddNumber(Page, Key, Name, Description, Range,
+		[Target]() { return *Target; },
+		[Target](float Value) { *Target = Value; },
+		MoveTemp(LegacyNames), MoveTemp(LegacyValues));
 }
 
 void UAedirSettingsSubsystem::AddQuality(const TCHAR* Name, const TCHAR* Description, int32 (*Get)(const UGameUserSettings&), void (*Set)(UGameUserSettings&, int32))
@@ -252,9 +394,13 @@ void UAedirSettingsSubsystem::ApplyGraphicsPreset(int32 Preset)
 	for (const FSettingsPresetLine& Line : SettingsPresetLines)
 	{
 		const int32 OptionIndex = Options.IndexOfByPredicate([&Line](const FAedirSettingOption& Option) { return Option.Key == Line.Key; });
-		if (OptionIndex != INDEX_NONE)
+		if (OptionIndex != INDEX_NONE && Options[OptionIndex].bNumber)
 		{
-			SetOptionValue(OptionIndex, Line.Values[Preset]);
+			SetNumber(OptionIndex, Line.Values[Preset]);
+		}
+		else if (OptionIndex != INDEX_NONE)
+		{
+			SetOptionValue(OptionIndex, FMath::RoundToInt(Line.Values[Preset]));
 		}
 	}
 	bApplyingPreset = false;
@@ -358,9 +504,8 @@ void UAedirSettingsSubsystem::BuildDisplayOptions()
 			}
 		});
 
-	const TArray<float> ScaleValues = { 50.f, 60.f, 70.f, 80.f, 90.f, 100.f };
-	AddChoice(EAedirSettingsPage::Graphics, TEXT(""), TEXT("Render scale"), TEXT("Share of the resolution that is really rendered."), { TEXT("50%"), TEXT("60%"), TEXT("70%"), TEXT("80%"), TEXT("90%"), TEXT("100%") },
-		[ScaleValues]()
+	AddNumber(EAedirSettingsPage::Graphics, TEXT(""), TEXT("Render scale"), TEXT("Share of the resolution that is really rendered."), SettingsRange(50.f, 100.f, 1.f, 5.f, 0, TEXT("%")),
+		[]()
 		{
 			float Normalized = 0.f;
 			float Value = 100.f;
@@ -371,13 +516,13 @@ void UAedirSettingsSubsystem::BuildDisplayOptions()
 				User->GetResolutionScaleInformationEx(Normalized, Value, Min, Max);
 			}
 			// The engine reports nothing until a scale has been set, which means the full picture.
-			return SettingsNearestIndex(ScaleValues, Value > 0.f ? Value : 100.f);
+			return Value > 0.f ? Value : 100.f;
 		},
-		[ScaleValues](int32 Index)
+		[](float Value)
 		{
 			if (UGameUserSettings* User = SettingsGetUser())
 			{
-				User->SetResolutionScaleValueEx(ScaleValues[Index]);
+				User->SetResolutionScaleValueEx(Value);
 				User->ApplyNonResolutionSettings();
 				User->SaveSettings();
 			}
@@ -399,24 +544,30 @@ void UAedirSettingsSubsystem::BuildDisplayOptions()
 			}
 		});
 
-	const TArray<float> FrameValues = { 30.f, 60.f, 90.f, 120.f, 144.f, 165.f, 240.f, 0.f };
-	AddChoice(EAedirSettingsPage::Graphics, TEXT(""), TEXT("Frame rate limit"), TEXT("The highest number of frames per second."), { TEXT("30"), TEXT("60"), TEXT("90"), TEXT("120"), TEXT("144"), TEXT("165"), TEXT("240"), TEXT("Unlimited") },
-		[FrameValues]()
+	AddNumber(EAedirSettingsPage::Graphics, TEXT(""), TEXT("Frame rate limit"), TEXT("The highest number of frames per second. 0 (Off) is no limit."), SettingsRange(0.f, 360.f, 1.f, 10.f, 0, TEXT(" fps"), TEXT("Off")),
+		[]()
 		{
 			const UGameUserSettings* User = SettingsGetUser();
-			return SettingsNearestIndex(FrameValues, User ? User->GetFrameRateLimit() : 0.f);
+			return User ? User->GetFrameRateLimit() : 0.f;
 		},
-		[FrameValues](int32 Index)
+		[](float Value)
 		{
 			if (UGameUserSettings* User = SettingsGetUser())
 			{
-				User->SetFrameRateLimit(FrameValues[Index]);
+				User->SetFrameRateLimit(Value);
 				User->ApplyNonResolutionSettings();
 				User->SaveSettings();
 			}
 		});
 
-	AddCVar(TEXT("Gamma"), TEXT("Brightness"), TEXT("Gamma of the final picture."), TEXT("r.TonemapperGamma"), { TEXT("Default"), TEXT("Darkest"), TEXT("Darker"), TEXT("Brighter"), TEXT("Brightest") }, { 0.f, 1.8f, 2.f, 2.4f, 2.6f });
+	// At the default gamma the variable goes back to 0, the tonemapper's own curve.
+	if (IConsoleVariable* Gamma = IConsoleManager::Get().FindConsoleVariable(TEXT("r.TonemapperGamma")))
+	{
+		AddNumber(EAedirSettingsPage::Graphics, TEXT("Gamma"), TEXT("Brightness"), TEXT("Gamma of the final picture. 2.20 is the default."), SettingsRange(1.6f, 2.8f, 0.05f, 0.1f, 2),
+			[Gamma]() { return Gamma->GetFloat() > 0.f ? Gamma->GetFloat() : SettingsDefaultGamma; },
+			[Gamma](float Value) { Gamma->Set(FMath::IsNearlyEqual(Value, SettingsDefaultGamma, 0.001f) ? 0.f : Value, ECVF_SetByCode); },
+			{ TEXT("Default"), TEXT("Darkest"), TEXT("Darker"), TEXT("Brighter"), TEXT("Brightest") }, { SettingsDefaultGamma, 1.8f, 2.f, 2.4f, 2.6f });
+	}
 
 	UAedirUpscalerSubsystem* Upscaler = GetGameInstance() ? GetGameInstance()->GetSubsystem<UAedirUpscalerSubsystem>() : nullptr;
 	if (Upscaler)
@@ -485,7 +636,8 @@ void UAedirSettingsSubsystem::BuildQualityOptions()
 	AddCVar(TEXT("LumenHWRT"), TEXT("Hardware ray tracing"), TEXT("Lumen uses the ray tracing of the video card, if it has any."), TEXT("r.Lumen.HardwareRayTracing"), SettingsOffOn, { 0.f, 1.f });
 	AddCVar(TEXT("VirtualShadows"), TEXT("Virtual shadow maps"), TEXT("Very sharp shadows at a high cost."), TEXT("r.Shadow.Virtual.Enable"), SettingsOffOn, { 0.f, 1.f });
 	AddCVar(TEXT("Nanite"), TEXT("Nanite"), TEXT("Automatic geometry detail."), TEXT("r.Nanite"), SettingsOffOn, { 0.f, 1.f });
-	AddCVar(TEXT("ShadowResolution"), TEXT("Shadow resolution"), TEXT("Largest size of a shadow map."), TEXT("r.Shadow.MaxResolution"), { TEXT("512"), TEXT("1024"), TEXT("2048"), TEXT("4096") }, { 512.f, 1024.f, 2048.f, 4096.f });
+	AddCVarNumber(TEXT("ShadowResolution"), TEXT("Shadow resolution"), TEXT("Largest size of a shadow map, in pixels."), TEXT("r.Shadow.MaxResolution"), SettingsRange(512.f, 4096.f, 256.f, 512.f),
+		{ TEXT("512"), TEXT("1024"), TEXT("2048"), TEXT("4096") }, { 512.f, 1024.f, 2048.f, 4096.f });
 	AddCVar(TEXT("ContactShadows"), TEXT("Contact shadows"), TEXT("Fine shadows where objects touch."), TEXT("r.ContactShadows"), SettingsOffOn, { 0.f, 1.f });
 	AddCVar(TEXT("AmbientOcclusion"), TEXT("Ambient occlusion"), TEXT("Darkens creases and corners."), TEXT("r.AmbientOcclusionLevels"), { TEXT("Automatic"), TEXT("Off"), TEXT("Low"), TEXT("High") }, { -1.f, 0.f, 1.f, 3.f });
 	AddCVar(TEXT("VolumetricFog"), TEXT("Volumetric fog"), TEXT("Light shafts in the air."), TEXT("r.VolumetricFog"), SettingsOffOn, { 0.f, 1.f });
@@ -496,30 +648,41 @@ void UAedirSettingsSubsystem::BuildQualityOptions()
 	AddCVar(TEXT("LensFlares"), TEXT("Lens flares"), TEXT("Flares from bright lights."), TEXT("r.LensFlareQuality"), { TEXT("Off"), TEXT("Low"), TEXT("Medium"), TEXT("High") }, { 0.f, 1.f, 2.f, 3.f });
 	AddCVar(TEXT("ChromaticAberration"), TEXT("Chromatic aberration"), TEXT("Colour fringes towards the screen edge."), TEXT("r.SceneColorFringeQuality"), SettingsOffOn, { 0.f, 1.f });
 	AddCVar(TEXT("FilmGrain"), TEXT("Film grain"), TEXT("Noise on the picture."), TEXT("r.FilmGrain"), SettingsOffOn, { 0.f, 1.f });
-	AddCVar(TEXT("Sharpen"), TEXT("Sharpening"), TEXT("Sharpens the final picture."), TEXT("r.Tonemapper.Sharpen"), { TEXT("Off"), TEXT("Light"), TEXT("Medium"), TEXT("Strong") }, { 0.f, 0.5f, 1.f, 1.5f });
-	AddCVar(TEXT("Anisotropy"), TEXT("Texture filtering"), TEXT("Keeps surfaces sharp at a flat angle."), TEXT("r.MaxAnisotropy"), { TEXT("Off"), TEXT("2x"), TEXT("4x"), TEXT("8x"), TEXT("16x") }, { 0.f, 2.f, 4.f, 8.f, 16.f });
-	AddCVar(TEXT("TexturePool"), TEXT("Texture memory"), TEXT("Video memory set aside for textures, in MB."), TEXT("r.Streaming.PoolSize"), { TEXT("1000 MB"), TEXT("2000 MB"), TEXT("3000 MB"), TEXT("4000 MB"), TEXT("6000 MB"), TEXT("8000 MB") }, { 1000.f, 2000.f, 3000.f, 4000.f, 6000.f, 8000.f });
-	AddCVar(TEXT("ViewDistanceScale"), TEXT("View distance scale"), TEXT("Fine multiplier on the distance objects disappear at."), TEXT("r.ViewDistanceScale"), { TEXT("50%"), TEXT("75%"), TEXT("100%"), TEXT("150%"), TEXT("200%") }, { 0.5f, 0.75f, 1.f, 1.5f, 2.f });
-	AddCVar(TEXT("MeshDetail"), TEXT("Mesh detail distance"), TEXT("How long meshes keep their full detail. Lower is more detail."), TEXT("r.StaticMeshLODDistanceScale"), { TEXT("50%"), TEXT("100%"), TEXT("150%"), TEXT("200%") }, { 0.5f, 1.f, 1.5f, 2.f });
+	// Below 0 the tonemapper takes the post process volume's sharpening, which is none here: shown as 0 until changed.
+	if (IConsoleVariable* Sharpen = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Tonemapper.Sharpen")))
+	{
+		AddNumber(EAedirSettingsPage::Graphics, TEXT("Sharpen"), TEXT("Sharpening"), TEXT("Sharpens the final picture in the tonemapper. 0 is off."), SettingsRange(0.f, 2.f, 0.05f, 0.1f, 2),
+			[Sharpen]() { return FMath::Max(Sharpen->GetFloat(), 0.f); },
+			[Sharpen](float Value) { Sharpen->Set(Value, ECVF_SetByCode); },
+			{ TEXT("Off"), TEXT("Light"), TEXT("Medium"), TEXT("Strong") }, { 0.f, 0.5f, 1.f, 1.5f });
+	}
+	AddCVarNumber(TEXT("Anisotropy"), TEXT("Texture filtering"), TEXT("Keeps surfaces sharp at a flat angle: the most samples along a surface, 0 is off."), TEXT("r.MaxAnisotropy"), SettingsRange(0.f, 16.f, 1.f, 2.f, 0, TEXT("x"), TEXT("Off")),
+		{ TEXT("Off"), TEXT("2x"), TEXT("4x"), TEXT("8x"), TEXT("16x") }, { 0.f, 2.f, 4.f, 8.f, 16.f });
+	AddCVarNumber(TEXT("TexturePool"), TEXT("Texture memory"), TEXT("Video memory set aside for textures, in MB."), TEXT("r.Streaming.PoolSize"), SettingsRange(1000.f, 8000.f, 100.f, 500.f, 0, TEXT(" MB")),
+		{ TEXT("1000 MB"), TEXT("2000 MB"), TEXT("3000 MB"), TEXT("4000 MB"), TEXT("6000 MB"), TEXT("8000 MB") }, { 1000.f, 2000.f, 3000.f, 4000.f, 6000.f, 8000.f });
+	AddCVarNumber(TEXT("ViewDistanceScale"), TEXT("View distance scale"), TEXT("Fine multiplier on the distance objects disappear at."), TEXT("r.ViewDistanceScale"), SettingsPercentRange(0.5f, 2.f),
+		{ TEXT("50%"), TEXT("75%"), TEXT("100%"), TEXT("150%"), TEXT("200%") }, { 0.5f, 0.75f, 1.f, 1.5f, 2.f });
+	AddCVarNumber(TEXT("MeshDetail"), TEXT("Mesh detail distance"), TEXT("How long meshes keep their full detail. Lower is more detail."), TEXT("r.StaticMeshLODDistanceScale"), SettingsPercentRange(0.5f, 2.f),
+		{ TEXT("50%"), TEXT("100%"), TEXT("150%"), TEXT("200%") }, { 0.5f, 1.f, 1.5f, 2.f });
 	AddCVar(TEXT("CharacterDetail"), TEXT("Character detail"), TEXT("Detail steps skipped on characters."), TEXT("r.SkeletalMeshLODBias"), { TEXT("Full"), TEXT("Reduced"), TEXT("Low") }, { 0.f, 1.f, 2.f });
 	AddCVar(TEXT("GrassShadows"), TEXT("Grass shadows"), TEXT("Off; contact only (cheap); cached shadows; shadows that sway with the wind (costly)."), TEXT("aedir.Grass.Shadows"), { TEXT("Off"), TEXT("Contact"), TEXT("Cached"), TEXT("Full") }, { 0.f, 1.f, 2.f, 3.f });
 	AddCVar(TEXT("GrassDistance"), TEXT("Grass distance"), TEXT("How far away grass is still drawn."), TEXT("aedir.Grass.Distance"), { TEXT("Short"), TEXT("Medium"), TEXT("Far"), TEXT("All") }, { 0.f, 1.f, 2.f, 3.f });
 
 	// Read by the engine every frame, so a new rate counts from the next frame on.
-	const TArray<float> RateValues = { 30.f, 60.f, 90.f, 120.f, 180.f, 240.f };
-	AddChoice(EAedirSettingsPage::Graphics, TEXT("PhysicsRate"), TEXT("Physics simulation rate"), TEXT("Steps per second of bodies, ragdolls and loose items. Higher is steadier and costs more."), { TEXT("30 Hz"), TEXT("60 Hz"), TEXT("90 Hz"), TEXT("120 Hz"), TEXT("180 Hz"), TEXT("240 Hz") },
-		[RateValues]()
+	AddNumber(EAedirSettingsPage::Graphics, TEXT("PhysicsRate"), TEXT("Physics simulation rate"), TEXT("Steps per second of bodies, ragdolls and loose items. Higher is steadier and costs more."), SettingsRange(30.f, 240.f, 1.f, 10.f, 0, TEXT(" Hz")),
+		[]()
 		{
 			const UPhysicsSettings* Physics = UPhysicsSettings::Get();
-			return SettingsNearestIndex(RateValues, 1.f / FMath::Max(Physics->MaxSubstepDeltaTime, KINDA_SMALL_NUMBER));
+			return 1.f / FMath::Max(Physics->MaxSubstepDeltaTime, KINDA_SMALL_NUMBER);
 		},
-		[RateValues](int32 Index)
+		[](float Value)
 		{
 			UPhysicsSettings* Physics = UPhysicsSettings::Get();
 			Physics->bSubstepping = true;
-			Physics->MaxSubstepDeltaTime = 1.f / RateValues[Index];
+			Physics->MaxSubstepDeltaTime = 1.f / FMath::Max(Value, 1.f);
 			Physics->MaxSubsteps = 16;
-		});
+		},
+		{ TEXT("30 Hz"), TEXT("60 Hz"), TEXT("90 Hz"), TEXT("120 Hz"), TEXT("180 Hz"), TEXT("240 Hz") }, { 30.f, 60.f, 90.f, 120.f, 180.f, 240.f });
 	// Worn clothes swing as cloth, or only follow the bones (aedir.Cloth); every worn garment in play changes at once.
 	AddChoice(EAedirSettingsPage::Graphics, TEXT("ClothPhysics"), TEXT("Cloth physics"), TEXT("Worn clothes hang and swing as cloth. Off, they follow the body without simulation, which is cheaper."), SettingsOffOn,
 		[]()
@@ -547,29 +710,63 @@ void UAedirSettingsSubsystem::BuildQualityOptions()
 	AddCVar(TEXT("HairPhysics"), TEXT("Hair physics"), TEXT("Hair strands swing under their own physics. Off, the hair keeps its combed shape on the head, which is cheaper."), TEXT("r.HairStrands.Simulation"), SettingsOffOn, { 0.f, 1.f });
 }
 
+void UAedirSettingsSubsystem::BuildNISOptions()
+{
+	// The NIS plugin's variables are looked up by name each time, so the lines stay (dimmed) and nothing breaks without the plugin.
+	const auto HasNIS = []() { return IConsoleManager::Get().FindConsoleVariable(TEXT("r.NIS.Sharpness")) != nullptr; };
+	AddChoice(EAedirSettingsPage::Graphics, TEXT("NISSharpening"), TEXT("NIS sharpening"), TEXT("NVIDIA Image Scaling sharpens the final picture after the upscaler or anti-aliasing. Needs the NIS plugin; does not run together with FSR."), SettingsOffOn,
+		[this]() { return bNISSharpening ? 1 : 0; },
+		[this](int32 Index)
+		{
+			bNISSharpening = Index != 0;
+			ApplyNIS();
+		});
+	Options.Last().Enabled = HasNIS;
+	AddNumber(EAedirSettingsPage::Graphics, TEXT("NISSharpness"), TEXT("NIS sharpness"), TEXT("How strongly NIS sharpens, from 0 (none) to 1 (most)."), SettingsRange(0.f, 1.f, 0.01f, 0.05f, 2),
+		[this]() { return NISSharpness; },
+		[this](float Value)
+		{
+			NISSharpness = Value;
+			ApplyNIS();
+		});
+	Options.Last().Enabled = [this, HasNIS]() { return bNISSharpening && HasNIS(); };
+}
+
+void UAedirSettingsSubsystem::ApplyNIS() const
+{
+	// Off leaves r.NIS.Enable alone (it also gates NIS upscaling) and only takes the sharpening pass away: at 0 it is not run.
+	IConsoleManager& Console = IConsoleManager::Get();
+	if (IConsoleVariable* Sharpness = Console.FindConsoleVariable(TEXT("r.NIS.Sharpness")))
+	{
+		Sharpness->Set(bNISSharpening ? NISSharpness : 0.f, ECVF_SetByCode);
+	}
+	if (IConsoleVariable* Enable = Console.FindConsoleVariable(TEXT("r.NIS.Enable")); Enable && bNISSharpening)
+	{
+		Enable->Set(1, ECVF_SetByCode);
+	}
+}
+
 void UAedirSettingsSubsystem::BuildAudioOptions()
 {
+	const FAedirSettingRange VolumeRange = SettingsPercentRange(0.f, 1.f, 1.f, SettingsVolumeStepPercent);
 	const TArray<FString> VolumeNames = SettingsVolumeNames();
 	const TArray<float> VolumeValues = SettingsVolumeValues();
-	AddChoice(EAedirSettingsPage::Audio, TEXT("MasterVolume"), TEXT("Master volume"), TEXT("Volume of everything."), VolumeNames,
-		[this, VolumeValues]() { return SettingsNearestIndex(VolumeValues, MasterVolume); },
-		[this, VolumeValues](int32 Index)
+	AddNumber(EAedirSettingsPage::Audio, TEXT("MasterVolume"), TEXT("Master volume"), TEXT("Volume of everything."), VolumeRange,
+		[this]() { return MasterVolume; },
+		[this](float Value)
 		{
-			MasterVolume = VolumeValues[Index];
+			MasterVolume = Value;
 			if (FAudioDevice* Device = GEngine ? GEngine->GetMainAudioDevice().GetAudioDevice() : nullptr)
 			{
 				Device->SetTransientPrimaryVolume(MasterVolume);
 			}
-		});
+		},
+		VolumeNames, VolumeValues);
 
 	FAedirGameplaySettings& Values = GetValues();
-	Options.Last().bSlider = true;
-	AddFloat(EAedirSettingsPage::Audio, TEXT("FootstepVolume"), TEXT("Footsteps"), TEXT("Volume of steps and landings."), VolumeNames, VolumeValues, &Values.FootstepVolume);
-	Options.Last().bSlider = true;
-	AddFloat(EAedirSettingsPage::Audio, TEXT("EffectsVolume"), TEXT("Combat sounds"), TEXT("Volume of blows, cuts, clashing steel and swings."), VolumeNames, VolumeValues, &Values.EffectsVolume);
-	Options.Last().bSlider = true;
-	AddFloat(EAedirSettingsPage::Audio, TEXT("WeatherVolume"), TEXT("Weather"), TEXT("Volume of rain, wind and thunder."), VolumeNames, VolumeValues, &Values.WeatherVolume);
-	Options.Last().bSlider = true;
+	AddFloatNumber(EAedirSettingsPage::Audio, TEXT("FootstepVolume"), TEXT("Footsteps"), TEXT("Volume of steps and landings."), VolumeRange, &Values.FootstepVolume, VolumeNames, VolumeValues);
+	AddFloatNumber(EAedirSettingsPage::Audio, TEXT("EffectsVolume"), TEXT("Combat sounds"), TEXT("Volume of blows, cuts, clashing steel and swings."), VolumeRange, &Values.EffectsVolume, VolumeNames, VolumeValues);
+	AddFloatNumber(EAedirSettingsPage::Audio, TEXT("WeatherVolume"), TEXT("Weather"), TEXT("Volume of rain, wind and thunder."), VolumeRange, &Values.WeatherVolume, VolumeNames, VolumeValues);
 	AddChoice(EAedirSettingsPage::Audio, TEXT("BackgroundSound"), TEXT("Sound in the background"), TEXT("Whether the game stays audible while another window has the focus."), SettingsOffOn,
 		[]() { return FApp::GetUnfocusedVolumeMultiplier() > 0.f ? 1 : 0; },
 		[](int32 Index) { FApp::SetUnfocusedVolumeMultiplier(Index != 0 ? 1.f : 0.f); });
@@ -580,12 +777,16 @@ void UAedirSettingsSubsystem::BuildGameplayOptions()
 	FAedirGameplaySettings& Values = GetValues();
 	const TArray<FString> SpeedNames = { TEXT("25%"), TEXT("50%"), TEXT("75%"), TEXT("100%"), TEXT("125%"), TEXT("150%"), TEXT("200%") };
 	const TArray<float> SpeedValues = { 0.25f, 0.5f, 0.75f, 1.f, 1.25f, 1.5f, 2.f };
-	AddFloat(EAedirSettingsPage::Gameplay, TEXT("MouseSensitivity"), TEXT("Camera sensitivity"), TEXT("How fast the mouse turns the camera."), SpeedNames, SpeedValues, &Values.MouseSensitivity);
-	AddFloat(EAedirSettingsPage::Gameplay, TEXT("WeaponSensitivity"), TEXT("Weapon sensitivity"), TEXT("How fast the mouse moves arms and weapons in the stance."), SpeedNames, SpeedValues, &Values.WeaponSensitivity);
+	const FAedirSettingRange SpeedRange = SettingsPercentRange(0.25f, 2.f);
+	AddFloatNumber(EAedirSettingsPage::Gameplay, TEXT("MouseSensitivity"), TEXT("Camera sensitivity"), TEXT("How fast the mouse turns the camera."), SpeedRange, &Values.MouseSensitivity, SpeedNames, SpeedValues);
+	AddFloatNumber(EAedirSettingsPage::Gameplay, TEXT("WeaponSensitivity"), TEXT("Weapon sensitivity"), TEXT("How fast the mouse moves arms and weapons in the stance."), SpeedRange, &Values.WeaponSensitivity, SpeedNames, SpeedValues);
 	AddBool(EAedirSettingsPage::Gameplay, TEXT("InvertMouseY"), TEXT("Invert camera"), TEXT("Moving the mouse up looks down."), &Values.bInvertMouseY);
-	AddFloat(EAedirSettingsPage::Gameplay, TEXT("CameraShake"), TEXT("Camera shake"), TEXT("How much the view jolts when you are struck."), { TEXT("Off"), TEXT("Low"), TEXT("Normal"), TEXT("Strong") }, { 0.f, 0.5f, 1.f, 1.6f }, &Values.CameraShake);
-	AddFloat(EAedirSettingsPage::Gameplay, TEXT("FieldOfView"), TEXT("Field of view"), TEXT("How wide the third person camera sees."), { TEXT("70"), TEXT("80"), TEXT("90"), TEXT("100"), TEXT("110") }, { 70.f, 80.f, 90.f, 100.f, 110.f }, &Values.FieldOfView);
-	AddFloat(EAedirSettingsPage::Gameplay, TEXT("CameraBodyMotion"), TEXT("Camera body motion"), TEXT("How much the camera moves with steps, jumps and landings."), { TEXT("Off"), TEXT("50%"), TEXT("100%") }, { 0.f, 0.5f, 1.f }, &Values.CameraBodyMotion);
+	AddFloatNumber(EAedirSettingsPage::Gameplay, TEXT("CameraShake"), TEXT("Camera shake"), TEXT("How much the view jolts when you are struck. 100% is normal."), SettingsPercentRange(0.f, 2.f),
+		&Values.CameraShake, { TEXT("Off"), TEXT("Low"), TEXT("Normal"), TEXT("Strong") }, { 0.f, 0.5f, 1.f, 1.6f });
+	AddFloatNumber(EAedirSettingsPage::Gameplay, TEXT("FieldOfView"), TEXT("Field of view"), TEXT("How wide the third person camera sees, in degrees."), SettingsRange(70.f, 110.f, 1.f, 5.f),
+		&Values.FieldOfView);
+	AddFloatNumber(EAedirSettingsPage::Gameplay, TEXT("CameraBodyMotion"), TEXT("Camera body motion"), TEXT("How much the camera moves with steps, jumps and landings."), SettingsPercentRange(0.f, 1.f),
+		&Values.CameraBodyMotion, { TEXT("Off"), TEXT("50%"), TEXT("100%") }, { 0.f, 0.5f, 1.f });
 	AddBool(EAedirSettingsPage::Interface, TEXT("ShowCompass"), TEXT("Compass"), TEXT("Shows the compass at the top of the screen."), &Values.bShowCompass);
 	AddBool(EAedirSettingsPage::Interface, TEXT("ShowBars"), TEXT("Status bars"), TEXT("Shows the health, stamina and mana bars."), &Values.bShowBars);
 	AddChoice(EAedirSettingsPage::Interface, TEXT("Subtitles"), TEXT("Subtitles"), TEXT("Shows what is said aloud written low on the screen: everything said near you, only conversations with you, or nothing."),
@@ -610,6 +811,21 @@ void UAedirSettingsSubsystem::LoadSaved()
 			continue;
 		}
 
+		if (Option.bNumber)
+		{
+			// A name saved by an older version of the list, or the number itself.
+			const int32 LegacyIndex = Option.LegacyNames.IndexOfByKey(Saved);
+			if (Option.LegacyValues.IsValidIndex(LegacyIndex))
+			{
+				Option.ApplyNumber(Option.Range.Clamp(Option.LegacyValues[LegacyIndex]));
+			}
+			else if (FCString::IsNumeric(*Saved))
+			{
+				Option.ApplyNumber(Option.Range.Clamp(FCString::Atof(*Saved)));
+			}
+			continue;
+		}
+
 		const int32 ValueIndex = Option.Values.IndexOfByKey(Saved);
 		if (ValueIndex != INDEX_NONE)
 		{
@@ -621,9 +837,21 @@ void UAedirSettingsSubsystem::LoadSaved()
 
 void UAedirSettingsSubsystem::Store(const FAedirSettingOption& Option, int32 ValueIndex) const
 {
+	if (Option.Values.IsValidIndex(ValueIndex))
+	{
+		StoreText(Option, Option.Values[ValueIndex]);
+	}
+}
+
+void UAedirSettingsSubsystem::StoreText(const FAedirSettingOption& Option, const FString& Text) const
+{
+	if (CVarSettingsLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogTemp, Display, TEXT("[Settings] %s = %s%s"), *Option.Name, *Text, Option.Key.IsEmpty() ? TEXT(" (kept by the engine)") : *FString::Printf(TEXT(" (saved as %s)"), *Option.Key));
+	}
 	if (GConfig && !Option.Key.IsEmpty())
 	{
-		GConfig->SetString(SettingsIniSection, *Option.Key, *Option.Values[ValueIndex], GGameUserSettingsIni);
+		GConfig->SetString(SettingsIniSection, *Option.Key, *Text, GGameUserSettingsIni);
 		GConfig->Flush(false, GGameUserSettingsIni);
 	}
 }
@@ -644,6 +872,7 @@ void UAedirSettingsSubsystem::ApplyWhenWorldReady()
 	{
 		Device->SetTransientPrimaryVolume(MasterVolume);
 	}
+	ApplyNIS();
 }
 
 TArray<int32> UAedirSettingsSubsystem::GetPageOptions(EAedirSettingsPage Page) const
@@ -672,8 +901,32 @@ FString UAedirSettingsSubsystem::GetValueText(int32 Index) const
 		return FString();
 	}
 
+	if (Option->bNumber)
+	{
+		return Option->Range.FormatText(Option->ReadNumber());
+	}
 	const int32 Current = Option->Read();
 	return Option->Values.IsValidIndex(Current) ? Option->Values[Current] : FString(TEXT("Custom"));
+}
+
+float UAedirSettingsSubsystem::GetNumber(int32 Index) const
+{
+	const FAedirSettingOption* Option = GetOption(Index);
+	return Option && Option->bNumber ? Option->ReadNumber() : 0.f;
+}
+
+void UAedirSettingsSubsystem::SetNumber(int32 Index, float Value)
+{
+	const FAedirSettingOption* Option = GetOption(Index);
+	if (!Option || !Option->bNumber || (Option->Enabled && !Option->Enabled()))
+	{
+		return;
+	}
+
+	const float Clamped = Option->Range.Clamp(Value);
+	Option->ApplyNumber(Clamped);
+	StoreText(*Option, FString::SanitizeFloat(Clamped));
+	NoteGraphicsChange(*Option);
 }
 
 void UAedirSettingsSubsystem::SetOptionValue(int32 Index, int32 ValueIndex)
@@ -690,6 +943,11 @@ void UAedirSettingsSubsystem::SetOptionValue(int32 Index, int32 ValueIndex)
 void UAedirSettingsSubsystem::StepOption(int32 Index, int32 Delta)
 {
 	const FAedirSettingOption* Option = GetOption(Index);
+	if (Option && Option->bNumber)
+	{
+		SetNumber(Index, Option->ReadNumber() + Delta * Option->Range.KeyStep);
+		return;
+	}
 	if (!Option || Option->Values.IsEmpty() || (Option->Enabled && !Option->Enabled()))
 	{
 		return;

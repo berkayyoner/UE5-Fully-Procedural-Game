@@ -117,6 +117,54 @@ namespace
 		}
 	}
 
+	// The left button held down between down= and up=, moved with drag=: a slider dragged as a hand drags it.
+	void UiScriptPress(const FString& Arguments, int32 Phase)
+	{
+		FString XText;
+		FString YText;
+		if (!FSlateApplication::IsInitialized() || !Arguments.Split(TEXT(","), &XText, &YText))
+		{
+			return;
+		}
+
+		static FVector2D LastPosition = FVector2D::ZeroVector;
+		const FVector2D Position(FCString::Atof(*XText), FCString::Atof(*YText));
+		TSet<FKey> Pressed;
+		if (Phase != 0)
+		{
+			Pressed.Add(EKeys::LeftMouseButton);
+		}
+		const FPointerEvent Move(0, Position, LastPosition, Pressed, EKeys::Invalid, 0.f, FModifierKeysState());
+		LastPosition = Position;
+		FSlateApplication::Get().ProcessMouseMoveEvent(Move);
+		if (Phase == 0)
+		{
+			Pressed.Add(EKeys::LeftMouseButton);
+			const FPointerEvent Down(0, Position, Position, Pressed, EKeys::LeftMouseButton, 0.f, FModifierKeysState());
+			FSlateApplication::Get().ProcessMouseButtonDownEvent(nullptr, Down);
+		}
+		else if (Phase == 2)
+		{
+			Pressed.Remove(EKeys::LeftMouseButton);
+			const FPointerEvent Up(0, Position, Position, Pressed, EKeys::LeftMouseButton, 0.f, FModifierKeysState());
+			FSlateApplication::Get().ProcessMouseButtonUpEvent(Up);
+		}
+	}
+
+	// Each character as the keyboard sends it while a text box has the focus.
+	void UiScriptType(const FString& Text)
+	{
+		if (!FSlateApplication::IsInitialized())
+		{
+			return;
+		}
+		for (const TCHAR Char : Text)
+		{
+			const FCharacterEvent Event(Char, FModifierKeysState(), 0, false);
+			FSlateApplication::Get().ProcessKeyCharEvent(Event);
+		}
+	}
+
 	// Steps run on the core ticker, because every menu pauses the world and world timers stop with it.
 	class FUiScriptRunner
 	{
@@ -166,6 +214,22 @@ namespace
 			{
 				UiScriptMouse(Argument, true, EKeys::LeftMouseButton);
 			}
+			else if (Name == TEXT("down"))
+			{
+				UiScriptPress(Argument, 0);
+			}
+			else if (Name == TEXT("drag"))
+			{
+				UiScriptPress(Argument, 1);
+			}
+			else if (Name == TEXT("up"))
+			{
+				UiScriptPress(Argument, 2);
+			}
+			else if (Name == TEXT("type"))
+			{
+				UiScriptType(Argument);
+			}
 			else if (Name == TEXT("rclick"))
 			{
 				UiScriptMouse(Argument, true, EKeys::RightMouseButton);
@@ -214,7 +278,8 @@ namespace
 	};
 
 	// Drives the menus through real Slate input, with the world paused or not. The steps are separated by "+", console commands already use "|" for themselves:
-	// open=<radial|inventory|magic|skills|map|journal|pause>, key=<key name>, move=x,y, click=x,y, rclick=x,y, wait=seconds,
+	// open=<radial|inventory|magic|skills|map|journal|pause>, key=<key name>, move=x,y, click=x,y, rclick=x,y,
+	// down=x,y / drag=x,y / up=x,y (the left button held, moved and let go), type=<characters into the focused box>, wait=seconds,
 	// shot=<file name>, note=<text>, exec=<console command>, close, quit. Underscores in note and exec stand for spaces.
 	FAutoConsoleCommand UiScriptCommand(
 		TEXT("aedir.UiScript"),
