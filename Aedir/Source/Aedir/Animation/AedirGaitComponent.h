@@ -278,14 +278,10 @@ struct AEDIR_API FAedirGaitState
 	float FistArmElbowFreeDegrees = 60.f;
 	// Degrees the upper back is rounded forward in a fight stance, the neck and head held up against it.
 	float SpineCurlDegrees = 0.f;
-	// The way across a held two-edged blade its flat faces, in the item's own frame (zero when it is not one), and how
-	// the wrist turns it so an edge goes first (UAedirFistArms' BladeEdgeLead*).
+	// The way across a held two-edged blade its flat faces, in the item's own frame (zero when it is not one).
 	FVector FistArmItemFlat[2] = { FVector::ZeroVector, FVector::ZeroVector };
-	// How the held blade's middle really goes across it (world, cm/s).
-	FVector FistArmBladeGoing[2] = { FVector::ZeroVector, FVector::ZeroVector };
-	float FistArmEdgeLeadMaxDegrees = 80.f;
-	FVector2D FistArmEdgeLeadSpeedMinMax = FVector2D(150.f, 450.f);
-	float FistArmEdgeLeadRate = 18.f;
+	// How far the wrist turns the held blade about its length so an edge goes first (degrees, UAedirFistArms' edge roll).
+	float FistArmEdgeRoll[2] = { 0.f, 0.f };
 
 	// Fighting stance blend, 0 = relaxed, 1 = fully in stance.
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
@@ -1192,6 +1188,34 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Attention")
 	float AttentionTurnInterpSpeed = 4.5f;
 
+	// The player's glance at the item they target (the outlined one): on top of the head turn the view leads, the head and
+	// neck turn this share of the way from the view to the item, and the eyes go to it. Each pair is (only targeted, reaching
+	// for it): the share, and the most the glance turns to the side, down and up (degrees); the neck takes this share of it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|ItemGlance")
+	bool bItemGlance = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|ItemGlance")
+	FVector2D ItemGlanceShareMinMax = FVector2D(0.3f, 0.6f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|ItemGlance")
+	FVector2D ItemGlanceYawDegreesMinMax = FVector2D(5.f, 9.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|ItemGlance")
+	FVector2D ItemGlanceDownDegreesMinMax = FVector2D(7.f, 16.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|ItemGlance")
+	FVector2D ItemGlanceUpDegreesMinMax = FVector2D(3.f, 5.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|ItemGlance", meta=(ClampMin="0", ClampMax="1"))
+	float ItemGlanceNeckShare = 0.35f;
+
+	// An item more than this far off the view (degrees) is not glanced at; how quickly the glance comes and goes (per second).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|ItemGlance")
+	float ItemGlanceGiveUpDegrees = 70.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|ItemGlance")
+	float ItemGlanceInterpSpeed = 3.5f;
+
 	// How quickly the face goes over from one look to the next (per second).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Face")
 	float FaceInterpSpeed = 5.f;
@@ -1908,6 +1932,18 @@ private:
 	float AttentionPitch = 0.f;
 	FVector EyePoint = FVector::ZeroVector;
 	float EyeAlphaNow = 0.f;
+	// The player's glance at the item targeted or reached for: where it is, how far on (0 to 1), and the turn it adds to the
+	// head about the view's (pitch, yaw, degrees).
+	void UpdateItemGlance(float DeltaTime);
+	// The ways the face looks as the head is now posed (forward, up, left in the world), as the eyes' pose takes them.
+	bool HeadFaceAxes(FVector& OutForward, FVector& OutUp, FVector& OutLeft) const;
+	// Dev: the glance, the head's facing and the eyes about the view, for aedir.ItemGlanceLog.
+	void LogItemGlance(float DeltaTime);
+	bool bItemGlanceOn = false;
+	FVector ItemGlancePoint = FVector::ZeroVector;
+	float ItemGlanceAlpha = 0.f;
+	FVector2D ItemGlanceTurn = FVector2D::ZeroVector;
+	float ItemGlanceLogLeft = 0.f;
 	// What the fists' arms hold up, for the pose.
 	void FillFistArms(const UAedirInteractionComponent* Interaction);
 	// Lying, the look eased in, yaw and pitch.

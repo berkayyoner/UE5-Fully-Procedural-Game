@@ -203,7 +203,7 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 			GaitState.FistArmBladeAimWay[Slot] = Fists->GetBladeAimWay(ArmHand);
 			GaitState.FistArmItemInHand[Slot] = GaitState.FistArmArmed[Slot] ? Blade->GetRootComponent()->GetRelativeTransform().GetRotation() : FQuat::Identity;
 			GaitState.FistArmItemPlace[Slot] = GaitState.FistArmArmed[Slot] ? Blade->GetRootComponent()->GetRelativeTransform().GetLocation() : FVector::ZeroVector;
-			GaitState.FistArmBladeGoing[Slot] = Fists->GetBladeGoing(ArmHand);
+			GaitState.FistArmEdgeRoll[Slot] = Fists->GetBladeEdgeRoll(ArmHand);
 			GaitState.FistArmItemFlat[Slot] = GaitState.FistArmArmed[Slot] && !Blade->IsHafted() ? Blade->GetFlatAxisLocal() : FVector::ZeroVector;
 		}
 		GaitState.FistArmGripAlpha = GaitState.FistArmArmed[1] ? Fists->GetGripAlpha() : 0.f;
@@ -225,9 +225,6 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 		GaitState.FistArmBladeBendDegrees = Fists->BladeWristBendDegrees;
 		GaitState.FistArmBladeSideDegrees = Fists->BladeWristSideDegrees;
 		GaitState.FistArmElbowFreeDegrees = Fists->ElbowHingeFreeDegrees;
-		GaitState.FistArmEdgeLeadMaxDegrees = Fists->BladeEdgeLeadMaxDegrees;
-		GaitState.FistArmEdgeLeadSpeedMinMax = Fists->BladeEdgeLeadSpeedMinMax;
-		GaitState.FistArmEdgeLeadRate = Fists->BladeEdgeLeadRate;
 		GaitState.FistAlphaLeft = FMath::Max(GaitState.FistAlphaLeft, GaitState.FistArmGripAlpha);
 		GaitState.FistAlphaLeft = FMath::Max(GaitState.FistAlphaLeft, GaitState.FistArmAlpha[0]);
 		GaitState.FistAlphaRight = FMath::Max(GaitState.FistAlphaRight, GaitState.FistArmAlpha[1]);
@@ -435,6 +432,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		GaitState.HoistLeadHipBend = Stage.LeadHipBend;
 		GaitState.HoistLeadKneeBend = Stage.LeadKneeBend;
 		UpdateAttention(DeltaTime);
+		UpdateItemGlance(DeltaTime);
 		UpdateClutch(DeltaTime, CreatureOwner->Combat, CreatureOwner->Interaction, ChestFrame());
 		UpdateDownAwakePose(DeltaTime, bHoisted);
 		UpdateFace(DeltaTime, bHoisted);
@@ -442,6 +440,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		return;
 	}
 	UpdateAttention(DeltaTime);
+	UpdateItemGlance(DeltaTime);
 	UpdateFace(DeltaTime, false);
 
 	const FTransform ActorTransform = CreatureOwner->GetActorTransform();
@@ -1185,13 +1184,16 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	GaitState.SpineTwistYaw += ChestStrideYaw - PelvisYaw;
 
 	const float CrouchLift = CrouchHeadLiftDegrees * CrouchAlpha * CrouchLean;
+	// The glance at a targeted item comes on top of the view's turn, split between the head and the neck.
+	const FVector2D HeadGlance = ItemGlanceTurn * (1.f - ItemGlanceNeckShare);
+	const FVector2D NeckGlance = ItemGlanceTurn * ItemGlanceNeckShare;
 	const FRotator HeadTarget(
-		LookPitch * HeadPitchShare + TrunkInertia.X * AedirInertiaHeadShare + CrouchLift * (1.f - CrouchHeadLiftNeckShare),
-		FMath::Clamp(LookYaw * HeadYawScale, -HeadYawLimitDegrees, HeadYawLimitDegrees),
+		LookPitch * HeadPitchShare + TrunkInertia.X * AedirInertiaHeadShare + CrouchLift * (1.f - CrouchHeadLiftNeckShare) + static_cast<float>(HeadGlance.X),
+		FMath::Clamp(LookYaw * HeadYawScale, -HeadYawLimitDegrees, HeadYawLimitDegrees) + static_cast<float>(HeadGlance.Y),
 		0.f);
 	const FRotator NeckTarget(
-		LookPitch * NeckPitchShare + CrouchLift * CrouchHeadLiftNeckShare,
-		FMath::Clamp(LookYaw * NeckYawScale, -NeckYawLimitDegrees, NeckYawLimitDegrees),
+		LookPitch * NeckPitchShare + CrouchLift * CrouchHeadLiftNeckShare + static_cast<float>(NeckGlance.X),
+		FMath::Clamp(LookYaw * NeckYawScale, -NeckYawLimitDegrees, NeckYawLimitDegrees) + static_cast<float>(NeckGlance.Y),
 		0.f);
 	// The chest turns with a swing, a punch or a reach, and the neck and head turn back against it: the eyes stay on the
 	// enemy ahead, not on the weapon.
@@ -2631,7 +2633,9 @@ void UAedirGaitComponent::UpdateFace(float DeltaTime, bool bHoisted)
 		}
 	}
 	const AActor* Seen = EyeActor.Get();
-	const FVector Point = bAttentionOn ? AttentionPoint : Seen ? PlaceOf(Seen) : Eyes + Aim * 1000.f;
+	// The player's eyes settle on the item they target or reach for.
+	const bool bOnItem = bItemGlanceOn && ItemGlanceAlpha > 0.05f;
+	const FVector Point = bAttentionOn ? AttentionPoint : bOnItem ? ItemGlancePoint : Seen ? PlaceOf(Seen) : Eyes + Aim * 1000.f;
 	EyePoint = EyeAlphaNow <= KINDA_SMALL_NUMBER ? Point : FMath::VInterpTo(EyePoint, Point, DeltaTime, 18.f);
 	EyeAlphaNow = FMath::FInterpTo(EyeAlphaNow, bOut ? 0.f : 1.f, DeltaTime, 8.f);
 	GaitState.EyeTargetWorld = EyePoint;
@@ -4081,6 +4085,150 @@ void UAedirGaitComponent::UpdateAttention(float DeltaTime)
 	const float WantPitch = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(Way.Z), static_cast<float>(Way.Size2D())));
 	AttentionYaw = FMath::FInterpTo(AttentionYaw, WantYaw, DeltaTime, AttentionTurnInterpSpeed);
 	AttentionPitch = FMath::FInterpTo(AttentionPitch, WantPitch, DeltaTime, AttentionTurnInterpSpeed);
+}
+
+void UAedirGaitComponent::UpdateItemGlance(float DeltaTime)
+{
+	const USkeletalMeshComponent* Body = CreatureOwner ? CreatureOwner->GetMesh() : nullptr;
+	const UAedirInteractionComponent* Interaction = CreatureOwner ? CreatureOwner->Interaction.Get() : nullptr;
+	const UAedirStatsComponent* Stats = CreatureOwner ? CreatureOwner->Stats.Get() : nullptr;
+	// Only the player glances, standing and awake; one nobody plays has its attention instead.
+	const bool bCan = bItemGlance && Body && Interaction && CreatureOwner->IsPlayerControlled() && !(BalanceComponent && BalanceComponent->IsRagdoll())
+		&& !(Stats && (Stats->IsDead() || Stats->IsDying() || Stats->IsKnockedOut())) && Body->GetBoneIndex(TEXT("head")) != INDEX_NONE;
+	bool bHas = false;
+	float ReachAlpha = 0.f;
+	FVector2D Want = FVector2D::ZeroVector;
+	if (bCan)
+	{
+		// A hand reaching for an item draws the glance to where it reaches, the more the further the reach has come; else the item
+		// targeted.
+		FVector Point = FVector::ZeroVector;
+		for (const EAedirHand Hand : { EAedirHand::Left, EAedirHand::Right })
+		{
+			FVector Target;
+			float Alpha = 0.f;
+			if (!Interaction->IsGrabbingBody(Hand) && !Interaction->IsHoldingBody(Hand) && !Interaction->GetHeldItem(Hand) && Interaction->GetReachPose(Hand, Target, Alpha) && Alpha > ReachAlpha)
+			{
+				ReachAlpha = Alpha;
+				Point = Target;
+				bHas = true;
+			}
+		}
+		if (!bHas)
+		{
+			if (const AAedirItemActor* Item = Interaction->GetHighlightedItem())
+			{
+				FVector Extent;
+				Item->GetActorBounds(true, Point, Extent);
+				bHas = true;
+			}
+		}
+		// How far the item lies off the view from the eyes, and off the way the face looks with the view's turn alone (the face
+		// as posed, less the glance already on it), each about the view: a reach's bend can take the face well off the view.
+		const FRotator View = CreatureOwner->GetControlRotation();
+		const auto Angles = [&View](const FVector& Dir)
+		{
+			const FVector In = View.UnrotateVector(Dir);
+			return FVector2D(FMath::RadiansToDegrees(FMath::Atan2(In.Z, In.Size2D())), FMath::RadiansToDegrees(FMath::Atan2(In.Y, In.X)));
+		};
+		const FVector Way = View.UnrotateVector(Point - Body->GetBoneLocation(TEXT("head")));
+		const float Off = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(Way.GetSafeNormal().X), -1.f, 1.f)));
+		bHas = bHas && !Way.IsNearlyZero() && Off <= ItemGlanceGiveUpDegrees;
+		FVector Face;
+		FVector FaceUp;
+		FVector FaceLeft;
+		const FVector2D FaceLed = HeadFaceAxes(Face, FaceUp, FaceLeft) ? Angles(Face) - ItemGlanceTurn : FVector2D::ZeroVector;
+		const FVector2D ItemOff = Angles(Point - Body->GetBoneLocation(TEXT("head")));
+		const float OffPitch = static_cast<float>(ItemOff.X - FaceLed.X);
+		const float OffYaw = FMath::FindDeltaAngleDegrees(static_cast<float>(FaceLed.Y), static_cast<float>(ItemOff.Y));
+		if (bHas)
+		{
+			ItemGlancePoint = Point;
+			const auto Between = [ReachAlpha](const FVector2D& Pair) { return FMath::Lerp(static_cast<float>(Pair.X), static_cast<float>(Pair.Y), ReachAlpha); };
+			const float Share = Between(ItemGlanceShareMinMax);
+			const float YawMax = Between(ItemGlanceYawDegreesMinMax);
+			Want = FVector2D(
+				FMath::Clamp(OffPitch * Share, -Between(ItemGlanceDownDegreesMinMax), Between(ItemGlanceUpDegreesMinMax)),
+				FMath::Clamp(OffYaw * Share, -YawMax, YawMax));
+		}
+	}
+	ItemGlanceTurn = FMath::Vector2DInterpTo(ItemGlanceTurn, Want, DeltaTime, ItemGlanceInterpSpeed);
+	ItemGlanceAlpha = FMath::FInterpTo(ItemGlanceAlpha, bHas ? 1.f : 0.f, DeltaTime, ItemGlanceInterpSpeed);
+	bItemGlanceOn = bCan && ItemGlanceAlpha > 0.05f;
+	LogItemGlance(DeltaTime);
+}
+
+bool UAedirGaitComponent::HeadFaceAxes(FVector& OutForward, FVector& OutUp, FVector& OutLeft) const
+{
+	const USkeletalMeshComponent* Body = CreatureOwner ? CreatureOwner->GetMesh() : nullptr;
+	const int32 HeadIndex = Body && Body->GetSkeletalMeshAsset() ? Body->GetBoneIndex(TEXT("head")) : INDEX_NONE;
+	if (HeadIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	// The head's turn from its rest, applied to the body's forward, up and left.
+	const FQuat Comp = Body->GetComponentQuat();
+	const FQuat Rest = FAnimationRuntime::GetComponentSpaceTransformRefPose(Body->GetSkeletalMeshAsset()->GetRefSkeleton(), HeadIndex).GetRotation();
+	const FQuat Turn = Comp * Body->GetBoneQuaternion(TEXT("head"), EBoneSpaces::ComponentSpace) * Rest.Inverse() * Comp.Inverse();
+	OutForward = Turn.RotateVector(CreatureOwner->GetActorForwardVector());
+	OutUp = Turn.RotateVector(CreatureOwner->GetActorUpVector());
+	OutLeft = Turn.RotateVector(-CreatureOwner->GetActorRightVector());
+	return true;
+}
+
+void UAedirGaitComponent::LogItemGlance(float DeltaTime)
+{
+	static IConsoleVariable* GlanceLog = IConsoleManager::Get().RegisterConsoleVariable(TEXT("aedir.ItemGlanceLog"), 0, TEXT("Log the player's glance at the targeted item: the turn added to the head, the head's facing and the eyes about the view (1)."));
+	ItemGlanceLogLeft -= DeltaTime;
+	const USkeletalMeshComponent* Body = CreatureOwner ? CreatureOwner->GetMesh() : nullptr;
+	if (!GlanceLog || GlanceLog->GetInt() == 0 || ItemGlanceLogLeft > 0.f || !Body || !CreatureOwner->IsPlayerControlled() || !Body->GetSkeletalMeshAsset())
+	{
+		return;
+	}
+	ItemGlanceLogLeft = 0.25f;
+	FVector Forward;
+	FVector Up;
+	FVector Left;
+	if (!HeadFaceAxes(Forward, Up, Left))
+	{
+		return;
+	}
+	const FRotator View = CreatureOwner->GetControlRotation();
+	const auto Angles = [&View](const FVector& Dir)
+	{
+		const FVector In = View.UnrotateVector(Dir);
+		return FVector2D(FMath::RadiansToDegrees(FMath::Atan2(In.Z, In.Size2D())), FMath::RadiansToDegrees(FMath::Atan2(In.Y, In.X)));
+	};
+	const FVector2D Face = Angles(Forward);
+	const FVector Eyes = Body->GetBoneLocation(TEXT("head"));
+	const FVector EyeLine = (GaitState.EyeTargetWorld - Eyes).GetSafeNormal();
+	const float Side = FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(EyeLine, Left), FVector::DotProduct(EyeLine, Forward)));
+	const float Rise = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(EyeLine, Up), -1.0, 1.0)));
+	const bool bBeyond = FMath::Abs(Side) > EyeMaxSideDegrees * 1.5f || Rise > EyeMaxUpDegrees * 1.5f || -Rise > EyeMaxDownDegrees * 1.5f;
+	const UAedirInteractionComponent* Interaction = CreatureOwner->Interaction.Get();
+	const AAedirItemActor* Item = Interaction ? Interaction->GetHighlightedItem() : nullptr;
+	FVector ItemAt = FVector::ZeroVector;
+	FVector Extent;
+	if (Item)
+	{
+		Item->GetActorBounds(true, ItemAt, Extent);
+	}
+	const FVector2D ItemOff = Item ? Angles(ItemAt - Eyes) : FVector2D::ZeroVector;
+	const float EyeToItem = Item ? FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(EyeLine, (ItemAt - Eyes).GetSafeNormal()), -1.0, 1.0))) : -1.f;
+	const float FaceToItem = Item ? FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Forward, (ItemAt - Eyes).GetSafeNormal()), -1.0, 1.0))) : -1.f;
+	float ReachAlpha = 0.f;
+	for (const EAedirHand Hand : { EAedirHand::Left, EAedirHand::Right })
+	{
+		FVector Target;
+		float Alpha = 0.f;
+		if (Interaction && Interaction->GetReachPose(Hand, Target, Alpha))
+		{
+			ReachAlpha = FMath::Max(ReachAlpha, Alpha);
+		}
+	}
+	UE_LOG(LogAedir, Log, TEXT("[Glance] item %s off the view pitch %.1f yaw %.1f, reach %.2f, glance on %d alpha %.2f turn pitch %.1f yaw %.1f; head faces pitch %.1f yaw %.1f about the view, %.1f deg off the item; eyes side %.1f rise %.1f in the head%s, %.1f deg off the item; view pitch %.1f, speed %.0f"),
+		Item ? *Item->GetName() : TEXT("none"), ItemOff.X, ItemOff.Y, ReachAlpha, bItemGlanceOn ? 1 : 0, ItemGlanceAlpha, ItemGlanceTurn.X, ItemGlanceTurn.Y, Face.X, Face.Y, FaceToItem,
+		Side, Rise, bBeyond ? TEXT(" (beyond, straight on)") : TEXT(""), EyeToItem, FRotator::NormalizeAxis(View.Pitch), CreatureOwner->GetVelocity().Size2D());
 }
 
 void UAedirGaitComponent::UpdateTrunkInertia(float DeltaTime, const FTransform& ActorTransform)

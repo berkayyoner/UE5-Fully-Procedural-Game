@@ -995,9 +995,16 @@ FVector AAedirItemActor::GetFlatNormalWorld() const
 		// In the actor's own frame without its scale: the root's scale is the size of its collision box, not of the model.
 		const FTransform ToItem = FTransform(GetActorQuat(), GetActorLocation()).Inverse();
 		TInlineComponentArray<UStaticMeshComponent*> Parts(this);
+		// The root is the collision body, a box as big as the whole item: with drawn parts of its own model besides, it would
+		// hide the thin way, so it counts only for an item that is nothing but its root.
+		bool bHasParts = false;
 		for (const UStaticMeshComponent* Part : Parts)
 		{
-			if (!Part || !Part->GetStaticMesh() || Part == Sheath || Part == BeltSheath)
+			bHasParts |= Part && Part->GetStaticMesh() && Part != GetRootComponent() && Part != Sheath && Part != BeltSheath;
+		}
+		for (const UStaticMeshComponent* Part : Parts)
+		{
+			if (!Part || !Part->GetStaticMesh() || Part == Sheath || Part == BeltSheath || (bHasParts && Part == GetRootComponent()))
 			{
 				continue;
 			}

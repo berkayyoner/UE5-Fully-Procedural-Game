@@ -1442,46 +1442,12 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 			}
 		}
 		// A swung two-edged blade is turned about its own length so an edge goes first along the way its middle really goes:
-		// the edge as the pose has it before this turn, against the blade's own going, so the turn (which leaves the blade's
-		// line where it was) cannot chase itself. Of its two edges the one the wrist already has nearer is kept, so it does
-		// not flip from one to the other half way through a cut.
+		// by the turn UAedirFistArms works out on the real blade, closing what its nearer edge is still off that way.
 		const int32 Slot = Suffix == TEXT("_l") ? 0 : 1;
-		const FVector FlatInItem = GaitData.FistArmItemFlat[Slot];
-		if (bArmed && !FlatInItem.IsNearlyZero())
+		if (bArmed && !GaitData.FistArmItemFlat[Slot].IsNearlyZero() && GaitData.FistArmEdgeRoll[Slot] != 0.f)
 		{
-			const FQuat ItemRotation = HandRotation * ItemInHand;
-			const FVector Blade = ItemRotation.GetAxisX();
-			if (EdgeRollFrame[Slot] != GFrameCounter)
-			{
-				float Wanted = 0.f;
-				const FVector BladeWorld = MeshToWorld.TransformVectorNoScale(Blade);
-				const FVector Way = FVector::VectorPlaneProject(GaitData.FistArmBladeGoing[Slot], BladeWorld);
-				const float Speed = Way.Size();
-				const FVector2D Speeds = GaitData.FistArmEdgeLeadSpeedMinMax;
-				const float Weight = FMath::SmoothStep(static_cast<float>(Speeds.X), static_cast<float>(FMath::Max(Speeds.Y, Speeds.X + 1.0)), Speed);
-				const FVector Edge = FVector::VectorPlaneProject(MeshToWorld.TransformVectorNoScale(ItemRotation.RotateVector(FVector::CrossProduct(FVector::XAxisVector, FlatInItem))), BladeWorld).GetSafeNormal();
-				if (Weight > 0.f && !Edge.IsNearlyZero())
-				{
-					const FVector Along = Way / Speed;
-					const float Most = GaitData.FistArmEdgeLeadMaxDegrees;
-					float Angle = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>((Edge ^ Along) | BladeWorld), static_cast<float>(Edge | Along)));
-					// The other edge is half a turn round: take whichever is nearer the turn the wrist has, within reach.
-					const float Other = Angle > 0.f ? Angle - 180.f : Angle + 180.f;
-					const float Kept = EdgeRollKept[Slot];
-					const bool bOtherNearer = FMath::Abs(Other - Kept) < FMath::Abs(Angle - Kept);
-					const bool bOtherReach = FMath::Abs(Other) <= Most + 30.f;
-					const bool bThisReach = FMath::Abs(Angle) <= Most + 30.f;
-					Angle = (bOtherNearer && bOtherReach) || !bThisReach ? Other : Angle;
-					Wanted = FMath::Clamp(Angle, -Most, Most) * Weight;
-				}
-				EdgeRollKept[Slot] = PoseDeltaSeconds > 0.f ? FMath::FInterpTo(EdgeRollKept[Slot], Wanted, PoseDeltaSeconds, GaitData.FistArmEdgeLeadRate) : EdgeRollKept[Slot];
-				EdgeRollFrame[Slot] = GFrameCounter;
-			}
-			HandRotation = FQuat(Blade, FMath::DegreesToRadians(EdgeRollKept[Slot])) * HandRotation;
-		}
-		else
-		{
-			EdgeRollKept[Slot] = 0.f;
+			const FVector Blade = (HandRotation * ItemInHand).GetAxisX();
+			HandRotation = FQuat(Blade, FMath::DegreesToRadians(GaitData.FistArmEdgeRoll[Slot])) * HandRotation;
 		}
 		// The hand turns the share of the way to the fist's own turn, from where the arm's turn has carried it.
 		SolvedHand.SetRotation(FQuat::Slerp(SolvedHand.GetRotation(), HandRotation, Share).GetNormalized());
