@@ -881,6 +881,9 @@ public:
 	// The free (photo) camera is flying instead of the body's own view.
 	bool IsPhotoCamera() const { return bPhotoCamera; }
 
+	// V is held: the camera goes round the body while the body keeps its way.
+	bool IsOrbitHeld() const { return bOrbitHeld; }
+
 	// Logs how high above the ground the hands, elbows, head and knees of the nearest other body are, to see a fallen body
 	// lie slack or stay stiff.
 	UFUNCTION(Exec)

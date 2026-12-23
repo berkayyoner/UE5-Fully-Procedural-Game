@@ -5002,12 +5002,13 @@ void UAedirCombatComponent::LetEdgeThroughSkin(EAedirHand Hand, const FVector& F
 	}
 }
 
-void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, const FHitResult& Hit, const FVector& TipVelocity, const FVector& BladeDir, double Now)
+void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, const FHitResult& Hit, const FVector& TipVelocity, const FVector& BladeDir, double Now, float CameInSpeed, float MassEff, bool bInCut)
 {
 	// The edge of a blade cuts the skin wherever it is drawn over it: in a cut going on through the body, in one dragged
-	// across it, or in a blade only drawn along the skin. Each new place it reaches along the way is opened, a shallow cut
-	// beside the last, so the cut is as long as the way the edge touched. Its flat only presses; steel or mail over the
-	// place is not cut through.
+	// across it, or in a blade drawn along the skin hard enough. Each new place it reaches along the way is opened, a shallow
+	// cut beside the last, so the cut is as long as the way the edge touched. Its flat only presses; steel or mail over the
+	// place is not cut through. An edge that only brushes the skin, with less than EdgeCutLeastJoules coming into it and no
+	// cut of its own to draw on, opens nothing however fast it slides past.
 	const AAedirItemActor* HeldItem = GetHeldItem(Hand);
 	if (!IsAuthoritative() || !HeldItem || HeldItem->GetDamageType() != EAedirDamageType::Slash || !Victim || !Victim->Wounds || Creature->IsFriendOf(Victim) || (Victim->Stats && Victim->Stats->bInvulnerable))
 	{
@@ -5031,13 +5032,17 @@ void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, 
 	{
 		return;
 	}
-	if (LastSliceVictim[Index].Get() == Victim && Now - LastSliceTime[Index] < AedirSliceKeepSeconds && FVector::Dist(At, LastSlicePoint[Index]) < AedirSliceStepCm)
+	const bool bDrawingOn = LastSliceVictim[Index].Get() == Victim && Now - LastSliceTime[Index] < AedirSliceKeepSeconds;
+	if (bDrawingOn && FVector::Dist(At, LastSlicePoint[Index]) < AedirSliceStepCm)
 	{
 		return;
 	}
-	LastSliceVictim[Index] = Victim;
-	LastSlicePoint[Index] = At;
-	LastSliceTime[Index] = Now;
+	const float Pressed = ComputeImpactEnergy(MassEff * GetStrengthBlowScale(), CameInSpeed) * (1.f - Armour.Protection);
+	if (!bInCut && !bDrawingOn && Pressed < EdgeCutLeastJoules)
+	{
+		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Slice] %s's edge brushes %s's %s at %.0f cm/s (%.0f into it, %.1f J): too light to cut"), *Creature->GetName(), *Victim->GetName(), *Bone.ToString(), Speed, CameInSpeed, Pressed);
+		return;
+	}
 	const float Severity = FMath::Lerp(AedirSliceSeverityMinMax.X, AedirSliceSeverityMinMax.Y, FMath::SmoothStep(AedirSliceLeastSpeed, AedirSliceFullSpeed, Speed)) * (1.f - Armour.Protection);
 	Victim->Wounds->SetStriker(HeldItem->GetRootComponent());
 	// What is worn over the place slows the edge for the muscle under it.
@@ -5047,6 +5052,9 @@ void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, 
 	Victim->Wounds->SetCutWay(FVector::ZeroVector, FVector::ZeroVector);
 	if (bOpened)
 	{
+		LastSliceVictim[Index] = Victim;
+		LastSlicePoint[Index] = At;
+		LastSliceTime[Index] = Now;
 		UAedirSfxSubsystem::Play(this, EAedirSfx::Cut, At, FMath::Lerp(0.2f, 0.7f, FMath::SmoothStep(AedirSliceLeastSpeed, AedirSliceFullSpeed, Speed)));
 		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Slice] %s's edge opens %s's %s at %.0f cm/s, %.2f deep"), *Creature->GetName(), *Victim->GetName(), *Bone.ToString(), Speed, Severity);
 	}
@@ -5147,8 +5155,6 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 					Skin->KeepIn(ItemBody->GetBodyInstance(NAME_None, false), Victim->GetMesh()->GetBodyInstance(Hit.BoneName), AedirSkinPassSeconds);
 				}
 			}
-			// An edge that touches the skin cuts it where it goes, whether the blow counts again or not.
-			SliceAlong(Hand, Victim, Hit, TipVelocity, BladeDir, Now);
 			const float RelativeSpeed = FMath::Max(0.f, static_cast<float>(FVector::DotProduct(TipVelocity - Victim->GetVelocity(), -Hit.ImpactNormal)));
 			// The speed it came in at: stopped against the body (by the physics, or by the arm holding it there), the frame it
 			// touches shows it slow, though it arrived fast a moment before.
@@ -5157,6 +5163,9 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 			{
 				CameInSpeed = FMath::Max(CameInSpeed, static_cast<float>(FVector::DotProduct(Entry.Value - Victim->GetVelocity(), -Hit.ImpactNormal)));
 			}
+			// An edge that touches the skin hard enough, or one going on through a cut, cuts it where it goes, whether the blow
+			// counts again or not.
+			SliceAlong(Hand, Victim, Hit, TipVelocity, BladeDir, Now, CameInSpeed, MassEff, bPassing || Arm.LodgedIn.IsValid());
 			// A blade that has stayed against the body since it last struck presses or grinds; only one that comes off
 			// and strikes again lands a new blow.
 			// A cut that goes on from one part of the body into another lands on each: only the same part waits out the
@@ -5453,8 +5462,11 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 	UE_LOG(LogAedir, Log, TEXT("Impact: %s hit %s on %s%s, %.0f cm/s, %.1f kg, %.0f J, %.1f damage, balance %.2f, down %d"), *Creature->GetName(), *Victim->GetName(), *Bone.ToString(), bFlat ? TEXT(" with the flat") : TEXT(""), RelativeSpeed, MassEff, Energy, AppliedDamage,
 		Victim->Balance ? Victim->Balance->GetBalance() : 1.f, Victim->Balance && Victim->Balance->IsRagdoll() ? 1 : 0);
 
+	// Too little behind the edge to open the skin: it neither cuts nor is heard cutting.
+	const bool bEdgeTooLight = Energy * ArmorFactor < EdgeCutLeastJoules;
+	bool bCutOpened = false;
 	bool bSevered = false;
-	if (Victim->Wounds && Landed == EAedirDamageType::Slash && !bGlance)
+	if (Victim->Wounds && Landed == EAedirDamageType::Slash && !bGlance && !bEdgeTooLight)
 	{
 		const FVector CutNormal = FVector::CrossProduct(TipVelocity.GetSafeNormal(), BladeAxis).GetSafeNormal();
 		// Only the edge chops: a blade drawn along its own length, or pushed in point first, opens a wound but takes nothing off.
@@ -5473,18 +5485,22 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		// fast across the skin it cuts as deep as one driven straight in.
 		const FVector EdgeMotion = (TipVelocity - Victim->GetVelocity()).GetSafeNormal() * EdgeSpeed * ArmorFactor;
 		Victim->Wounds->SetCutWay(EdgeMotion, BladeAxis, CutLevel);
+		const float WoundSpeed = CutLevel >= 1 ? EdgeSpeed : RelativeSpeed;
 		if (bGlance && Landed == EAedirDamageType::Slash && !bMetalOver)
 		{
 			// As deep as the blow was hard: a light touch of the edge only marks the skin, or not at all.
-			const float Hard = FMath::SmoothStep(AedirGlanceCutLeastJoules, AedirGlanceCutFullJoules, Energy);
+			const float Hard = bEdgeTooLight ? 0.f : FMath::SmoothStep(AedirGlanceCutLeastJoules, AedirGlanceCutFullJoules, Energy);
 			if (Hard > 0.f)
 			{
-				Victim->Wounds->AddSlice(Bone, Hit.ImpactPoint, Hit.ImpactNormal, FMath::Lerp(AedirSliceGlanceSeverityMinMax.X, AedirSliceGlanceSeverityMinMax.Y, FMath::Clamp(CutShare / AedirCutGlanceShare, 0.f, 1.f)) * Hard * ArmorFactor, TipVelocity, CutLevel >= 1 ? EdgeSpeed : RelativeSpeed);
+				bCutOpened = Victim->Wounds->AddSlice(Bone, Hit.ImpactPoint, Hit.ImpactNormal, FMath::Lerp(AedirSliceGlanceSeverityMinMax.X, AedirSliceGlanceSeverityMinMax.Y, FMath::Clamp(CutShare / AedirCutGlanceShare, 0.f, 1.f)) * Hard * ArmorFactor, TipVelocity, WoundSpeed);
 			}
 		}
 		else
 		{
-			Victim->Wounds->AddWound(Bone, Hit.ImpactPoint, Hit.ImpactNormal, bGlance ? EAedirDamageType::Blunt : Landed, Energy * DamageShare, VictimZoneProtection, TipVelocity, CutLevel >= 1 ? EdgeSpeed : RelativeSpeed);
+			// An edge too light to cut presses on the skin as a blunt thing would.
+			const EAedirDamageType WoundType = bGlance || (bEdgeTooLight && Landed == EAedirDamageType::Slash) ? EAedirDamageType::Blunt : Landed;
+			const bool bWounded = Victim->Wounds->AddWound(Bone, Hit.ImpactPoint, Hit.ImpactNormal, WoundType, Energy * DamageShare, VictimZoneProtection, TipVelocity, WoundSpeed);
+			bCutOpened = bWounded && WoundType != EAedirDamageType::Blunt && (WoundType != EAedirDamageType::Slash || WoundSpeed >= Victim->Wounds->EdgeCutLeastSpeed);
 		}
 		Victim->Wounds->SetStriker(nullptr);
 		Victim->Wounds->SetCutWay(FVector::ZeroVector, FVector::ZeroVector);
@@ -5493,9 +5509,13 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		{
 			CrushPlace(Victim, Bone, Hit.ImpactPoint, Hit.ImpactNormal, Energy, VictimZoneProtection);
 		}
-		LastSlicePoint[HandIndex(Hand)] = Hit.ImpactPoint;
-		LastSliceVictim[HandIndex(Hand)] = Victim;
-		LastSliceTime[HandIndex(Hand)] = GetWorld()->GetTimeSeconds();
+		// The edge draws on from a cut it opened; a touch that opened none leaves it nothing to draw on.
+		if (bCutOpened)
+		{
+			LastSlicePoint[HandIndex(Hand)] = Hit.ImpactPoint;
+			LastSliceVictim[HandIndex(Hand)] = Victim;
+			LastSliceTime[HandIndex(Hand)] = GetWorld()->GetTimeSeconds();
+		}
 	}
 
 	USkeletalMeshComponent* VictimBody = Victim->GetMesh();
@@ -5578,21 +5598,19 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 				UAedirSfxSubsystem::Play(this, FistSound, At, FistLoud, FistSpeedShare);
 			}
 		}
-		else if (bGlance)
-		{
-			// An edge glancing off: off steel it rings as the armour above, off skin or cloth it slices, quietly.
-			if (!(Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft))
-			{
-				UAedirSfxSubsystem::Play(this, EAedirSfx::Cut, At, FMath::Max(Loud * 0.6f, 0.25f));
-			}
-		}
-		else if (bPointFirst)
+		else if (bPointFirst && !bGlance)
 		{
 			UAedirSfxSubsystem::Play(this, EAedirSfx::Stab, At, Loud);
 		}
-		else
+		else if (bCutOpened || bSevered)
 		{
-			UAedirSfxSubsystem::Play(this, EAedirSfx::Cut, At, Loud);
+			// An edge is heard slicing only where it opened the skin; glancing off it slices quietly.
+			UAedirSfxSubsystem::Play(this, EAedirSfx::Cut, At, bGlance ? FMath::Max(Loud * 0.6f, 0.25f) : Loud);
+		}
+		else if (!bEdgeTooLight && !(Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft))
+		{
+			// Hard enough to be a blow but opening nothing, the edge lands dully on the flesh, as its flat would.
+			UAedirSfxSubsystem::Play(this, EAedirSfx::BodyImpact, At, Loud);
 		}
 		// A heavy point driven in is heard in the whole body as well; an edge is heard only as it cuts.
 		if (Energy > AedirSfxHeavyJoules && bEdged && bPointFirst && !bGlance)

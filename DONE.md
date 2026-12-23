@@ -1002,3 +1002,5 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - Cut wounds: blood wells along the whole cut and leaves its lower lip in 2-4 runs of different lengths (one main, thicker); the lips are swollen wet flesh with the skin's thickness showing, no black cut-out outline.
 - Running with a weapon: the sword hand's wrist bends the point down and forward and the arm swings less (held steady towards its average place), so the blade no longer hits the head; one-handed at right 100% the elbow stays bent; at left 100% the wrist rises to an upward bend after the 80% down-bend.
 - Feet off the ground keep the facing a planted foot would have, eased in on take-off and out on landing, so feet no longer swing sideways when jumping in the fight stance (aedir.FootYawLog).
+- Steel strikes throw 3 to 7 sparks that live 0.15 to 0.4 s, so they can be seen.
+- Pointing (B) while V turns the camera round keeps the finger on the world spot it pointed at when V went down, and follows the view again once V is let go.

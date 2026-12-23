@@ -31,7 +31,7 @@ public:
 
 	// How many sparks fly off at the least and at full strength.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0"))
-	FIntPoint SparkCountMinMax = FIntPoint(2, 6);
+	FIntPoint SparkCountMinMax = FIntPoint(3, 7);
 
 	// How fast a spark leaves the steel, slowest and fastest.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0", Units="cm/s"))
@@ -39,7 +39,7 @@ public:
 
 	// How long a spark glows before it is out, shortest and longest.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0.01", Units="s"))
-	FVector2D SparkLifeMinMax = FVector2D(0.08, 0.3);
+	FVector2D SparkLifeMinMax = FVector2D(0.15, 0.4);
 
 	// How wide a spark's glow is; its hot core is about a third of it.
 	UPROPERTY(EditAnywhere, Category="Aedir|Sparks", meta=(ClampMin="0.01", Units="cm"))

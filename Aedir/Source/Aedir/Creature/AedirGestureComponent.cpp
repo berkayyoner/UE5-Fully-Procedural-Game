@@ -14,6 +14,7 @@
 #include "Net/UnrealNetwork.h"
 #include "Npc/AedirNpc.h"
 #include "Physics/AedirBalanceComponent.h"
+#include "Player/AedirPlayerCharacter.h"
 
 UAedirGestureComponent::UAedirGestureComponent()
 {
@@ -442,6 +443,7 @@ void UAedirGestureComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	{
 		// Out cold nothing is held up; a player who comes round has to raise the hands anew, anyone else raises them again.
 		bPointing = false;
+		bPointHeld = false;
 		SurrenderShare = 0.f;
 		if (Creature->IsPlayerControlled())
 		{
@@ -451,6 +453,7 @@ void UAedirGestureComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		return;
 	}
 	UpdateCrouch(DeltaTime);
+	UpdatePointHeld();
 	const float Before = SurrenderShare;
 	// Running off the hands come down.
 	SurrenderShare = FMath::FInterpConstantTo(SurrenderShare, bSurrender && !bFleeing ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(bSurrender ? SurrenderSeconds : SurrenderLowerSeconds, 0.05f));
@@ -470,7 +473,38 @@ void UAedirGestureComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	}
 }
 
+bool UAedirGestureComponent::IsLookingRound() const
+{
+	const AAedirPlayerCharacter* Player = Cast<AAedirPlayerCharacter>(GetOwner());
+	return Player && Player->IsLocallyControlled() && Player->IsOrbitHeld();
+}
+
+void UAedirGestureComponent::UpdatePointHeld()
+{
+	if (!IsPointing() || !IsLookingRound())
+	{
+		bPointHeld = false;
+		return;
+	}
+	if (!bPointHeld)
+	{
+		// Taken the frame V goes down, before the camera has turned: the view still looks where the body does.
+		PointHeldPlace = FindPointedPlace();
+		bPointHeld = true;
+	}
+}
+
 FVector UAedirGestureComponent::GetPointedPlace() const
+{
+	// The camera going round on V does not take the finger with it.
+	if (bPointHeld && IsPointing() && IsLookingRound())
+	{
+		return PointHeldPlace;
+	}
+	return FindPointedPlace();
+}
+
+FVector UAedirGestureComponent::FindPointedPlace() const
 {
 	const AAedirCreature* Creature = GetCreature();
 	const UWorld* World = GetWorld();

@@ -1282,14 +1282,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Spine", meta=(ClampMin="0"))
 	float GaitSwagger = 1.f;
 
+	// Shares of the look's yaw taken by the head, the neck and the spine (the chest and back) before their limits; they add
+	// up to 1, so the eyes reach the look with the body still, and the back takes a good part of it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
-	float HeadYawScale = 0.45f;
+	float HeadYawScale = 0.35f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
-	float NeckYawScale = 0.3f;
+	float NeckYawScale = 0.25f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
-	float SpineTwistScale = 0.25f;
+	float SpineTwistScale = 0.4f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float HeadYawLimitDegrees = 70.f;
@@ -1298,7 +1300,7 @@ public:
 	float NeckYawLimitDegrees = 45.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
-	float SpineTwistLimitDegrees = 30.f;
+	float SpineTwistLimitDegrees = 40.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float HeadPitchShare = 0.5f;

@@ -57,7 +57,6 @@ namespace
 	constexpr float FoliageBendDistance = 10.f;
 	// Share of the foliage pack's own lean away from a leg that is kept: its own pushes the grass down out of sight.
 	constexpr float FoliageBendStrengthShare = 0.15f;
-	constexpr float FoliageWindFollow = 0.4f;
 	constexpr float FoliageGrassSwaySpeed = 0.55f;
 	const TCHAR* const FoliageNaniteGrassRoot = TEXT("/Game/OWD_Nanite_Base_Grass/Meshes/");
 	const TCHAR* const FoliageScannedGrassRoot = TEXT("/Game/Aedir/Megascans/Grass/");
@@ -579,7 +578,8 @@ void UAedirFoliageSubsystem::UpdateWind(float DeltaTime)
 	const UAedirWeatherSubsystem* Weather = World->GetSubsystem<UAedirWeatherSubsystem>();
 	const AAedirWeatherManager* Manager = Weather ? Weather->GetManager() : nullptr;
 	const float Wanted = Manager ? Manager->GetWindShare() : 0.35f;
-	WindNow = FMath::FInterpTo(WindNow, Wanted, DeltaTime, FoliageWindFollow);
+	// The weather's wind steps at once when it turns; the foliage follows it at an even pace.
+	WindNow = WindNow < 0.f ? Wanted : FMath::FInterpConstantTo(WindNow, Wanted, DeltaTime, 1.f / FMath::Max(WindChangeSeconds, 0.1f));
 
 	if (UDynamicWindSubsystem* TreeWind = World->GetSubsystem<UDynamicWindSubsystem>())
 	{
@@ -588,9 +588,11 @@ void UAedirFoliageSubsystem::UpdateWind(float DeltaTime)
 		Parameters.SimulationCenter = Viewer && Viewer->GetPawn() ? Viewer->GetPawn()->GetActorLocation() : FVector::ZeroVector;
 		Parameters.SimulationExtents = FoliageWindExtentsCm;
 		Parameters.WindDirection = FRotator(0.f, AAedirWeatherManager::WeatherWindYawDegrees, 0.f).Vector();
-		// Even a storm only sways a spruce and bends its crown a little; a gale that lays trees over is beyond any weather here.
-		Parameters.WindSpeed = FMath::Lerp(3.f, 16.f, WindNow);
-		Parameters.WindAmplitude = FMath::Lerp(0.4f, 0.9f, WindNow);
+		// The engine sways the branches by the time since the game began times this speed, so it never changes with the
+		// weather (that would sweep the sway through many swings at once): the weather moves only how far they bend. Even a
+		// storm only sways a spruce and bends its crown a little; a gale that lays trees over is beyond any weather here.
+		Parameters.WindSpeed = TreeWindSpeed;
+		Parameters.WindAmplitude = FMath::Lerp(TreeWindAmplitudeMin, TreeWindAmplitudeMax, WindNow);
 		TreeWind->UpdateWindParameters(Parameters);
 	}
 

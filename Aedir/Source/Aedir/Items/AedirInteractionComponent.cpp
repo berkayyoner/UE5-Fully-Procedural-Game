@@ -1026,6 +1026,18 @@ AAedirItemActor* UAedirInteractionComponent::GetHeldItem(EAedirHand Hand) const
 	return Slot.State == EAedirHandState::Holding ? Slot.Item.Get() : nullptr;
 }
 
+float UAedirInteractionComponent::GetHandHeldWeight() const
+{
+	const AAedirItemActor* LeftItem = GetHeldItem(EAedirHand::Left);
+	const AAedirItemActor* RightItem = GetHeldItem(EAedirHand::Right);
+	float Total = LeftItem ? LeftItem->Weight : 0.f;
+	if (RightItem && RightItem != LeftItem)
+	{
+		Total += RightItem->Weight;
+	}
+	return Total;
+}
+
 float UAedirInteractionComponent::GetCarriedWeight() const
 {
 	float Total = 0.f;

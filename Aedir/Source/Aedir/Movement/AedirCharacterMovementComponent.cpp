@@ -5,6 +5,7 @@
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
 #include "GameFramework/Character.h"
+#include "Items/AedirInteractionComponent.h"
 #include "Physics/AedirBalanceComponent.h"
 #include "Surface/AedirFootstepComponent.h"
 #include "Wounds/AedirWoundComponent.h"
@@ -24,7 +25,6 @@ namespace
 	// Running in the fight stance is still slower than an open run, but not held to a walk.
 	constexpr float AedirFightStanceRunShare = 0.8f;
 	constexpr float AedirBodyMovingSpeed = 20.f;
-	constexpr float AedirTurnInPlaceFinishYaw = 5.f;
 	constexpr float AedirJumpFireRemainingShare = 0.2f;
 
 	float SmoothStep01(float Alpha)
@@ -247,6 +247,7 @@ void UAedirCharacterMovementComponent::PhysicsRotation(float DeltaTime)
 	if (bMovingBody)
 	{
 		bTurningInPlace = false;
+		StandingTurnHeldSeconds = 0.f;
 
 		const float Sign = YawDelta < 0.f ? -1.f : 1.f;
 		float Step = 0.f;
@@ -272,7 +273,13 @@ void UAedirCharacterMovementComponent::PhysicsRotation(float DeltaTime)
 
 	BodyYawRate = 0.f;
 
-	if (!bTurningInPlace && FMath::Abs(YawDelta) > StandingLookYawLimit)
+	// The head and trunk take the look alone up to the lower bound; past it the feet step round once the look has stayed
+	// there a while, and past the upper bound at once.
+	const float TwistOnlyYaw = FMath::Max(StandingTurnYawMinMax.X, 0.f);
+	const float StepAtOnceYaw = FMath::Max(StandingTurnYawMinMax.Y, TwistOnlyYaw);
+	const float LookOff = FMath::Abs(YawDelta);
+	StandingTurnHeldSeconds = LookOff > TwistOnlyYaw ? StandingTurnHeldSeconds + DeltaTime : 0.f;
+	if (!bTurningInPlace && (LookOff > StepAtOnceYaw || StandingTurnHeldSeconds >= StandingTurnHoldSeconds))
 	{
 		bTurningInPlace = true;
 	}
@@ -285,7 +292,7 @@ void UAedirCharacterMovementComponent::PhysicsRotation(float DeltaTime)
 	const float Step = FMath::Clamp(YawDelta, -TurnInPlaceRate * DeltaTime, TurnInPlaceRate * DeltaTime);
 	SetBodyYaw(CurrentYaw + Step);
 
-	if (FMath::Abs(FMath::FindDeltaAngleDegrees(CurrentYaw + Step, DesiredYaw)) < AedirTurnInPlaceFinishYaw)
+	if (FMath::Abs(FMath::FindDeltaAngleDegrees(CurrentYaw + Step, DesiredYaw)) < StandingTurnFinishYaw)
 	{
 		bTurningInPlace = false;
 	}
@@ -335,6 +342,7 @@ float UAedirCharacterMovementComponent::GetMaxSpeed() const
 	}
 
 	Speed *= 1.f - MaxCarrySlowdown * GetCarryRatio();
+	Speed *= GetHandLoadSpeedMultiplier();
 
 	if (const AAedirCreature* Creature = Cast<AAedirCreature>(GetCharacterOwner()); Creature && Creature->Combat)
 	{
@@ -490,6 +498,29 @@ float UAedirCharacterMovementComponent::GetCarryRatio() const
 
 	const float Capacity = Creature->GetCarryCapacity();
 	return Capacity > 0.f ? FMath::Clamp(Creature->GetCarriedWeight() / Capacity, 0.f, 1.f) : 0.f;
+}
+
+float UAedirCharacterMovementComponent::GetHandLoadSpeedMultiplier() const
+{
+	const AAedirCreature* Creature = Cast<AAedirCreature>(GetCharacterOwner());
+	if (!Creature || !Creature->Interaction)
+	{
+		return 1.f;
+	}
+
+	const float Kilos = Creature->Interaction->GetHandHeldWeight();
+	const float SpanKg = HandLoadRunSlowKgMax - HandLoadRunSlowKgMin;
+	const float Alpha = SpanKg > KINDA_SMALL_NUMBER
+		? FMath::Clamp((Kilos - HandLoadRunSlowKgMin) / SpanKg, 0.f, 1.f)
+		: (Kilos > HandLoadRunSlowKgMin ? 1.f : 0.f);
+	if (Alpha <= 0.f)
+	{
+		return 1.f;
+	}
+
+	const float RunSlowdown = (1.f - FMath::Clamp(HandLoadRunSpeedShareAtMax, 0.f, 1.f)) * FMath::Pow(Alpha, FMath::Max(HandLoadRunSlowExponent, 0.1f));
+	const float Share = IsRunningNow() ? 1.f : FMath::Clamp(HandLoadWalkSlowShare, 0.f, 1.f);
+	return 1.f - RunSlowdown * Share;
 }
 
 float UAedirCharacterMovementComponent::GetDirectionalSpeedMultiplier() const

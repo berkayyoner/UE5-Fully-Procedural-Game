@@ -214,6 +214,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage")
 	float WeaponFullHarmJoules = 200.f;
 
+	// An edge that meets the skin with less than EdgeCutLeastJoules behind it (counted at the speed it came into the skin,
+	// after what is worn over the place) opens no cut and is not heard cutting: it only touches. An edge already drawing a
+	// cut it opened goes on cutting along its way whatever it presses with.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage")
+	float EdgeCutLeastJoules = 15.f;
+
 	// A weapon's harm: each joule of the blow counts WeaponEnergyDamageScale (a fist ImpactDamageScale) besides the
 	// weapon's own damage, and all of it is weighed by WeaponDamageShare.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage")
@@ -1362,7 +1368,7 @@ private:
 	TWeakObjectPtr<AActor> LastSliceVictim[2];
 	double LastSliceTime[2] = { -1.0, -1.0 };
 	void LetEdgeThroughSkin(EAedirHand Hand, const FVector& From, const FVector& To, const FVector& FromVelocity, const FVector& ToVelocity);
-	void SliceAlong(EAedirHand Hand, class AAedirCreature* Victim, const FHitResult& Hit, const FVector& TipVelocity, const FVector& BladeDir, double Now);
+	void SliceAlong(EAedirHand Hand, class AAedirCreature* Victim, const FHitResult& Hit, const FVector& TipVelocity, const FVector& BladeDir, double Now, float CameInSpeed, float MassEff, bool bInCut);
 	void Rebound(EAedirHand Hand, FAedirArmDynamics& Arm, const FVector& Normal, float IntoSpeed, float Length);
 	double LastWhooshTime[2] = { -1.0, -1.0 };
 	TWeakObjectPtr<AActor> TouchVictim[2];

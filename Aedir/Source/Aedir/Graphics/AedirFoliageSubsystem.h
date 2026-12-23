@@ -31,6 +31,23 @@ public:
 	// Covers a stretch of ground, skipping what stands on it. Around is the middle, on the ground.
 	void PlantMeadow(const FVector& Around, float HalfSizeCm, float DensityPerSquareMeter, int32 RandomSeed);
 
+	// The engine's tree wind sways every branch by the time since the game began times the wind speed, so a speed that
+	// changes while the weather turns sweeps the sway through many swings at once and the trees whip. The speed is held
+	// here, and the weather moves only how far the branches bend.
+	UPROPERTY(EditAnywhere, Category = "Aedir|Wind", meta = (ClampMin = "0.0"))
+	float TreeWindSpeed = 10.f;
+
+	// How far the branches bend in the calmest weather and in the wildest storm.
+	UPROPERTY(EditAnywhere, Category = "Aedir|Wind", meta = (ClampMin = "0.0"))
+	float TreeWindAmplitudeMin = 0.15f;
+
+	UPROPERTY(EditAnywhere, Category = "Aedir|Wind", meta = (ClampMin = "0.0"))
+	float TreeWindAmplitudeMax = 1.3f;
+
+	// Seconds the wind on grass and trees takes to go from dead calm to a full storm, or back, when the weather turns.
+	UPROPERTY(EditAnywhere, Category = "Aedir|Wind", meta = (ClampMin = "0.1"))
+	float WindChangeSeconds = 20.f;
+
 	// Stands trees in a ring around a place, with a trunk that can be walked into. They sway on the wind of the weather.
 	void PlantTrees(const FVector& Around, float InnerCm, float OuterCm, int32 Count, int32 RandomSeed);
 
@@ -92,6 +109,7 @@ private:
 	TArray<FCrushed> Crushed;
 	TSet<TPair<UInstancedStaticMeshComponent*, int32>> CrushedKeys;
 	float CrushTimer = 0.f;
-	float WindNow = 1.f;
+	// Below zero until the first tick, which takes the weather's wind as it is.
+	float WindNow = -1.f;
 	bool bBendSet = false;
 };

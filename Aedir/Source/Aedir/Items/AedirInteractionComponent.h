@@ -429,6 +429,10 @@ public:
 	UFUNCTION(BlueprintPure, Category="Aedir|Interaction")
 	float GetCarriedWeight() const;
 
+	// Kilos of what the hands hold just now (weapons and carried objects), a two-handed hold counted once.
+	UFUNCTION(BlueprintPure, Category="Aedir|Interaction")
+	float GetHandHeldWeight() const;
+
 	UFUNCTION(BlueprintPure, Category="Aedir|Interaction")
 	AAedirItemActor* GetHighlightedItem() const;
 

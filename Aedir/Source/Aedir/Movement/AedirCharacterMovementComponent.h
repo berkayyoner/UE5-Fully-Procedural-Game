@@ -65,6 +65,30 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
 	float MaxCarrySlowdown = 0.45f;
 
+	// What the hands hold (weapons and carried objects) slows a run on top of the whole load: nothing up to
+	// HandLoadRunSlowKgMin, falling to HandLoadRunSpeedShareAtMax of the run speed at HandLoadRunSlowKgMax and beyond.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", Units="kg"))
+	float HandLoadRunSlowKgMin = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", Units="kg"))
+	float HandLoadRunSlowKgMax = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", ClampMax="1"))
+	float HandLoadRunSpeedShareAtMax = 0.5f;
+
+	// Shape of the fall between the two weights: 1 is even, below 1 the first kilos tell more (a two-handed sword
+	// clearly, a dagger barely).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0.1", ClampMax="3"))
+	float HandLoadRunSlowExponent = 0.85f;
+
+	// The share of that slowdown a walk (not running) still feels.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", ClampMax="1"))
+	float HandLoadWalkSlowShare = 0.15f;
+
+	// The speed share the hands' load leaves now (1 with empty hands), running or walking as the body moves now.
+	UFUNCTION(BlueprintPure, Category="Aedir|Movement")
+	float GetHandLoadSpeedMultiplier() const;
+
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Aedir|Movement")
 	bool bWantsToRun = false;
 
@@ -80,8 +104,19 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
 	float MaxBodyHeadYawWhileMoving = 60.f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
-	float StandingLookYawLimit = 70.f;
+	// Standing still, how far the look may go round from the body before the feet step round after it (degrees).
+	// Up to X the head and trunk alone take the look and the body never turns; between X and Y the feet step round only
+	// once the look has stayed there for StandingTurnHoldSeconds; past Y they step round at once.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", ClampMax="180", Units="Degrees"))
+	FVector2D StandingTurnYawMinMax = FVector2D(60.f, 90.f);
+
+	// Seconds the look must stay past StandingTurnYawMinMax.X (but within Y) before the feet step round to it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", Units="s"))
+	float StandingTurnHoldSeconds = 1.f;
+
+	// A turn in place ends once the body is within this many degrees of the look.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", Units="Degrees"))
+	float StandingTurnFinishYaw = 5.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
 	float TurnInPlaceRate = 130.f;
@@ -94,6 +129,9 @@ public:
 	bool bTurningInPlace = false;
 
 	float BodyYawRate = 0.f;
+
+	// Seconds the standing look has stayed past StandingTurnYawMinMax.X.
+	float StandingTurnHeldSeconds = 0.f;
 
 	// Speed left on the steepest walkable slope, going up and going down.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")

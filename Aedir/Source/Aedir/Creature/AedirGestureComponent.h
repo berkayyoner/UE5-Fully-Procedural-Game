@@ -192,7 +192,7 @@ public:
 	// A blow or a foe in sight.
 	void Threaten();
 
-	// The place it looks at, which it points to.
+	// The place it looks at, which it points to; while V takes the camera round, the place it pointed at when that began.
 	FVector GetPointedPlace() const;
 
 	// Seconds down it takes for this body to give up now; below 0 it never does.
@@ -227,9 +227,18 @@ private:
 	// A foe within SurrenderLookCm still fighting: alive, awake and not given up itself. Nobody gives up to no one.
 	bool HasFoeFighting() const;
 	float GetAggression() const;
+	// The camera is going round the body on V, not looking where the body does.
+	bool IsLookingRound() const;
+	// The place the view looks at this moment.
+	FVector FindPointedPlace() const;
+	// Pointing while the camera goes round, the place is kept once and pointed at until V is let go.
+	void UpdatePointHeld();
 
 	UPROPERTY(Replicated)
 	bool bPointing = false;
+
+	bool bPointHeld = false;
+	FVector PointHeldPlace = FVector::ZeroVector;
 
 	UPROPERTY(Replicated)
 	bool bSurrender = false;
