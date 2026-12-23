@@ -195,6 +195,11 @@ namespace
 		SetWorn(TEXT("LeatherShoes"), TEXT("/Game/Megascans/3D_Assets/MedievalShoes/SK_MedievalShoes.SK_MedievalShoes"));
 		for (FAedirItemDef& Item : Definitions)
 		{
+			// Leather takes less of the wet than linen.
+			if (Item.Id == FName(TEXT("LeatherShoes")))
+			{
+				Item.WornSoak = 0.45f;
+			}
 			if (Item.Id == FName(TEXT("LinenShirtWhite")))
 			{
 				Item.WornLookFolder = TEXT("MedievalShirtWhite");

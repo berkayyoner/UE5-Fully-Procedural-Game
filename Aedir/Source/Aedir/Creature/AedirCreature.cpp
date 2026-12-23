@@ -21,6 +21,7 @@
 #include "ClothingAsset.h"
 #include "Graphics/AedirScannedMaterial.h"
 #include "Items/AedirCatalogItem.h"
+#include "Items/AedirClothSoilComponent.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -100,6 +101,7 @@ AAedirCreature::AAedirCreature(const FObjectInitializer& ObjectInitializer)
 	Gait = CreateDefaultSubobject<UAedirGaitComponent>(TEXT("Gait"));
 	Interaction = CreateDefaultSubobject<UAedirInteractionComponent>(TEXT("Interaction"));
 	Combat = CreateDefaultSubobject<UAedirCombatComponent>(TEXT("Combat"));
+	ClothSoil = CreateDefaultSubobject<UAedirClothSoilComponent>(TEXT("ClothSoil"));
 	Footsteps = CreateDefaultSubobject<UAedirFootstepComponent>(TEXT("Footsteps"));
 	Wounds = CreateDefaultSubobject<UAedirWoundComponent>(TEXT("Wounds"));
 	Gesture = CreateDefaultSubobject<UAedirGestureComponent>(TEXT("Gesture"));
@@ -311,7 +313,10 @@ void AAedirCreature::ApplyBraiesLook()
 	}
 	if (!Linen)
 	{
-		// A build without the linen wears the braies' own drawn weave.
+		// A build without the linen wears the braies' own drawn weave (said once).
+		static bool bSaid = false;
+		UE_CLOG(!bSaid, LogAedir, Warning, TEXT("%s is missing: the braies wear their scanned material and do not show wet or dirt."), AedirLinenPath);
+		bSaid = true;
 		AedirScannedMaterial::Apply(Braies, TEXT("MedievalBraies"));
 		return;
 	}

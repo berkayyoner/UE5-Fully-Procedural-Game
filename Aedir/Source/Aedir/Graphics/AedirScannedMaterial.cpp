@@ -18,7 +18,7 @@ namespace
 	}
 }
 
-UMaterialInterface* AedirScannedMaterial::Make(UObject* Outer, const FString& AssetFolder, bool bTwoSided)
+UMaterialInterface* AedirScannedMaterial::Make(UObject* Outer, const FString& AssetFolder, bool bTwoSided, const TCHAR* MasterPath)
 {
 	// A model from elsewhere comes with its own materials.
 	if (AssetFolder.IsEmpty())
@@ -26,7 +26,8 @@ UMaterialInterface* AedirScannedMaterial::Make(UObject* Outer, const FString& As
 		return nullptr;
 	}
 
-	UMaterialInterface* Master = bTwoSided ? LoadObject<UMaterialInterface>(nullptr, ScannedTwoSidedPath, nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
+	UMaterialInterface* Master = MasterPath ? LoadObject<UMaterialInterface>(nullptr, MasterPath, nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
+	Master = !Master && bTwoSided ? LoadObject<UMaterialInterface>(nullptr, ScannedTwoSidedPath, nullptr, LOAD_NoWarn | LOAD_Quiet) : Master;
 	Master = Master ? Master : LoadObject<UMaterialInterface>(nullptr, ScannedMasterPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
 	UTexture* Base = ScannedTexture(AssetFolder, TEXT("A"));
 	if (!Master || !Base)

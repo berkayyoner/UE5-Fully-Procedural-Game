@@ -33,7 +33,26 @@
 
 namespace
 {
+	// The material of worn soft garments, wet and dirtied with the body (UAedirClothSoilComponent).
+	const TCHAR* const CatalogClothWornPath = TEXT("/Game/Aedir/Cloth/M_AedirClothWorn.M_AedirClothWorn");
 	constexpr float CatalogPolearmMinLengthCm = 140.f;
+	TAutoConsoleVariable<int32> CVarAedirClothWornLook(TEXT("aedir.ClothWornLook"), 1, TEXT("Soft worn garments wear the clothing material that gets wet and dirty (1), or the plain scanned material (0), to compare; for garments put on from now on."));
+
+	// The clothing material, or none when it is turned off or missing (then said once): the garment keeps the scanned one.
+	const TCHAR* CatalogClothWornMaster()
+	{
+		if (CVarAedirClothWornLook.GetValueOnGameThread() == 0)
+		{
+			return nullptr;
+		}
+		static bool bMissing = false;
+		if (!bMissing && !LoadObject<UMaterialInterface>(nullptr, CatalogClothWornPath, nullptr, LOAD_NoWarn | LOAD_Quiet))
+		{
+			bMissing = true;
+			UE_LOG(LogAedir, Warning, TEXT("%s is missing: worn clothes wear the scanned material and do not show wet or dirt."), CatalogClothWornPath);
+		}
+		return bMissing ? nullptr : CatalogClothWornPath;
+	}
 
 	TAutoConsoleVariable<int32> CVarAedirItemShapeHulls(TEXT("aedir.ItemShapeHulls"), 1, TEXT("Items shown by a model collide as the model is shaped, in convex pieces (1), or as their plain box (0); for items made from now on."));
 	TAutoConsoleVariable<int32> CVarAedirShapeHullLog(TEXT("aedir.ShapeHullLog"), 0, TEXT("1: each item kind's convex pieces are logged as they are made, where along it and how wide and thick each is."));
@@ -348,12 +367,19 @@ void AAedirCatalogItem::ApplyWornLook()
 	WornMesh->RegisterComponent();
 	WornMesh->SetLeaderPoseComponent(Body);
 	WornMesh->bDisableClothSimulation = !IsClothOn();
-	// Each section wears the scanned material with the textures named after it.
+	// Each section wears the scanned material with the textures named after it; soft garments wear the clothing material
+	// that gets wet and dirty with them.
+	const bool bSoft = Def->ArmorMaterial == EAedirArmorMaterial::Soft;
 	const TArray<FSkeletalMaterial>& Slots = Model->GetMaterials();
 	for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
 	{
-		if (UMaterialInterface* Material = AedirScannedMaterial::Make(WornMesh, Def->WornLookFolder.IsEmpty() ? Slots[Slot].MaterialSlotName.ToString() : Def->WornLookFolder, !Model->GetMeshClothingAssets().IsEmpty()))
+		if (UMaterialInterface* Material = AedirScannedMaterial::Make(WornMesh, Def->WornLookFolder.IsEmpty() ? Slots[Slot].MaterialSlotName.ToString() : Def->WornLookFolder, !Model->GetMeshClothingAssets().IsEmpty(), bSoft ? CatalogClothWornMaster() : nullptr))
 		{
+			if (UMaterialInstanceDynamic* Look = Cast<UMaterialInstanceDynamic>(Material); Look && bSoft && Look->GetBaseMaterial() && Look->GetBaseMaterial()->GetPathName() == CatalogClothWornPath)
+			{
+				Look->SetScalarParameterValue(TEXT("Soak"), Def->WornSoak);
+				Look->SetScalarParameterValue(TEXT("ClothFuzz"), Def->WornFuzz);
+			}
 			WornMesh->SetMaterial(Slot, Material);
 		}
 	}

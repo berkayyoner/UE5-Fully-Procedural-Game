@@ -79,6 +79,11 @@ struct AEDIR_API FAedirItemDef
 	// The folder of textures the worn model wears instead of those named after its sections: one model in many colours.
 	FString WornLookFolder;
 
+	// A worn garment of soft stuff gets wet and dirty (UAedirClothSoilComponent): how much of the wet it takes (linen 1,
+	// leather less) and how much fuzz its cloth has (none: it looks as the plain scanned material shows it).
+	float WornSoak = 1.f;
+	float WornFuzz = 0.f;
+
 	// A model longer than the item's blade: its full length and where its middle lies on the item.
 	float ModelLengthCm = 0.f;
 	float ModelCenterCm = 0.f;

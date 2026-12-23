@@ -5,9 +5,13 @@
 # - UV 0: round the body, one unit to every 44 cm (TileCm), the weave laid on it;
 # - UV 1: how far the point is from its nearest stitching (cm, signed) and how far along that stitching (cm);
 # - vertex colour: red worn pale, green stained, blue bent into wrinkles, alpha down the frayed strip under the hems.
-# Every amount is a parameter; the game sets the main ones from the creature's tunables.
+# Every amount is a parameter; the game sets the main ones from the creature's tunables, the wet and the dirt from its
+# cloth soil (cloth_soil.py).
+import os
 import sys
 import unreal
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cloth_soil
 
 SRC = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "keep" else ""
 FOLDER = "/Game/Aedir/Cloth"
@@ -49,9 +53,12 @@ for name in MAPS:
 
 # ---- the material
 path = FOLDER + "/" + NAME
-if assets.does_asset_exist(path):
-    assets.delete_asset(path)
-mat = tools.create_asset(NAME, FOLDER, unreal.Material, unreal.MaterialFactoryNew())
+# Built anew each time: an existing one is emptied and kept, so what points to it still does.
+mat = unreal.load_asset(path) if assets.does_asset_exist(path) else None
+if mat:
+    cloth_soil.empty(mat)
+else:
+    mat = tools.create_asset(NAME, FOLDER, unreal.Material, unreal.MaterialFactoryNew())
 mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_CLOTH)
 mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
 mat.set_editor_property("two_sided", True)
@@ -187,7 +194,7 @@ for name, value in (("WeaveContrast", 0.55), ("MottleContrast", 0.18), ("MacroCo
     link(scalar(name, value), col, name)
 link(colour("StainTint", 0.80, 0.70, 0.52), col, "StainTint")
 link(colour("StitchTint", 0.70, 0.66, 0.55), col, "StitchTint")
-attrs_pin(col, ("BaseColor",))
+
 
 # The weave's relief, the creases of old linen over it and deeper where the cloth bends, the thread standing at a stitch.
 NORMAL = STITCH + """
@@ -214,7 +221,7 @@ link(look4, rough, "Look")
 link(uv1, rough, "Seam")
 for name, value in (("Roughness", 0.86), ("RoughContrast", 1.6), ("StitchCm", 0.5), ("StitchWidthCm", 0.09), ("StitchOffsetCm", 0.3)):
     link(scalar(name, value), rough, name)
-attrs_pin(rough, ("Roughness",))
+
 
 # The fuzz: loose fibres standing off the threads catch the light at a glance, more where it is worn.
 FUZZ = "return FuzzTint.rgb * (1.0 + Look.r * 0.25) * (0.85 + 0.3 * WeaveM.r);"
@@ -222,12 +229,17 @@ fuzz = custom(-500, 300, unreal.CustomMaterialOutputType.CMOT_FLOAT3, FUZZ, ["Fu
 link(colour("FuzzTint", 0.62, 0.58, 0.50), fuzz, "FuzzTint")
 link(look4, fuzz, "Look")
 link(weave_m, fuzz, "WeaveM", "RGB")
-attrs_pin(fuzz, ("SubsurfaceColor",))
+
 CLOTH = "return saturate(Fuzz * (1.0 + Look.r * WornFuzz));"
 cloth = custom(-500, 450, unreal.CustomMaterialOutputType.CMOT_FLOAT1, CLOTH, ["Fuzz", "Look", "WornFuzz"])
 link(scalar("Fuzz", 0.55), cloth, "Fuzz")
 link(look4, cloth, "Look")
 link(scalar("WornFuzz", 0.5), cloth, "WornFuzz")
+# The wet and the dirt of the day over all of it (cloth_soil.py).
+col, rough, fuzz, cloth = cloth_soil.add_soil(mat, node, custom, link, scalar, colour, col, rough, fuzz, cloth)
+attrs_pin(col, ("BaseColor",))
+attrs_pin(rough, ("Roughness",))
+attrs_pin(fuzz, ("SubsurfaceColor",))
 attrs_pin(cloth, ("ClearCoat", "CustomData0"))
 
 # The hem's frayed strip: whole near the fold, then a few loose threads (those past FraySparse), each hanging its own length.
