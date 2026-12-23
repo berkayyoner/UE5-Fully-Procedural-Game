@@ -1490,6 +1490,12 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 		}
 		// The hand turns the share of the way to the fist's own turn, from where the arm's turn has carried it.
 		SolvedHand.SetRotation(FQuat::Slerp(SolvedHand.GetRotation(), HandRotation, Share).GetNormalized());
+		// A blade caught fast in something fixed is held by its hand as it was when it bit: the wrist does not go on turning it.
+		if (bArmed && GaitData.FistArmCaught[Slot])
+		{
+			SolvedHand.SetRotation(FistHandTurnWas[Slot]);
+		}
+		FistHandTurnWas[Slot] = SolvedHand.GetRotation();
 	}
 	CSPose.SetComponentSpaceTransform(Humerus, SolvedHumerus);
 	CSPose.SetComponentSpaceTransform(Radius, SolvedRadius);

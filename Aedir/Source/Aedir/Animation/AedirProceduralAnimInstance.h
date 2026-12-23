@@ -81,6 +81,8 @@ private:
 	mutable FVector EdgeMiddleWas[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	mutable bool bEdgeMiddleKnown[2] = { false, false };
 	mutable float EdgeRollNow[2] = { 0.f, 0.f };
+	// The fist's turn last frame, which a hand on a blade caught fast keeps.
+	mutable FQuat FistHandTurnWas[2] = { FQuat::Identity, FQuat::Identity };
 	float PoseDeltaSeconds = 0.f;
 	// Each arm joint's turn in the last pose given (collarbone, upper arm, forearm, hand of each side): no joint turns faster
 	// than a living one can, so a target that jumps from one frame to the next is followed round smoothly instead.

@@ -973,6 +973,14 @@ void UAedirCombatComponent::CrushPlace(AAedirCreature* Victim, FName Bone, const
 		return;
 	}
 	const EAedirCrush Reached = Victim->Wounds->AddCrush(Bone, At, Normal, EnergyJoules, Protection);
+	// Each blow more on a skull or a chest already crushed there hurts as a wound does, past where fists stop.
+	if (Reached == EAedirCrush::None && ClassifyBodyZone(Bone) != EAedirBodyZone::Arm && ClassifyBodyZone(Bone) != EAedirBodyZone::Leg
+		&& EnergyJoules * (1.f - Protection) >= Victim->Wounds->CrushLeastBlowJoules && Victim->Wounds->IsBoneCrushedAt(Bone, At))
+	{
+		const float Taken = Victim->ReceiveCreatureDamage(CrushedBoneBlowDamage, EAedirHarm::Blow);
+		UE_LOG(LogAedir, Log, TEXT("[Crush] %s is struck again on the crushed bone at %s: %.1f damage"), *Victim->GetName(), *Bone.ToString(), Taken);
+		return;
+	}
 	if (Reached < EAedirCrush::FleshCrushed)
 	{
 		return;
@@ -1002,7 +1010,7 @@ void UAedirCombatComponent::CrushPlace(AAedirCreature* Victim, FName Bone, const
 	// The bone under the blows gives: a limb's breaks there, the neck's kills, the skull's knocks the body senseless, the ribs
 	// cave in.
 	UAedirSfxSubsystem::Play(this, EAedirSfx::Bone, At, 1.f);
-	const float Taken = Victim->ReceiveCreatureDamage(CrushBoneDamage, Zone == EAedirBodyZone::Head ? EAedirHarm::HeadKnock : EAedirHarm::Knock);
+	const float Taken = Victim->ReceiveCreatureDamage(CrushBoneDamage, EAedirHarm::Blow);
 	if (bLimb)
 	{
 		Victim->Wounds->BreakLimb(Limb, FMath::Max(UAedirWoundComponent::GetBoneBreakLevel(Bone), 1));
@@ -5581,8 +5589,59 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 	{
 		HeldItem->SetLodged(true);
 	}
+	// A blade swung in the stance shows its going: what it went into takes from it. Cut on through skin, muscle or bone it
+	// goes on with what each layer left of the blow, catching a moment on the bone; off steel, a blunt blow or the flat it
+	// springs back and shudders; a point or a bit stuck in stays.
+	if (UAedirFistArms* Fists = HeldItem ? Creature->FindComponentByClass<UAedirFistArms>() : nullptr; Fists && Fists->IsArmed(Hand))
+	{
+		const bool bMetal = Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft;
+		const bool bCutOn = bSevered || FCString::Strcmp(Outcome, TEXT("went through")) == 0 || FCString::Strcmp(Outcome, TEXT("dragged through")) == 0;
+		float Keep = 0.f;
+		float Hold = 0.f;
+		if (bMetal && (bGlance || !bCutOn))
+		{
+			Keep = -(Armour.Material == EAedirArmorMaterial::Plate ? BladePlateBounce : BladeMailBounce);
+		}
+		else if (!bEdged)
+		{
+			Keep = -BladeBluntBounce;
+		}
+		else if (bGlance)
+		{
+			Keep = BladeGlanceKeep;
+		}
+		else if (bCutOn)
+		{
+			const float Taken = BladeSkinJoules + (CutLevel >= 1 || bSevered ? BladeMuscleJoules : 0.f) + (CutLevel >= 2 || bSevered ? BladeBoneJoules : 0.f);
+			Keep = FMath::Max(FMath::Sqrt(FMath::Max(1.f - Taken / FMath::Max(Energy, 1.f), 0.f)), BladeFleshLeastKeep);
+			Hold = CutLevel >= 2 || bSevered ? BladeBoneCatchSeconds : 0.f;
+		}
+		Fists->ResistBlade(Hand, Keep, Hold, bMetal || !bEdged || bGlance ? Energy : Energy * 0.25f, FVector::CrossProduct(BladeAxis, TipVelocity).GetSafeNormal());
+		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[HitFeel] the blade goes on with %.2f of its going%s"), Keep, Hold > 0.f ? TEXT(", caught on the bone a moment") : TEXT(""));
+	}
 	UE_LOG(LogAedir, Log, TEXT("Cut: %s, share %.2f, at %.0f cm/s %s (%.0f cm/s into it, %.0f%% worn over it%s%s, on %s)"), Outcome, CutShare, EdgeSpeed, CutLevel >= 2 ? TEXT("to the bone") : CutLevel == 1 ? TEXT("to the muscle") : TEXT("no deeper than the skin"),
 		RelativeSpeed, VictimZoneProtection * 100.f, bFlat ? TEXT(", the flat") : TEXT(""), bPointFirst ? TEXT(", point first") : TEXT(""), *Bone.ToString());
+	// For aedir.HitLog: what the blow met, how fast it came, and how the body struck goes along the blow then and a moment after.
+	if (CVarAedirHitLog.GetValueOnGameThread() != 0 && VictimBody && GetWorld())
+	{
+		const FVector Way = TipVelocity.GetSafeNormal();
+		const float GoingThen = static_cast<float>(FVector::DotProduct(VictimBody->GetPhysicsLinearVelocity(TEXT("pelvis")), Way));
+		const bool bMetal = Armour.bCovered && Armour.Material != EAedirArmorMaterial::Soft;
+		const TCHAR* Met = bMetal ? (Armour.Material == EAedirArmorMaterial::Plate ? TEXT("plate") : TEXT("mail")) : Armour.bCovered ? TEXT("padding") : CutLevel >= 2 ? TEXT("bone") : CutLevel == 1 ? TEXT("muscle") : TEXT("skin");
+		const double Then = GetWorld()->GetTimeSeconds();
+		UE_LOG(LogAedir, Log, TEXT("[HitFeel] t %.3f %s on %s met %s, %s, point %.0f cm/s, edge %.0f cm/s, %.0f J, body going %.0f cm/s along the blow"), Then, *Victim->GetName(), *Bone.ToString(), Met, Outcome,
+			TipVelocity.Size(), EdgeSpeed, Energy, GoingThen);
+		const TWeakObjectPtr<USkeletalMeshComponent> Struck = VictimBody;
+		FTimerHandle After;
+		GetWorld()->GetTimerManager().SetTimer(After, FTimerDelegate::CreateWeakLambda(this, [Struck, Way, GoingThen, Then, this]()
+		{
+			if (Struck.IsValid())
+			{
+				const float GoingNow = static_cast<float>(FVector::DotProduct(Struck->GetPhysicsLinearVelocity(TEXT("pelvis")), Way));
+				UE_LOG(LogAedir, Log, TEXT("[HitFeel] t %.3f after %.2f s the body goes %.0f cm/s along the blow (%+.0f)"), GetWorld()->GetTimeSeconds(), GetWorld()->GetTimeSeconds() - Then, GoingNow, GoingNow - GoingThen);
+			}
+		}), 0.1f, false);
+	}
 
 	// What the blow sounds like: steel on plate, a point going in, an edge opening skin, or a dull blow on flesh; a hard one
 	// is heard in the whole body as well.
@@ -5861,11 +5920,11 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 		return;
 	}
 
-	Creature->SetWantsToRun(false);
+	// Bare fists and a weapon swung on the mouse in the right hand are fought with the player's own fists, the rest the older way.
 	// Bare fists and a one-handed blade in the right hand are fought with the player's own fists, the rest the older way.
 	UAedirFistArms* Fists = Creature->FindComponentByClass<UAedirFistArms>();
 	const bool bFistArms = Fists && CVarAedirNpcFists.GetValueOnGameThread() != 0 && !Creature->IsPlayerControlled()
-		&& (!bArmed || (UAedirFistArms::IsOneHandBlade(Weapon) && WeaponHand == EAedirHand::Right && !GetHeldItem(EAedirHand::Left)));
+		&& (!bArmed || (UAedirFistArms::IsFistWeapon(Weapon) && WeaponHand == EAedirHand::Right && !GetHeldItem(EAedirHand::Left)));
 	if (bFistArms)
 	{
 		SetGuardInternal(EAedirHand::Left, false);
@@ -7233,8 +7292,8 @@ bool UAedirCombatComponent::EvaluateTwoHandGrip() const
 	const AAedirItemActor* Single = LeftItem ? LeftItem : RightItem;
 	if (Creature && Creature->IsPlayerControlled() && !(LeftItem && RightItem))
 	{
-		// A knife or a one-handed sword is the fists' to hold, in one hand or in both (UAedirFistArms).
-		if (Creature->FindComponentByClass<UAedirFistArms>() && UAedirFistArms::IsOneHandBlade(Single))
+		// A blade, an axe or a polearm is the fists' to hold, in one hand or in both (UAedirFistArms).
+		if (Creature->FindComponentByClass<UAedirFistArms>() && UAedirFistArms::IsFistWeapon(Single))
 		{
 			return false;
 		}

@@ -217,6 +217,8 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 		GaitState.FistArmEdgeLeadSpeedMinMax = Fists->BladeEdgeLeadSpeedMinMax;
 		GaitState.FistArmEdgeLeadRate = Fists->BladeEdgeLeadRate;
 		GaitState.FistArmEdgeLeadMaxDegreesPerSecond = Fists->BladeEdgeLeadMaxDegreesPerSecond;
+		GaitState.FistArmCaught[0] = Fists->IsBladeCaught() && Fists->GetCaughtSlot() == 0;
+		GaitState.FistArmCaught[1] = Fists->IsBladeCaught() && Fists->GetCaughtSlot() == 1;
 		const AAedirItemActor* RightBlade = Interaction ? Interaction->GetHeldItem(EAedirHand::Right) : nullptr;
 		GaitState.FistArmGripElbowOutShare = Fists->TwoHandElbowOutShare;
 		GaitState.FistArmGripElbowFrontCm = Fists->TwoHandElbowFrontCm;

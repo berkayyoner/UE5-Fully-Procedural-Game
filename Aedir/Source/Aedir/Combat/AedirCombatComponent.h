@@ -307,6 +307,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Crush", meta=(ClampMin="0"))
 	float CrushBoneDamage = 18.f;
 
+	// A crushed bone is a real wound and its damage goes past what fists alone may take; every further blow on a crushed
+	// skull or chest does CrushedBoneBlowDamage more of it, so a beating can kill.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Crush", meta=(ClampMin="0"))
+	float CrushedBoneBlowDamage = 10.f;
+
 	// A blunt blow struck by this body (a fist, a foot, a club) adds to the blows before it on that place of the victim, and
 	// does what the place has come to under them.
 	void CrushPlace(AAedirCreature* Victim, FName Bone, const FVector& At, const FVector& Normal, float EnergyJoules, float Protection);
@@ -364,6 +369,34 @@ public:
 	// own body stops against what it meets there, so a blow is felt out to it and not only round the bones.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0", Units="cm"))
 	float FistFrontCm = 4.f;
+
+	// A blade swung in the stance loses its going in what it strikes, each layer it gets through taking this many joules from
+	// the blow: the skin, the muscle under it, the bone; it goes on with what is left (the square root of the share of the
+	// energy), never less than BladeFleshLeastKeep while it still cuts on.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0"))
+	float BladeSkinJoules = 8.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0"))
+	float BladeMuscleJoules = 25.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0"))
+	float BladeBoneJoules = 60.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0", ClampMax="1"))
+	float BladeFleshLeastKeep = 0.2f;
+
+	// Getting to the bone the edge catches on it, the arms held where they are this long, before the cut carries on.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0", Units="s"))
+	float BladeBoneCatchSeconds = 0.06f;
+
+	// Off what it does not cut, the blade springs back with this share of its speed (the arms' going turned round), and
+	// shudders: off mail, off plate, a blunt blow or the flat off the body, and an edge glancing off bare skin goes on with
+	// BladeGlanceKeep of it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0", ClampMax="1"))
+	float BladeMailBounce = 0.25f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0", ClampMax="1"))
+	float BladePlateBounce = 0.35f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0", ClampMax="1"))
+	float BladeBluntBounce = 0.2f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0", ClampMax="1"))
+	float BladeGlanceKeep = 0.6f;
 
 	// Something fixed is felt by a fist this much wider and this much further out than a body is (cm).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact", meta=(ClampMin="0"))

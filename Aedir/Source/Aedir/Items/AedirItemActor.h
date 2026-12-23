@@ -171,6 +171,9 @@ public:
 	void KeepWeldedToHand();
 	// Stuck in a body: passes through flesh until it is pulled out.
 	void SetLodged(bool bNewLodged);
+	// Bitten into something fixed (a trunk): passes through the world, held where it bit by the arm, until it is clear of it.
+	void SetInFixed(bool bNewInFixed);
+	bool IsInFixed() const { return bInFixed; }
 
 	// How the item injures: blunt force, cutting edge or point.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Item")
@@ -441,6 +444,9 @@ private:
 
 	bool bPassesOwnBody = false;
 	bool bLodged = false;
+	bool bInFixed = false;
+	TEnumAsByte<ECollisionResponse> FixedStaticResponse = ECR_Block;
+	TEnumAsByte<ECollisionResponse> FixedDynamicResponse = ECR_Block;
 	void ApplyItemMass();
 	FTransform ComputeHoldTransform(const FTransform& HoldOffset) const;
 	FTransform ComputeHandGrip(const AAedirCreature* Creature, EAedirHand Hand) const;

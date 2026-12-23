@@ -482,6 +482,127 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="90", Units="deg"))
 	float BladeGroundLiftMaxDegrees = 40.f;
 
+	// The held blade is felt for in fixed things (a trunk, a wall, a stone, a table) from this far up the grip (cm) to the
+	// point, as a rod this thick (cm, radius); a surface facing up more than BladeFixedGroundNormalZ is the ground, which the
+	// stance keeps it over already.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeFixedFromCm = 12.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0.1", Units="cm"))
+	float BladeFixedRadiusCm = 1.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
+	float BladeFixedGroundNormalZ = 0.7f;
+	// Found this far (cm) inside something fixed with no way into it seen, the blade has met it there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeFixedTouchCm = 0.5f;
+	// Coming into it slower than this (cm/s), resting on it or drawn off it, the blade is let go where the arms take it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0"))
+	float BladeFixedLeastIntoSpeed = 40.f;
+
+	// An edge driven into wood bites in as deep as the blow was hard, BladeBiteDepthCmMinMax from BladeBiteJoulesMinMax.X
+	// joules to .Y and more, and stays caught there; short of .X it knocks off as from stone. The weight in a blow is the
+	// blade's own and this much of the arm behind it (kg).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught")
+	FVector2D BladeBiteJoulesMinMax = FVector2D(12.f, 120.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught")
+	FVector2D BladeBiteDepthCmMinMax = FVector2D(1.5f, 6.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="kg"))
+	float BladeBlowArmKg = 1.5f;
+
+	// Off what does not take an edge (stone, metal, wood struck too lightly) the blade is stopped where it touched and
+	// springs back with this share of the speed it came in with.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
+	float BladeReboundShare = 0.3f;
+
+	// A blade stopped hard shudders: the hand up to this far (cm) across, this many times a second, dying out over this long;
+	// the size by the blow's joules over BladeShudderFullJoules.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeShudderCm = 1.2f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0"))
+	float BladeShudderHz = 22.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0.01", Units="s"))
+	float BladeShudderSeconds = 0.25f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="1"))
+	float BladeShudderFullJoules = 60.f;
+
+	// Caught, the blade stays where it bit while the mouse goes on: the arm strains after the mouse, the tension rising
+	// from none to all the arm has as the mouse gets BladeCaughtFullTensionField (mouse fields) away from where the arms
+	// are held.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0.01"))
+	float BladeCaughtFullTensionField = 0.35f;
+
+	// Pulled back out the way it went in at more than BladeWrenchLeastTension, the effort mounts by the tension past that;
+	// once it comes to BladeWrenchEffortMinMax (seconds of a full pull, for the shallowest bite and the deepest) the blade is
+	// wrenched out. A strong arm gets there sooner: Strength over BladeWrenchRefStrength, kept within
+	// BladeWrenchStrengthShareMinMax; out of breath, BladeWrenchTiredShare as fast; a heavier blade, by its weight against
+	// BladeAimRefKg, as its swing is.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
+	float BladeWrenchLeastTension = 0.3f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught")
+	FVector2D BladeWrenchEffortMinMax = FVector2D(0.12f, 0.45f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="1"))
+	float BladeWrenchRefStrength = 50.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught")
+	FVector2D BladeWrenchStrengthShareMinMax = FVector2D(0.5f, 1.6f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
+	float BladeWrenchTiredShare = 0.5f;
+
+	// Wrenched out it comes away at this many mouse fields a second the way it was pulled.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0"))
+	float BladeWrenchJoltSpeed = 2.5f;
+
+	// Forced on into the wood or across it, not back out, at more than this tension for this long, the hand loses its grip
+	// and lets the weapon fall.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
+	float BladeCaughtDropTension = 0.95f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="s"))
+	float BladeCaughtDropSeconds = 1.5f;
+
+	// Straining, the hand gives this far (cm) after the mouse at full tension, the trunk leans that way this many degrees
+	// across and up or down, and the hand trembles this far (cm) this many times a second.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeCaughtGiveCm = 3.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(Units="deg"))
+	float BladeCaughtLeanAcrossDegrees = 14.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(Units="deg"))
+	float BladeCaughtLeanUpDownDegrees = 8.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeCaughtTrembleCm = 0.5f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0"))
+	float BladeCaughtTrembleHz = 17.f;
+
+	// Held where it bit, it is kept that deep: found deeper or shallower by more than this (cm) the hand is eased back out
+	// or in by this share of the difference each frame, no further than BladeCaughtMostShiftCm from where it bit. Found
+	// out of the wood for BladeCaughtOutFrames frames running, or with the hand kept further than BladeCaughtMostReachCm
+	// from the shoulder (the body went away from it), it has come out.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeCaughtDepthSlackCm = 2.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
+	float BladeCaughtDepthEase = 0.25f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeCaughtMostShiftCm = 8.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="1"))
+	int32 BladeCaughtOutFrames = 6;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="10", Units="cm"))
+	float BladeCaughtMostReachCm = 75.f;
+
+	// The share of the arm's going the wood takes as the blade bites into it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
+	float BladeBiteStopShare = 1.f;
+	// Held in the wood, the blade turns on where it bit no further than this either way, and about its own length no
+	// further than this (degrees).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="45"))
+	float BladeCaughtSwingDegrees = 6.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="45"))
+	float BladeCaughtTwistDegrees = 4.f;
+	// Found a frame late, a fast blade is put back to where it met the wood no further than this (cm); gone further on
+	// past it, it was not caught.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeBiteMostBackCm = 30.f;
+
+	// Come out of the wood, the blade passes the world until it is clear of it, at most this long (s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="s"))
+	float BladeClearMostSeconds = 0.4f;
+
 	// Drawn across from the middle to a side the wrist bends a blade down, most halfway (this far) and none at either end,
 	// so the blade is carried out clear of the head as it goes by it; less of it the more the blade is raised.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
@@ -823,6 +944,10 @@ public:
 
 	// A knife or a one-handed sword: what these hands swing like a fist, one in a hand.
 	static bool IsOneHandBlade(const class AAedirItemActor* Item);
+	// A two-handed sword or axe, or a polearm: swung the same way, always in both hands.
+	static bool IsBothHandsWeapon(const class AAedirItemActor* Item);
+	// Anything these hands swing on the mouse: a one-handed blade or a weapon for both hands.
+	static bool IsFistWeapon(const class AAedirItemActor* Item);
 
 	// The button for an arm went down or up. An arm holding something other than a one-handed blade is left to the rest of
 	// the game.
@@ -860,12 +985,21 @@ public:
 	float HeldPunchSpeedShare = 0.25f;
 	bool IsFlinching(EAedirHand Hand) const { return FlinchLeft[Index(Hand)] > 0.f; }
 
+	// The blade struck a body and met what it met: it goes on with this share of its speed (below 0 it springs back), is
+	// held where it is for this long first (caught on a bone), and shudders by these joules across this way.
+	void ResistBlade(EAedirHand Hand, float KeepShare, float HoldSeconds, float ShudderJoules, const FVector& ShudderWayWorld);
+	// A blade stuck in something fixed, and how hard the arm strains on it now (0..1).
+	bool IsBladeCaught() const { return bCaught; }
+	float GetCaughtTension() const { return bCaught ? CaughtTension : 0.f; }
+	int32 GetCaughtSlot() const { return CaughtSlot; }
+
 	// The mouse moved while a button is held (mouse axis units, up positive).
 	void AddMouse(const FVector2D& Delta);
 
 	// A one-handed blade in the right hand with the left hand empty: the right button clicked takes it in both hands or
-	// back in one, held down it lets the left hand go and raises it on its own.
+	// back in one, held down it lets the left hand go and raises it on its own. A weapon for both hands is always held in both.
 	bool CanTakeBothHands() const;
+	bool NeedsBothHands() const;
 	bool IsTwoHand() const { return bTwoHand; }
 	void SetTwoHand(bool bInTwoHand);
 	void SetOffHandOut(bool bOut) { bOffHandOut = bOut; }
@@ -982,6 +1116,49 @@ private:
 	// For aedir.SwingLog: where each held blade's point was last frame, against the body.
 	FVector SwingTipWas[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	void MeasureBladeGoing(float DeltaTime);
+	// How deep the held blade lies in something fixed that stops it (cm), the way out of it, and what it is.
+	float MeasureBladeInFixed(const AAedirItemActor* Item, FVector& OutWayOut, UPrimitiveComponent*& OutThing) const;
+	// A blade stuck in something fixed: held where it bit (the arms' aim then), the way back out (aim), how deep it bit (cm),
+	// the effort spent pulling it out so far, the strain now (0..1) and how long it has been forced on the wrong way.
+	bool bCaught = false;
+	int32 CaughtSlot = 1;
+	FVector2D CaughtAim = FVector2D::ZeroVector;
+	FVector2D CaughtOut = FVector2D::ZeroVector;
+	float CaughtBiteCm = 0.f;
+	float CaughtEffort = 0.f;
+	float CaughtTension = 0.f;
+	float CaughtPull = 0.f;
+	float CaughtDropFor = 0.f;
+	int32 CaughtClearFrames = 0;
+	TWeakObjectPtr<const UPrimitiveComponent> CaughtThing;
+	// Where the hand holding it is kept in the world: where it was as it bit, that much further in, and where that was.
+	FVector CaughtHandWorld = FVector::ZeroVector;
+	FVector CaughtNormal = FVector::ZeroVector;
+	FVector CaughtHandStart = FVector::ZeroVector;
+	// The blade that bit, passing the world until it is clear of the wood, and how long it has been coming clear.
+	TWeakObjectPtr<AAedirItemActor> CaughtItem;
+	// What joins the hand on a caught blade to the world while the wood holds it.
+	UPROPERTY(Transient)
+	TObjectPtr<class UPhysicsConstraintComponent> CaughtJoint;
+	float ClearingFor = 0.f;
+	// A blade checked by a bone: the arms are held where they were for this long more.
+	float BladeHoldLeft = 0.f;
+	FVector2D BladeHoldAim = FVector2D::ZeroVector;
+	// Meets and catches on fixed things, and holds or lets go of a blade caught in one; the hand and trunk shown straining.
+	void UpdateBladeOnFixed(float DeltaTime);
+	void MeetFixed(int32 Slot, const AAedirItemActor* Item, const FHitResult& Hit, float AlongCm, const FVector& Came);
+	void HoldArmInFixed(int32 Slot, float Share) const;
+	bool PinBladeInFixed(int32 Slot, const AAedirItemActor* Item, float AlongCm, const FVector& At, const FVector& Sink);
+	void LetGoCaught(const TCHAR* Why);
+	void StartShudder(float Joules, const FVector& Way);
+	// The arms' aim the blade shown now was posed from, and the one before it; where three places along each blade were then.
+	FVector2D AimShown[2] = { FVector2D::ZeroVector, FVector2D::ZeroVector };
+	FVector BladePointsWas[2][3];
+	bool bBladePointsKnown[2] = { false, false };
+	// A shudder going through the blade after it was stopped hard: how long it has left, how big it was and across which way.
+	float ShudderLeft = 0.f;
+	float ShudderSize = 0.f;
+	FVector ShudderWay = FVector::ZeroVector;
 	bool bArmed[2] = { false, false };
 	float BladeAhead[2] = { 0.f, 0.f };
 	float BladeAim[2] = { 0.f, 0.f };

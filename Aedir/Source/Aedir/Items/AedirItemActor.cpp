@@ -789,6 +789,28 @@ void AAedirItemActor::SetLodged(bool bNewLodged)
 	}
 }
 
+void AAedirItemActor::SetInFixed(bool bNewInFixed)
+{
+	if (bInFixed == bNewInFixed || !Mesh)
+	{
+		return;
+	}
+	bInFixed = bNewInFixed;
+	// In the wood it bit it lies inside the trunk, which must not throw it out again; let go of, it is solid as before.
+	if (bInFixed)
+	{
+		FixedStaticResponse = Mesh->GetCollisionResponseToChannel(ECC_WorldStatic);
+		FixedDynamicResponse = Mesh->GetCollisionResponseToChannel(ECC_WorldDynamic);
+		Mesh->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Ignore);
+		Mesh->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Ignore);
+	}
+	else
+	{
+		Mesh->SetCollisionResponseToChannel(ECC_WorldStatic, FixedStaticResponse);
+		Mesh->SetCollisionResponseToChannel(ECC_WorldDynamic, FixedDynamicResponse);
+	}
+}
+
 void AAedirItemActor::AttachToBackpack(AAedirCreature* Creature)
 {
 	if (!HasAuthority() || !Creature)
@@ -1255,6 +1277,7 @@ void AAedirItemActor::SetFreePhysics(bool bFree)
 	}
 
 	UnweldFromHand();
+	SetInFixed(false);
 	// Let go of, it is taken up again as it was made to be held.
 	if (bFree)
 	{

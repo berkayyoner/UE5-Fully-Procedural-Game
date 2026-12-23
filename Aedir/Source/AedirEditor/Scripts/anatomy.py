@@ -42,6 +42,14 @@ CUT_RAGGED = 0.4
 CUT_RAGGED_FINE = 0.14
 CUT_RAGGED_CM = 0.012
 CUT_END_SKEW = 0.3
+# A split crushed open by blunt blows (its half length told as below 0): no long clean line but a torn, roughly round hole,
+# its rim notched at SPLIT_RAGGED of its radius and torn out in SPLIT_TEARS short splits (a share, up to 1, of its radius
+# long), each SPLIT_TEAR_SHARP sharp; under it the flesh is torn to SPLIT_GROOVE_SHARE of its width.
+SPLIT_RAGGED = 0.5
+SPLIT_TEARS = 3.0
+SPLIT_TEAR_LONG = 1.2
+SPLIT_TEAR_SHARP = 7.0
+SPLIT_GROOVE_SHARE = 0.6
 CUT_TAIL_SHARE = 0.35
 CUT_TAIL_WIDE = 0.15
 # The raw lips of a cut: their colour, how wide they are (cm, from the least to the most along the edge) and how far they
@@ -86,6 +94,23 @@ MUSCLE_INSIDE_SHADE = 0.8
 # the skin and in the body's shadow, lit by little but what comes in through the opening; it is given that light of its own,
 # as bright as the game says the cut's light is (CutLight, by the hour, see the wound component).
 MUSCLE_INSIDE_BLOOD = 0.45
+MUSCLE_ABOVE_SKIN_CM = 0.5
+# The muscle's picture has its tendons and sheaths white: inside a cut, soaked and in shadow, they would show as pale
+# slivers on every face of the muscles there. Inside, its colour is taken from its red alone (no brighter than
+# MUSCLE_INSIDE_RED_MOST), in the muscle's own hue.
+MUSCLE_INSIDE_HUE = (1.0, 0.12, 0.09)
+MUSCLE_INSIDE_RED_MOST = 0.28
+# The muscle is many muscles, each its own shell: under a deep cut the outsides of the deeper ones show too, pale and lit as
+# if on the surface. Inside the cut's outline (fading in over MUSCLE_INNER_FADE_CM), or deeper under it than
+# MUSCLE_INNER_FROM_CM, they are drawn as the flesh inside is.
+MUSCLE_INNER_FROM_CM = 1.0
+MUSCLE_INNER_FADE_CM = 0.8
+# How much of the sun's light the flesh inside a cut takes (of its colour); the rest it has from CutLight.
+MUSCLE_INNER_SUNLIT = 0.3
+# The sky does not reach into a deep cut, but the engine lets it shine off the wet flesh there as off open skin: in pale
+# slivers along every face of the muscles inside. Inside it is this rough and reflects this little.
+MUSCLE_INNER_ROUGH = 0.5
+MUSCLE_INNER_SPECULAR = 0.08
 # How wet the muscle is (roughness, dry to soaked).
 # A cut into the muscle short of the bone: a groove in it, at the shallowest this share of the length and of the width of an
 # opening to the bone (growing to all of them as it goes deeper); dark and wet in it, darkest (this bright) down its middle,
@@ -186,6 +211,9 @@ float Grit = frac(sin(dot(floor(P * 19.0), float3(12.9898, 78.233, 37.719))) * 4
 [loop] for (int i = 0; i < (int)Count; i++)
 {
     float4 A = Cuts.Load(int3(i, 0, 0));
+    // A split crushed open is told by its half length below 0.
+    bool Split = A.w < 0.0;
+    A.w = abs(A.w);
     float3 Q = P - A.xyz;
     float Reach = A.w * (1.0 + @END_SKEW@ + @TAIL_SHARE@) + 4.0;
     if (dot(Q, Q) > Reach * Reach) continue;
@@ -197,6 +225,21 @@ float Grit = frac(sin(dot(floor(P * 19.0), float3(12.9898, 78.233, 37.719))) * 4
     if (dot(Facing, N.xyz) < 0.0) continue;
     // Each cut its own: a number from where it lies.
     float Seed = frac(sin(dot(A.xyz, float3(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2832;
+    if (Split)
+    {
+        // Round about its middle, its rim notched and torn out in a few short splits of unequal length.
+        float2 Flat = float2(dot(Q, B.xyz), dot(Q, cross(N.xyz, B.xyz)));
+        float Off = length(Flat);
+        float Turn = atan2(Flat.y, Flat.x);
+        float Tears = pow(saturate(0.5 + 0.5 * cos(@SPLIT_TEARS@ * Turn + Seed)), @SPLIT_TEAR_SHARP@) * (0.55 + 0.45 * sin(Turn * 1.7 + Seed * 3.0));
+        float Round = B.w * (0.85 + 0.15 * sin(Turn * 2.0 + Seed) + @SPLIT_TEAR_LONG@ * max(Tears, 0.0));
+        float Rough = B.w * @SPLIT_RAGGED@ * (Noise - 0.5 + 0.6 * (Fine - 0.5)) + @RAGGED_CM@ * (Grit - 0.5);
+        Best = max(Best, Round + Rough - Off);
+        float SplitDepth = floor(N.w + 0.0001) / 100.0;
+        float SplitShare = frac(N.w + 0.0001);
+        if (SplitDepth > 0.0 && SplitShare > 0.0) Groove = max(Groove, B.w * @SPLIT_GROOVE_SHARE@ * SplitShare * (0.8 + 0.4 * Noise) - Off);
+        continue;
+    }
     float T = dot(Q, B.xyz);
     float Along = abs(T);
     float Side = dot(Q, cross(N.xyz, B.xyz));
@@ -230,7 +273,8 @@ float Grit = frac(sin(dot(floor(P * 19.0), float3(12.9898, 78.233, 37.719))) * 4
 return float4(Best, Noise, Deep, Groove);
 """
 for key, value in (("END_SKEW", CUT_END_SKEW), ("TAIL_SHARE", CUT_TAIL_SHARE), ("WIDTH_VARY", CUT_WIDTH_VARY), ("MEANDER", CUT_MEANDER),
-                   ("TAIL_WIDE", CUT_TAIL_WIDE), ("GROOVE_LONG", GROOVE_LONG), ("GROOVE_WIDE", GROOVE_WIDE), ("RAGGED", CUT_RAGGED), ("RAGGED_FINE", CUT_RAGGED_FINE), ("RAGGED_CM", CUT_RAGGED_CM)):
+                   ("TAIL_WIDE", CUT_TAIL_WIDE), ("GROOVE_LONG", GROOVE_LONG), ("GROOVE_WIDE", GROOVE_WIDE), ("RAGGED", CUT_RAGGED), ("RAGGED_FINE", CUT_RAGGED_FINE), ("RAGGED_CM", CUT_RAGGED_CM),
+                   ("SPLIT_RAGGED", SPLIT_RAGGED), ("SPLIT_TEARS", SPLIT_TEARS), ("SPLIT_TEAR_LONG", SPLIT_TEAR_LONG), ("SPLIT_TEAR_SHARP", SPLIT_TEAR_SHARP), ("SPLIT_GROOVE_SHARE", SPLIT_GROOVE_SHARE)):
     CUT_CODE = CUT_CODE.replace("@%s@" % key, "%.3f" % value)
 
 # How far inside the opening of the nearest cut to the bone a point of a bone is (cm, below 0 outside it), whatever way the
@@ -251,7 +295,7 @@ float Best = -100.0;
     float4 B = Cuts.Load(int3(i, 1, 0));
     float Along = abs(dot(Q, B.xyz));
     float Across = abs(dot(Q, cross(N.xyz, B.xyz)));
-    float Long = max(A.w, 0.01);
+    float Long = max(abs(A.w), 0.01);
     float Gape = max(B.w * Share, 0.3) * sqrt(saturate(1.0 - Along * Along / (Long * Long)));
     Best = max(Best, Along < Long ? Gape - Across : -length(float2(Along - Long, Across)));
 }
@@ -260,6 +304,21 @@ return Best + @ROUND@;
 
 # Whether a point of the muscle's far side lies behind a cut: across the skin from it no further than its half length and
 # MUSCLE_BACK_REACH_CM, and under it no deeper than MUSCLE_BACK_DEEP_CM.
+# How deep under the skin at an open cut a point lies (cm), or -1 away from every cut.
+MUSCLE_UNDER_CODE = """
+float Most = -1.0;
+[loop] for (int i = 0; i < (int)Count; i++)
+{
+    float4 A = Cuts.Load(int3(i, 0, 0));
+    float4 N = Cuts.Load(int3(i, 2, 0));
+    float3 Q = P - A.xyz;
+    float Under = -dot(Q, N.xyz);
+    if (Under < -2.0 || Under > @DEEP@) continue;
+    if (length(Q + N.xyz * Under) < abs(A.w) + @REACH@) Most = max(Most, Under);
+}
+return Most;
+"""
+
 MUSCLE_BACK_CODE = """
 [loop] for (int i = 0; i < (int)Count; i++)
 {
@@ -268,7 +327,7 @@ MUSCLE_BACK_CODE = """
     float3 Q = P - A.xyz;
     float Under = -dot(Q, N.xyz);
     if (Under < -2.0 || Under > @DEEP@) continue;
-    if (length(Q + N.xyz * Under) < A.w + @REACH@) return 1.0;
+    if (length(Q + N.xyz * Under) < abs(A.w) + @REACH@) return 1.0;
 }
 return 0.0;
 """.replace("@DEEP@", "%.2f" % MUSCLE_BACK_DEEP_CM).replace("@REACH@", "%.2f" % MUSCLE_BACK_REACH_CM)
@@ -559,22 +618,35 @@ shade = shape(muscle, -450, 250, "return Side < 0.0 ? %.3f : lerp(0.45, 1.0, sat
 shaded = node(muscle, unreal.MaterialExpressionMultiply, -50, -300)
 link(bloody, shaded, "A")
 link(shade, shaded, "B")
-raw_inside = shape(muscle, 50, -450, "return Side < 0.0 ? lerp(Meat, Blood, %.3f) * %.3f : Lit;" % (MUSCLE_INSIDE_BLOOD, MUSCLE_INSIDE_SHADE),
-                   Side=side, Meat=tinted, Blood=colour(muscle, -150, -500, MUSCLE_BLOOD), Lit=shaded)
+under = shape(muscle, -150, -700, MUSCLE_UNDER_CODE.replace("@DEEP@", "%.2f" % MUSCLE_BACK_DEEP_CM).replace("@REACH@", "%.2f" % MUSCLE_BACK_REACH_CM),
+              P=inside_at(muscle), Cuts=cuts_data(muscle), Count=node(muscle, unreal.MaterialExpressionScalarParameter, -350, -700, parameter_name="CutCount", default_value=0.0))
+# 1 for the flesh inside, seen through a cut: the muscle's inside, and the outside of a muscle deeper down.
+inner = shape(muscle, 50, -650, "return Side < 0.0 ? 1.0 : max(saturate(D / %.3f), saturate((Under - %.3f) / %.3f));" % (MUSCLE_INNER_FADE_CM, MUSCLE_INNER_FROM_CM, MUSCLE_INNER_FADE_CM),
+              Side=side, Under=under, D=inside)
+flesh_in = shape(muscle, -100, -450, "return lerp(min(Meat.r, %.3f) * float3(%.3f, %.3f, %.3f), Blood, %.3f) * %.3f;" % ((MUSCLE_INSIDE_RED_MOST,) + MUSCLE_INSIDE_HUE + (MUSCLE_INSIDE_BLOOD, MUSCLE_INSIDE_SHADE)),
+                 Meat=tinted, Blood=colour(muscle, -300, -500, MUSCLE_BLOOD))
+flesh_in.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+# Lit by the sun the facets of the shells show each its own shade; the flesh inside takes little of it and is seen by its
+# own light (below), even all over.
+raw_inside = shape(muscle, 50, -450, "return lerp(Lit, Flesh * %.3f, Inner);" % MUSCLE_INNER_SUNLIT, Inner=inner, Flesh=flesh_in, Lit=shaded)
 raw_inside.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
 lib.connect_material_property(raw_inside, "", unreal.MaterialProperty.MP_BASE_COLOR)
 cut_light = node(muscle, unreal.MaterialExpressionScalarParameter, 50, -650, parameter_name="CutLight", default_value=0.0)
-glow = shape(muscle, 250, -550, "return Side < 0.0 ? Seen * Light * Exposure : 0.0;", Side=side, Seen=raw_inside, Light=cut_light,
+glow = shape(muscle, 250, -550, "return Seen * Light * Exposure * Inner;", Inner=inner, Seen=flesh_in, Light=cut_light,
              Exposure=node(muscle, unreal.MaterialExpressionEyeAdaptationInverse, 50, -750))
 glow.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
 lib.connect_material_property(glow, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 lib.connect_material_property(bumps, "RGB", unreal.MaterialProperty.MP_NORMAL)
-lib.connect_material_property(shape(muscle, -250, 100, "return Side < 0.0 ? %.3f : lerp(%.3f, %.3f, W);" % (MUSCLE_ROUGH_WET, MUSCLE_ROUGH_DRY, MUSCLE_ROUGH_WET), W=wet, Side=side), "", unreal.MaterialProperty.MP_ROUGHNESS)
+lib.connect_material_property(shape(muscle, -250, 100, "return lerp(lerp(%.3f, %.3f, W), %.3f, Inner);" % (MUSCLE_ROUGH_DRY, MUSCLE_ROUGH_WET, MUSCLE_INNER_ROUGH), W=wet, Inner=inner), "", unreal.MaterialProperty.MP_ROUGHNESS)
+lib.connect_material_property(shape(muscle, -250, 250, "return lerp(0.5, %.3f, Inner);" % MUSCLE_INNER_SPECULAR, Inner=inner), "", unreal.MaterialProperty.MP_SPECULAR)
 # Open where a deep cut is. Its inside is drawn behind a cut: the muscle has gaps, and through one the world behind the body
 # would show. Nowhere else, or it shows where the muscle comes out through the skin as the body folds.
 many = node(muscle, unreal.MaterialExpressionScalarParameter, -500, 600, parameter_name="CutCount", default_value=0.0)
 behind = shape(muscle, -500, 700, MUSCLE_BACK_CODE, P=inside_at(muscle), Cuts=cuts_data(muscle), Count=many)
-drawn = shape(muscle, -250, 450, "return (D > -%.2f && Deep <= 0.0) || (Side < 0.0 && Count > 0.5 && Behind > 0.5) ? 1.0 : 0.0;" % MUSCLE_ROUND_CM, D=inside, Deep=deep, Count=many, Side=side, Behind=behind)
+# Where the muscle model stands out past the skin (on the face it is not fitted to it), it is not drawn, inside or out: it
+# would stand in front of the skin round a cut as a sheet. Above the skin at the cut by more than MUSCLE_ABOVE_SKIN_CM is out.
+drawn = shape(muscle, -250, 450, "return Under > -%.2f && ((D > -%.2f && Deep <= 0.0) || (Side < 0.0 && Count > 0.5 && Behind > 0.5)) ? 1.0 : 0.0;" % (MUSCLE_ABOVE_SKIN_CM, MUSCLE_ROUND_CM),
+              D=inside, Deep=deep, Count=many, Side=side, Behind=behind, Under=under)
 lib.connect_material_property(drawn, "", unreal.MaterialProperty.MP_OPACITY_MASK)
 lib.set_material_usage(muscle, unreal.MaterialUsage.MATUSAGE_SKELETAL_MESH)
 lib.recompile_material(muscle)

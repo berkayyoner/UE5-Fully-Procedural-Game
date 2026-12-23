@@ -3,6 +3,9 @@
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "EngineUtils.h"
+#include "Engine/OverlapResult.h"
+#include "PhysicsEngine/PhysicsConstraintComponent.h"
+#include "LandscapeProxy.h"
 #include "Physics/AedirBalanceComponent.h"
 
 #include "Animation/AedirGaitComponent.h"
@@ -14,10 +17,14 @@
 #include "Items/AedirInteractionComponent.h"
 #include "Items/AedirItemActor.h"
 #include "Wounds/AedirWoundComponent.h"
+#include "Combat/AedirDustPuff.h"
+#include "Player/AedirPlayerCharacter.h"
 
 namespace
 {
 	TAutoConsoleVariable<int32> CVarAedirEdgeLog(TEXT("aedir.EdgeLog"), 0, TEXT("Logs how far a swung blade goes flat first: 0 the edge leads, 1 the flat."));
+	TAutoConsoleVariable<int32> CVarAedirBladeMeetsFixed(TEXT("aedir.BladeMeetsFixed"), 1, TEXT("A blade in the fight stance is stopped by fixed things and bites into wood (1), or goes through them as its pose has it (0)."));
+	TAutoConsoleVariable<int32> CVarAedirBladeBites(TEXT("aedir.BladeBites"), 1, TEXT("A blade caught in wood passes the world while it is in it (1), or is kept at the wood's face by the bodies' collision (0)."));
 	TAutoConsoleVariable<int32> CVarAedirSwingLog(TEXT("aedir.SwingLog"), 0, TEXT("Logs every frame, for each blade held in the fight stance, the mouse and the arms' aim, the hand and the point against the body, the point's speed and how flat first the blade goes."));
 }
 
@@ -29,6 +36,18 @@ namespace
 		const UAedirInteractionComponent* Interaction = Creature ? Creature->Interaction.Get() : nullptr;
 		return Interaction ? Interaction->GetHeldItem(Slot == 0 ? EAedirHand::Left : EAedirHand::Right) : nullptr;
 	}
+
+	// How far the line of the shoulders stands turned on the line of the hips, seen from above (degrees, left positive).
+	float ShouldersOnHipsDegrees(const USkeletalMeshComponent* Mesh)
+	{
+		if (!Mesh)
+		{
+			return 0.f;
+		}
+		const FVector Shoulders = Mesh->GetBoneLocation(TEXT("clavicle_r")) - Mesh->GetBoneLocation(TEXT("clavicle_l"));
+		const FVector Hips = Mesh->GetBoneLocation(TEXT("thigh_r")) - Mesh->GetBoneLocation(TEXT("thigh_l"));
+		return FMath::UnwindDegrees(FMath::RadiansToDegrees(static_cast<float>(FMath::Atan2(Shoulders.Y, Shoulders.X) - FMath::Atan2(Hips.Y, Hips.X))));
+	}
 }
 
 bool UAedirFistArms::IsOneHandBlade(const AAedirItemActor* Item)
@@ -37,15 +56,458 @@ bool UAedirFistArms::IsOneHandBlade(const AAedirItemActor* Item)
 		&& (Item->DamageType == EAedirDamageType::Slash || Item->DamageType == EAedirDamageType::Pierce || Item->DamageType == EAedirDamageType::Blunt);
 }
 
+bool UAedirFistArms::IsBothHandsWeapon(const AAedirItemActor* Item)
+{
+	return Item && Item->ItemClass == EAedirItemClass::Weapon && (Item->bTwoHanded || Item->bPolearm) && !Item->IsShield()
+		&& (Item->DamageType == EAedirDamageType::Slash || Item->DamageType == EAedirDamageType::Pierce || Item->DamageType == EAedirDamageType::Blunt);
+}
+
+bool UAedirFistArms::IsFistWeapon(const AAedirItemActor* Item)
+{
+	return IsOneHandBlade(Item) || IsBothHandsWeapon(Item);
+}
+
 float UAedirFistArms::GetGripGapCm(const AAedirItemActor* Blade) const
 {
+	// A weapon made for both hands is held as far apart as its handle is made for.
+	if (IsBothHandsWeapon(Blade))
+	{
+		return FMath::Max(Blade->GripSpanCm, TwoHandGapCm);
+	}
 	return Blade ? FMath::Min(TwoHandGapCm, Blade->GetPommelBelowGripCm() + TwoHandPastPommelCm) : TwoHandGapCm;
 }
 
 bool UAedirFistArms::CanTakeBothHands() const
 {
 	const AAedirItemActor* Right = AedirFistsHeldItem(GetOwner(), 1);
-	return IsOneHandBlade(Right) && !AedirFistsHeldItem(GetOwner(), 0);
+	return IsFistWeapon(Right) && !AedirFistsHeldItem(GetOwner(), 0);
+}
+
+bool UAedirFistArms::NeedsBothHands() const
+{
+	const AAedirItemActor* Right = AedirFistsHeldItem(GetOwner(), 1);
+	return IsBothHandsWeapon(Right) && !AedirFistsHeldItem(GetOwner(), 0);
+}
+
+float UAedirFistArms::MeasureBladeInFixed(const AAedirItemActor* Item, FVector& OutWayOut, UPrimitiveComponent*& OutThing) const
+{
+	// How deep the held blade, from a little up the grip to the point, lies in anything fixed that stops it: a trunk, a wall,
+	// a stone, a table. Not the ground the stance keeps it over, not a body, not another weapon or anything loose.
+	OutWayOut = FVector::ZeroVector;
+	OutThing = nullptr;
+	UWorld* World = GetWorld();
+	if (!Item || !World)
+	{
+		return 0.f;
+	}
+	const FVector Axis = Item->GetActorForwardVector();
+	const FVector From = Item->GetGripWorld() + Axis * BladeFixedFromCm;
+	const FVector To = Item->GetGripWorld() + Axis * Item->GetWeaponLength();
+	const float Half = FMath::Max(static_cast<float>(FVector::Dist(From, To)) * 0.5f, 1.f);
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(BladeFixedRadiusCm, Half + BladeFixedRadiusCm);
+	const FQuat Turn = FRotationMatrix::MakeFromZ(Axis).ToQuat();
+	const FVector Middle = (From + To) * 0.5;
+	FCollisionObjectQueryParams Types(ECC_WorldStatic);
+	Types.AddObjectTypesToQuery(ECC_WorldDynamic);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirBladeFixed), false, GetOwner());
+	Params.AddIgnoredActor(Item);
+	TArray<FOverlapResult> Overlaps;
+	World->OverlapMultiByObjectType(Overlaps, Middle, Turn, Types, Shape, Params);
+	float Deepest = 0.f;
+	for (const FOverlapResult& Overlap : Overlaps)
+	{
+		UPrimitiveComponent* Part = Overlap.GetComponent();
+		const AActor* Thing = Overlap.GetActor();
+		if (!Part || !Thing || Part->IsSimulatingPhysics() || Part->GetCollisionResponseToChannel(ECC_PhysicsBody) != ECR_Block || Cast<APawn>(Thing) || Cast<APawn>(Thing->GetOwner())
+			|| Cast<AAedirItemActor>(Thing) || Thing->IsA<ALandscapeProxy>())
+		{
+			continue;
+		}
+		FMTDResult Out;
+		if (Part->ComputePenetration(Out, Shape, Middle, Turn) && Out.Distance > Deepest && Out.Direction.Z < BladeFixedGroundNormalZ)
+		{
+			Deepest = Out.Distance;
+			OutWayOut = Out.Direction;
+			OutThing = Part;
+		}
+	}
+	return Deepest;
+}
+
+void UAedirFistArms::StartShudder(float Joules, const FVector& Way)
+{
+	// Stopped hard, the blade and the hand on it shudder across, by how hard it was stopped; a new one takes over if bigger.
+	const float Size = FMath::Clamp(Joules / FMath::Max(BladeShudderFullJoules, 1.f), 0.f, 1.f) * BladeShudderCm;
+	const float Left = ShudderLeft / FMath::Max(BladeShudderSeconds, 0.01f);
+	if (Size > ShudderSize * Left && !Way.IsNearlyZero())
+	{
+		ShudderSize = Size;
+		ShudderWay = Way.GetSafeNormal();
+		ShudderLeft = BladeShudderSeconds;
+	}
+}
+
+void UAedirFistArms::ResistBlade(EAedirHand Hand, float KeepShare, float HoldSeconds, float ShudderJoules, const FVector& ShudderWayWorld)
+{
+	// What the blade went into takes from its going: the arms go on round with what is left of their speed, or spring back.
+	if (!bArmed[Index(Hand)])
+	{
+		return;
+	}
+	AimSpeed *= KeepShare;
+	if (HoldSeconds > 0.f)
+	{
+		BladeHoldLeft = FMath::Max(BladeHoldLeft, HoldSeconds);
+		BladeHoldAim = Aim;
+	}
+	StartShudder(ShudderJoules, ShudderWayWorld);
+}
+
+void UAedirFistArms::LetGoCaught(const TCHAR* Why)
+{
+	if (bCaught)
+	{
+		UE_LOG(LogAedir, Log, TEXT("[Caught] %s's blade comes out of %s: %s (effort %.2f s, tension %.2f)"), *GetNameSafe(GetOwner()), *GetNameSafe(CaughtThing.Get() ? CaughtThing->GetOwner() : nullptr), Why, CaughtEffort, CaughtTension);
+	}
+	bCaught = false;
+	ClearingFor = 0.f;
+	CaughtTension = 0.f;
+	CaughtPull = 0.f;
+	CaughtEffort = 0.f;
+	CaughtDropFor = 0.f;
+	CaughtThing.Reset();
+	if (CaughtJoint)
+	{
+		CaughtJoint->BreakConstraint();
+	}
+}
+
+bool UAedirFistArms::PinBladeInFixed(int32 Slot, const AAedirItemActor* Item, float AlongCm, const FVector& At, const FVector& Sink)
+{
+	// The wood holds the blade where it bit: the place on the blade that met it is joined to the world there, as deep in
+	// as it bit, so the arm strains against it as against the tree, turning on it no further than the wood gives. Found a
+	// frame late, a fast blade is put back where it met the wood; gone on past it by more than a blade could have been
+	// held, it was not caught.
+	const ACharacter* Holder = Cast<ACharacter>(GetOwner());
+	USkeletalMeshComponent* Mesh = Holder ? Holder->GetMesh() : nullptr;
+	const FName HandBone = Slot == 1 ? FName(TEXT("hand_r")) : FName(TEXT("hand_l"));
+	const FBodyInstance* HandBody = Mesh ? Mesh->GetBodyInstance(HandBone) : nullptr;
+	const FVector Axis = Item->GetActorForwardVector();
+	const FVector OnBlade = Item->GetGripWorld() + Axis * AlongCm;
+	if (!HandBody || !HandBody->IsValidBodyInstance() || !HandBody->IsInstanceSimulatingPhysics() || FVector::Dist(OnBlade, At + Sink) > BladeBiteMostBackCm)
+	{
+		return false;
+	}
+	if (!CaughtJoint)
+	{
+		CaughtJoint = NewObject<UPhysicsConstraintComponent>(GetOwner(), TEXT("AedirBladeCaughtJoint"));
+		CaughtJoint->RegisterComponent();
+	}
+	CaughtJoint->SetWorldLocationAndRotation(OnBlade, FRotationMatrix::MakeFromX(Axis).ToQuat());
+	CaughtJoint->SetLinearXLimit(LCM_Locked, 0.f);
+	CaughtJoint->SetLinearYLimit(LCM_Locked, 0.f);
+	CaughtJoint->SetLinearZLimit(LCM_Locked, 0.f);
+	CaughtJoint->SetAngularSwing1Limit(ACM_Limited, BladeCaughtSwingDegrees);
+	CaughtJoint->SetAngularSwing2Limit(ACM_Limited, BladeCaughtSwingDegrees);
+	CaughtJoint->SetAngularTwistLimit(ACM_Limited, BladeCaughtTwistDegrees);
+	CaughtJoint->SetConstrainedComponents(Mesh, HandBone, nullptr, NAME_None);
+	CaughtJoint->ConstraintInstance.SetRefPosition(EConstraintFrame::Frame2, At + Sink);
+	return true;
+}
+
+void UAedirFistArms::HoldArmInFixed(int32 Slot, float Share) const
+{
+	// What holds the blade takes the arm's going: the hand's, forearm's and upper arm's bodies lose this share of how they
+	// move against the body.
+	const ACharacter* Holder = Cast<ACharacter>(GetOwner());
+	USkeletalMeshComponent* Mesh = Holder ? Holder->GetMesh() : nullptr;
+	if (!Mesh || Share <= 0.f)
+	{
+		return;
+	}
+	const FVector Body = GetOwner()->GetVelocity();
+	const TCHAR* Bones[3] = { TEXT("hand"), TEXT("lowerarm"), TEXT("upperarm") };
+	for (const TCHAR* Bone : Bones)
+	{
+		FBodyInstance* Part = Mesh->GetBodyInstance(FName(*FString::Printf(TEXT("%s%s"), Bone, Slot == 1 ? TEXT("_r") : TEXT("_l"))));
+		if (Part && Part->IsValidBodyInstance() && Part->IsInstanceSimulatingPhysics())
+		{
+			const float Keep = 1.f - FMath::Clamp(Share, 0.f, 1.f);
+			Part->SetLinearVelocity(Body + (Part->GetUnrealWorldVelocity() - Body) * Keep, false);
+			Part->SetAngularVelocityInRadians(Part->GetUnrealWorldAngularVelocityInRadians() * Keep, false);
+		}
+	}
+}
+
+void UAedirFistArms::MeetFixed(int32 Slot, const AAedirItemActor* Item, const FHitResult& Hit, float AlongCm, const FVector& Came)
+{
+	// The blade met something fixed. What it brought into it, the blade's weight and the arm's behind it at the speed it came
+	// straight in, says what it does there.
+	const FVector Normal = Hit.ImpactNormal.IsNearlyZero() ? -Came.GetSafeNormal() : FVector(Hit.ImpactNormal);
+	const float Into = FMath::Max(-static_cast<float>(FVector::DotProduct(Came, Normal)), 0.f);
+	// Resting on it or drawn away from it, it is not stopped: the arms go where they will.
+	if (Into < BladeFixedLeastIntoSpeed)
+	{
+		return;
+	}
+	const float Joules = 0.5f * (Item->Weight + BladeBlowArmKg) * FMath::Square(Into / 100.f);
+	const bool bWood = AAedirDustPuff::GroundOf(Hit) == EAedirDustGround::Wood;
+	const bool bEdge = Item->DamageType == EAedirDamageType::Slash;
+	AAedirPlayerCharacter* Player = Cast<AAedirPlayerCharacter>(GetOwner());
+	const ACharacter* Holder = Cast<ACharacter>(GetOwner());
+	const AAedirCreature* Own = Cast<AAedirCreature>(GetOwner());
+	AAedirItemActor* Held = Own && Own->Interaction ? Own->Interaction->GetHeldItem(Slot == 1 ? EAedirHand::Right : EAedirHand::Left) : nullptr;
+	const FVector2D Step = AimShown[0] - AimShown[1];
+	const float Hard = FMath::Clamp((Joules - static_cast<float>(BladeBiteJoulesMinMax.X)) / FMath::Max(static_cast<float>(BladeBiteJoulesMinMax.Y - BladeBiteJoulesMinMax.X), 1.f), 0.f, 1.f);
+	const float Bite = FMath::Lerp(static_cast<float>(BladeBiteDepthCmMinMax.X), static_cast<float>(BladeBiteDepthCmMinMax.Y), Hard);
+	// Where the place on the blade that met it is held: where it met it, on in as deep as it bit (the touch found inside
+	// it is already that much in).
+	const FVector Sink = -Normal * FMath::Max(Bite - static_cast<float>(Hit.PenetrationDepth), 0.f);
+	if (bWood && bEdge && Joules >= BladeBiteJoulesMinMax.X && Held && Holder && Holder->GetMesh() && PinBladeInFixed(Slot, Item, AlongCm, Hit.Location, Sink))
+	{
+		// An edge into wood bites as deep as the blow was hard, and stays there: the hand is kept where the wood holds the
+		// blade, and the blade passes the wood while it is in it.
+		const FVector HandNow = Holder->GetMesh()->GetBoneLocation(Slot == 1 ? FName(TEXT("hand_r")) : FName(TEXT("hand_l")));
+		CaughtHandWorld = HandNow + (Hit.Location + Sink - (Item->GetGripWorld() + Item->GetActorForwardVector() * AlongCm));
+		CaughtHandStart = CaughtHandWorld;
+		CaughtAim = Aim;
+		CaughtOut = Step.IsNearlyZero() ? -AimSpeed.GetSafeNormal() : -Step.GetSafeNormal();
+		CaughtBiteCm = Bite;
+		CaughtEffort = 0.f;
+		CaughtPull = 0.f;
+		CaughtTension = 0.f;
+		CaughtDropFor = 0.f;
+		CaughtClearFrames = 0;
+		CaughtSlot = Slot;
+		CaughtThing = Hit.GetComponent();
+		CaughtNormal = Normal;
+		CaughtItem = Held;
+		if (CVarAedirBladeBites.GetValueOnGameThread() != 0)
+		{
+			Held->SetInFixed(true);
+		}
+		bCaught = true;
+		AimSpeed = FVector2D::ZeroVector;
+		HoldArmInFixed(Slot, BladeBiteStopShare);
+		StartShudder(Joules, FVector::CrossProduct(Item->GetActorForwardVector(), Normal));
+		if (Player)
+		{
+			Player->ShakeViewFromJolt(Hard);
+		}
+		UE_LOG(LogAedir, Log, TEXT("[Caught] %s's blade bites %.1f cm into %s at %.0f cm/s straight in, %.0f J"), *GetNameSafe(GetOwner()), Bite, *GetNameSafe(Hit.GetActor()), Into, Joules);
+		return;
+	}
+	// Stone, metal, or wood struck too lightly or with no edge: the arms go back to where they were as it touched, springing
+	// back off it, and the blade shudders.
+	Aim = AimShown[1];
+	AimSpeed = -AimSpeed * BladeReboundShare;
+	StartShudder(Joules, Normal);
+	if (Player && Joules > static_cast<float>(BladeBiteJoulesMinMax.X))
+	{
+		Player->ShakeViewFromJolt(FMath::Clamp(Joules / FMath::Max(BladeShudderFullJoules, 1.f), 0.f, 1.f));
+	}
+	UE_CLOG(CVarAedirSwingLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Caught] %s's blade is stopped by %s at %.0f cm/s straight in, %.0f J (%s)"), *GetNameSafe(GetOwner()), *GetNameSafe(Hit.GetActor()), Into, Joules,
+		bWood ? TEXT("wood, too light to bite") : TEXT("does not take an edge"));
+}
+
+void UAedirFistArms::UpdateBladeOnFixed(float DeltaTime)
+{
+	// A blade in the stance meets fixed things as a blade: it is felt for along the way three places on it went since the
+	// frame before; what it meets stops it, or takes its edge and holds it.
+	ShudderLeft = FMath::Max(ShudderLeft - DeltaTime, 0.f);
+	BladeHoldLeft = FMath::Max(BladeHoldLeft - DeltaTime, 0.f);
+	const int32 Slot = HeldNow(1) && bArmed[1] ? 1 : HeldNow(0) && bArmed[0] ? 0 : -1;
+	const AAedirItemActor* Item = Slot >= 0 ? AedirFistsHeldItem(GetOwner(), Slot) : nullptr;
+	UWorld* World = GetWorld();
+	// Come out of the wood, the blade is solid against the world again once it is clear of it.
+	if (AAedirItemActor* Clearing = CaughtItem.Get(); Clearing && !bCaught)
+	{
+		FVector WayOut;
+		UPrimitiveComponent* Thing = nullptr;
+		ClearingFor += DeltaTime;
+		if (Clearing != Item || MeasureBladeInFixed(Clearing, WayOut, Thing) <= 0.f || ClearingFor > BladeClearMostSeconds)
+		{
+			Clearing->SetInFixed(false);
+			CaughtItem.Reset();
+		}
+	}
+	if (!Item || !World || Alpha[Slot] < 0.5f || bDevFrozen || DeltaTime <= KINDA_SMALL_NUMBER || CVarAedirBladeMeetsFixed.GetValueOnGameThread() == 0)
+	{
+		LetGoCaught(TEXT("the stance was let go"));
+		bBladePointsKnown[0] = bBladePointsKnown[1] = false;
+		return;
+	}
+	// Checked by a bone, the arms stay where they were a moment.
+	if (BladeHoldLeft > 0.f)
+	{
+		Aim = BladeHoldAim;
+		AimSpeed = FVector2D::ZeroVector;
+	}
+	const FVector Axis = Item->GetActorForwardVector();
+	const FVector Grip = Item->GetGripWorld();
+	const float Length = Item->GetWeaponLength();
+	static constexpr float Shares[3] = { 0.35f, 0.7f, 1.f };
+	FVector Points[3];
+	for (int32 Point = 0; Point < 3; ++Point)
+	{
+		Points[Point] = Grip + Axis * FMath::Lerp(BladeFixedFromCm, Length, Shares[Point]);
+	}
+	const bool bKnown = bBladePointsKnown[Slot];
+	auto Remember = [&]()
+	{
+		for (int32 Point = 0; Point < 3; ++Point)
+		{
+			BladePointsWas[Slot][Point] = Points[Point];
+		}
+		bBladePointsKnown[Slot] = true;
+	};
+
+	if (bCaught)
+	{
+		const UPrimitiveComponent* Thing = CaughtThing.Get();
+		FVector WayOut;
+		UPrimitiveComponent* InThing = nullptr;
+		const float Depth = MeasureBladeInFixed(Item, WayOut, InThing);
+		CaughtClearFrames = Depth > 0.2f ? 0 : CaughtClearFrames + 1;
+		// Out of it for long, however the hand is pressed back in, or the hand kept beyond the arm's reach (the body went
+		// away from it): it has come out.
+		const ACharacter* Holder = Cast<ACharacter>(GetOwner());
+		const USkeletalMeshComponent* HolderMesh = Holder ? Holder->GetMesh() : nullptr;
+		const FName ShoulderBone = Slot == 1 ? FName(TEXT("upperarm_r")) : FName(TEXT("upperarm_l"));
+		const float Reach = HolderMesh ? static_cast<float>(FVector::Dist(HolderMesh->GetBoneLocation(ShoulderBone), CaughtHandWorld)) : 0.f;
+		if (!Thing || Slot != CaughtSlot || CaughtClearFrames >= BladeCaughtOutFrames || Reach > BladeCaughtMostReachCm)
+		{
+			LetGoCaught(Reach > BladeCaughtMostReachCm ? TEXT("the body went away from it") : TEXT("no longer in it"));
+			Remember();
+			return;
+		}
+		// Kept as deep as it bit: found deeper, the hand is eased back out of it, found shallower or out, back in.
+		if (Depth > CaughtBiteCm + BladeCaughtDepthSlackCm)
+		{
+			CaughtHandWorld += WayOut * ((Depth - CaughtBiteCm - BladeCaughtDepthSlackCm) * BladeCaughtDepthEase);
+		}
+		else if (Depth < CaughtBiteCm - BladeCaughtDepthSlackCm)
+		{
+			CaughtHandWorld -= CaughtNormal * ((CaughtBiteCm - BladeCaughtDepthSlackCm - Depth) * BladeCaughtDepthEase);
+		}
+		CaughtHandWorld = CaughtHandStart + (CaughtHandWorld - CaughtHandStart).GetClampedToMaxSize(BladeCaughtMostShiftCm);
+		// The arm strains after the mouse: its pull grows with how far the mouse has gone on, up to all the arm has.
+		const FVector2D Off = MouseAim - CaughtAim;
+		CaughtTension = FMath::Clamp(static_cast<float>(Off.Size()) / FMath::Max(BladeCaughtFullTensionField, 0.01f), 0.f, 1.f);
+		const float OutShare = Off.IsNearlyZero() ? 0.f : static_cast<float>(FVector2D::DotProduct(Off.GetSafeNormal(), CaughtOut));
+		const AAedirCreature* Own = Cast<AAedirCreature>(GetOwner());
+		const UAedirStatsComponent* Stats = Own ? Own->Stats.Get() : nullptr;
+		const float Strong = FMath::Clamp((Stats ? Stats->Strength : BladeWrenchRefStrength) / FMath::Max(BladeWrenchRefStrength, 1.f), static_cast<float>(BladeWrenchStrengthShareMinMax.X), static_cast<float>(BladeWrenchStrengthShareMinMax.Y));
+		const float Breath = FMath::Lerp(BladeWrenchTiredShare, 1.f, Stats ? Stats->GetStaminaFraction() : 1.f);
+		const float Heavy = FMath::Clamp(FMath::Sqrt(BladeAimRefKg / FMath::Max(Item->Weight, 0.1f)), BladeAimMinShare, BladeAimMaxShare);
+		const float Least = FMath::Clamp(BladeWrenchLeastTension, 0.f, 0.95f);
+		if (OutShare > 0.f)
+		{
+			CaughtEffort += FMath::Max(CaughtTension * OutShare - Least, 0.f) / (1.f - Least) * Strong * Breath * Heavy * DeltaTime;
+		}
+		const float Deep = FMath::Clamp((CaughtBiteCm - static_cast<float>(BladeBiteDepthCmMinMax.X)) / FMath::Max(static_cast<float>(BladeBiteDepthCmMinMax.Y - BladeBiteDepthCmMinMax.X), 0.1f), 0.f, 1.f);
+		const float Need = FMath::Lerp(static_cast<float>(BladeWrenchEffortMinMax.X), static_cast<float>(BladeWrenchEffortMinMax.Y), Deep);
+		CaughtPull = FMath::Clamp(CaughtEffort / FMath::Max(Need, 0.01f), 0.f, 1.f);
+		if (CaughtEffort >= Need)
+		{
+			// Wrenched out the way it went in, with a jolt.
+			const FVector2D Way = CaughtOut;
+			LetGoCaught(TEXT("wrenched out"));
+			AimSpeed = Way * BladeWrenchJoltSpeed;
+			StartShudder(BladeShudderFullJoules, Item->GetActorRightVector());
+			if (AAedirPlayerCharacter* Player = Cast<AAedirPlayerCharacter>(GetOwner()))
+			{
+				Player->ShakeViewFromJolt(Deep);
+			}
+			Remember();
+			return;
+		}
+		// Forced on, not back out, harder than the grip holds for long: the hand lets the weapon go.
+		CaughtDropFor = CaughtTension >= BladeCaughtDropTension && OutShare <= 0.3f ? CaughtDropFor + DeltaTime : FMath::Max(CaughtDropFor - DeltaTime, 0.f);
+		if (CaughtDropFor >= BladeCaughtDropSeconds && GetOwner()->HasAuthority() && Own && Own->Interaction)
+		{
+			LetGoCaught(TEXT("the grip gave way"));
+			Own->Interaction->DropHeld(Slot == 1 ? EAedirHand::Right : EAedirHand::Left);
+			return;
+		}
+		Aim = CaughtAim;
+		AimSpeed = FVector2D::ZeroVector;
+		Remember();
+		return;
+	}
+
+	if (bKnown && !CaughtItem.IsValid())
+	{
+		FCollisionObjectQueryParams Types(ECC_WorldStatic);
+		Types.AddObjectTypesToQuery(ECC_WorldDynamic);
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirBladeMeets), false, GetOwner());
+		Params.AddIgnoredActor(Item);
+		// The first place along the way, of all three, that meets something fixed.
+		FHitResult First;
+		float Soonest = 2.f;
+		int32 FirstPoint = 0;
+		for (int32 Point = 0; Point < 3; ++Point)
+		{
+			const FVector& From = BladePointsWas[Slot][Point];
+			if (FVector::DistSquared(From, Points[Point]) < 0.01)
+			{
+				continue;
+			}
+			TArray<FHitResult> Hits;
+			World->SweepMultiByObjectType(Hits, From, Points[Point], FQuat::Identity, Types, FCollisionShape::MakeSphere(BladeFixedRadiusCm), Params);
+			for (const FHitResult& Hit : Hits)
+			{
+				const UPrimitiveComponent* Part = Hit.GetComponent();
+				const AActor* Thing = Hit.GetActor();
+				if (Part && Thing && !Hit.bStartPenetrating && Hit.Time < Soonest && !Part->IsSimulatingPhysics() && Part->GetCollisionResponseToChannel(ECC_PhysicsBody) == ECR_Block && !Cast<APawn>(Thing)
+					&& !Cast<APawn>(Thing->GetOwner()) && !Cast<AAedirItemActor>(Thing) && !Thing->IsA<ALandscapeProxy>() && Hit.ImpactNormal.Z < BladeFixedGroundNormalZ)
+				{
+					Soonest = Hit.Time;
+					First = Hit;
+					FirstPoint = Point;
+				}
+			}
+		}
+		if (Soonest <= 1.f)
+		{
+			MeetFixed(Slot, Item, First, FMath::Lerp(BladeFixedFromCm, Length, Shares[FirstPoint]), (Points[FirstPoint] - BladePointsWas[Slot][FirstPoint]) / DeltaTime - GetOwner()->GetVelocity());
+		}
+		else
+		{
+			// Stopped at the surface by the bodies' own collision, the blade is found just inside it instead: it met it there,
+			// coming in at the speed its middle and point came.
+			FVector WayOut;
+			UPrimitiveComponent* Thing = nullptr;
+			const float Depth = MeasureBladeInFixed(Item, WayOut, Thing);
+			if (Depth > BladeFixedTouchCm && Thing)
+			{
+				FHitResult Touch;
+				Touch.Component = Thing;
+				Touch.HitObjectHandle = FActorInstanceHandle(Thing->GetOwner());
+				Touch.ImpactNormal = WayOut;
+				Touch.Normal = WayOut;
+				Touch.PenetrationDepth = Depth;
+				// Where on the blade it met: the place along it nearest the thing, from the point back.
+				float Nearest = TNumericLimits<float>::Max();
+				float Along = Length;
+				for (int32 Point = 2; Point >= 0; --Point)
+				{
+					FVector Closest;
+					const float Away = Thing->GetDistanceToCollision(Points[Point], Closest);
+					if (Away >= 0.f && Away < Nearest)
+					{
+						Nearest = Away;
+						Touch.ImpactPoint = Away > 0.f ? Closest : FVector(Points[Point]);
+						Touch.Location = Points[Point];
+						Along = FMath::Lerp(BladeFixedFromCm, Length, Shares[Point]);
+					}
+				}
+				const FVector Came = ((Points[1] - BladePointsWas[Slot][1]) + (Points[2] - BladePointsWas[Slot][2])) * 0.5 / DeltaTime - GetOwner()->GetVelocity();
+				MeetFixed(Slot, Item, Touch, Along, Came);
+			}
+		}
+	}
+	Remember();
 }
 
 void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
@@ -131,12 +593,30 @@ void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
 				Speed > KINDA_SMALL_NUMBER ? GoingLocal.X / Speed : 0.f, Speed > KINDA_SMALL_NUMBER ? GoingLocal.Y / Speed : 0.f, Speed > KINDA_SMALL_NUMBER ? GoingLocal.Z / Speed : 0.f,
 				BladeWristUp[Slot], FistTurn[Slot], OneTurn, WaistYaw, GripAlpha, Item->GetFlatAxisLocal().IsNearlyZero() ? 0 : 1, Punch, WantLocal.X, WantLocal.Y, WantLocal.Z, ShoulderAt.X, ShoulderAt.Y, ShoulderAt.Z, ElbowAt.X, ElbowAt.Y, ElbowAt.Z, HeadZ, SweepFlat, HeadGap, SweepOff);
 		}
+		// How deep the blade shown lies in something fixed, how far the hand's own body is from the hand shown, and how far
+		// the mouse has gone on past where the arms are.
+		if (CVarAedirSwingLog.GetValueOnGameThread() != 0 && Alpha[Slot] > 0.f)
+		{
+			FVector WayOut;
+			UPrimitiveComponent* Thing = nullptr;
+			const float Depth = MeasureBladeInFixed(Item, WayOut, Thing);
+			const ACharacter* Character = Cast<ACharacter>(GetOwner());
+			const FName HandBone = Slot == 1 ? FName(TEXT("hand_r")) : FName(TEXT("hand_l"));
+			const FBodyInstance* HandBody = Character && Character->GetMesh() ? Character->GetMesh()->GetBodyInstance(HandBone) : nullptr;
+			const float BodyGap = HandBody && HandBody->IsValidBodyInstance() ? static_cast<float>(FVector::Dist(HandBody->GetUnrealWorldTransform().GetLocation(), Character->GetMesh()->GetBoneLocation(HandBone))) : -1.f;
+			const FVector GripAt = Item->GetGripWorld();
+			const FVector TipAt = GripAt + Axis * Item->GetWeaponLength();
+			UE_LOG(LogAedir, Display, TEXT("[Stuck] t %.3f slot %d in %.1f on %s gap %.1f mouseoff %.3f %.3f caught %d tension %.2f pull %.2f grip %.1f %.1f %.1f tip %.1f %.1f %.1f hand off its place %.1f, fist asked off it %.1f, waist asked %.1f, shoulders on hips %.1f"), GetWorld()->GetTimeSeconds(), Slot, Depth, *GetNameSafe(Thing), BodyGap,
+				MouseAim.X - Aim.X, MouseAim.Y - Aim.Y, bCaught ? 1 : 0, CaughtTension, CaughtPull, GripAt.X, GripAt.Y, GripAt.Z, TipAt.X, TipAt.Y, TipAt.Z,
+				bCaught ? FVector::Dist(Character->GetMesh()->GetBoneLocation(HandBone), CaughtHandWorld) : 0.0, bCaught ? FVector::Dist(FistWorld[Slot], CaughtHandWorld) : 0.0,
+				WaistYaw, ShouldersOnHipsDegrees(Character->GetMesh()));
+		}
 	}
 }
 
 void UAedirFistArms::SetTwoHand(bool bInTwoHand)
 {
-	bTwoHand = bInTwoHand && CanTakeBothHands();
+	bTwoHand = (bInTwoHand || NeedsBothHands()) && CanTakeBothHands();
 	bOffHandOut = false;
 }
 
@@ -265,7 +745,12 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 	for (int32 Slot = 0; Slot < 2; ++Slot)
 	{
 		const AAedirItemActor* Item = AedirFistsHeldItem(Owner, Slot);
-		bArmed[Slot] = IsOneHandBlade(Item) && AedirFistsHeldItem(Owner, 1 - Slot) != Item;
+		bArmed[Slot] = IsFistWeapon(Item) && AedirFistsHeldItem(Owner, 1 - Slot) != Item;
+	}
+	// A weapon made for both hands is taken in both as soon as it is held.
+	if (NeedsBothHands())
+	{
+		bTwoHand = true;
 	}
 	if (bTwoHand && !CanTakeBothHands())
 	{
@@ -396,6 +881,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		MouseAim = Aim;
 		AimSpeed = FVector2D::ZeroVector;
 	}
+	UpdateBladeOnFixed(DeltaTime);
 
 	// Fast in towards the middle the arc reaches out; slow, still or let go, it comes back in to the guard.
 	float PunchWanted = bSteering ? FMath::Clamp((Inward - PunchSlowSpeed) / FMath::Max(PunchFastSpeed - PunchSlowSpeed, KINDA_SMALL_NUMBER), 0.f, 1.f) : 0.f;
@@ -824,6 +1310,24 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			FistWorld[Slot] += Moved;
 			ElbowWorld[Slot] += Moved * 0.5;
 		}
+		// A blade caught in something fixed keeps the hand where it bit: it gives a little after the mouse as the arm strains,
+		// and trembles with the strain.
+		if (bCaught && Slot == CaughtSlot)
+		{
+			const float Now = static_cast<float>(GetWorld()->GetTimeSeconds());
+			const FVector2D Off = MouseAim - CaughtAim;
+			const FVector Give = (Right * Off.X + Up * Off.Y).GetSafeNormal() * (BladeCaughtGiveCm * CaughtTension);
+			const FVector Tremble = (Right * FMath::Sin(UE_TWO_PI * BladeCaughtTrembleHz * Now) + Up * FMath::Cos(UE_TWO_PI * BladeCaughtTrembleHz * 1.37f * Now)) * (BladeCaughtTrembleCm * CaughtTension);
+			const FVector Moved = CaughtHandWorld + Give + Tremble - FistWorld[Slot];
+			FistWorld[Slot] += Moved;
+			ElbowWorld[Slot] += Moved * 0.5;
+		}
+		// Stopped hard, the hand on the blade shudders.
+		if (ShudderLeft > 0.f && bArmed[Slot])
+		{
+			const float Gone = BladeShudderSeconds - ShudderLeft;
+			FistWorld[Slot] += ShudderWay * (ShudderSize * (ShudderLeft / FMath::Max(BladeShudderSeconds, 0.01f)) * FMath::Sin(UE_TWO_PI * BladeShudderHz * Gone));
+		}
 		// Coming up off the ground the arm goes after where the guard is now, about the chest, at no more than a steady pace.
 		const bool bShown = ShownAlpha[Slot] > 0.f;
 		if (CalmLeft > 0.f && bShown && bLastShown[Slot])
@@ -838,6 +1342,9 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		LastElbowFromChest[Slot] = ElbowWorld[Slot] - Chest;
 		bLastShown[Slot] = bShown;
 	}
+	// The aim this frame's pose is made from, for the blade to be met along next frame.
+	AimShown[1] = AimShown[0];
+	AimShown[0] = Aim;
 	const bool bBladeUp = (HeldNow(0) && bArmed[0]) || (HeldNow(1) && bArmed[1]);
 	WaistPitch = (UpDown > 0.f ? UpDown * WaistBackDegrees : UpDown * (bBladeUp ? BladeWaistForwardDegrees : WaistForwardDegrees)) * Raised;
 	// A bare fist thrown leans the chest in after it (forward is negative here).
@@ -852,7 +1359,10 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 	const float GuardTurn = bBladeUp ? (bArmed[0] && HeldNow(0) && !(bArmed[1] && HeldNow(1)) ? -BladeGuardWaistDegrees : BladeGuardWaistDegrees) : FistGuardWaistDegrees;
 	const float MostTurn = bBladeUp ? BladeWaistTurnDegrees : WaistTurnDegrees;
 	const float AcrossTurn = Across * GuardTurn >= 0.f ? GuardTurn + Across * MostTurn : FMath::Lerp(GuardTurn, FMath::Sign(Across) * MostTurn, FMath::Min(FMath::Abs(Across), 1.f));
-	const float WaistWanted = (AcrossTurn + PunchTurn) * Raised;
+	// Straining on a blade caught fast, the trunk leans the way the arm pulls.
+	const FVector2D CaughtLean = bCaught ? (MouseAim - CaughtAim).GetSafeNormal() * CaughtTension : FVector2D::ZeroVector;
+	WaistPitch += static_cast<float>(CaughtLean.Y) * BladeCaughtLeanUpDownDegrees * Raised;
+	const float WaistWanted = (AcrossTurn + PunchTurn + static_cast<float>(CaughtLean.X) * BladeCaughtLeanAcrossDegrees) * Raised;
 	// The waist follows on its own heavier spring, never faster than a trunk turns.
 	const float WaistW = UE_TWO_PI * FMath::Max(WaistTurnHz, 0.5f);
 	const int32 WaistSteps = FMath::Clamp(FMath::CeilToInt(DeltaTime * WaistW / 0.25f), 1, 32);

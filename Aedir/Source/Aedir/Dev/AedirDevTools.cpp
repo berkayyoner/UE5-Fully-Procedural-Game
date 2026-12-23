@@ -909,6 +909,10 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		PlaceWall(Player, Args);
 	}
+	else if (Command == TEXT("FaceTree"))
+	{
+		FaceTree(Player, Args);
+	}
 	else if (Command == TEXT("AutoMove"))
 	{
 		AutoMove(Player, Args);
@@ -3190,6 +3194,41 @@ void UAedirDevTools::PlaceWall(AAedirPlayerCharacter* Player, const FString& Arg
 	Wall->SetActorScale3D(FVector(0.2f, 2.f, 2.5f));
 	Wall->GetStaticMeshComponent()->SetCollisionProfileName(TEXT("BlockAll"));
 	DevToolsReport(FString::Printf(TEXT("PlaceWall: a wall %.0f cm ahead"), Ahead));
+}
+
+void UAedirDevTools::FaceTree(AAedirPlayerCharacter* Player, const FString& Args)
+{
+	// The player stands this far (cm) from the middle of the nearest tree's trunk, facing it, the trunk turned this many
+	// degrees off straight ahead (to the right for more than 0).
+	UWorld* World = Player->GetWorld();
+	TArray<FString> Parts;
+	Args.ParseIntoArrayWS(Parts);
+	const float Away = Parts.Num() > 0 ? FCString::Atof(*Parts[0]) : 110.f;
+	const float OffDegrees = Parts.Num() > 1 ? FCString::Atof(*Parts[1]) : 0.f;
+	const UCapsuleComponent* Nearest = nullptr;
+	for (TObjectIterator<UCapsuleComponent> It; It; ++It)
+	{
+		// A tree's trunk is a standing capsule that stops all, and belongs to no body.
+		if (It->GetWorld() != World || !It->IsRegistered() || Cast<APawn>(It->GetOwner()) || It->GetCollisionProfileName() != FName(TEXT("BlockAll")) || It->GetScaledCapsuleHalfHeight() < 150.f)
+		{
+			continue;
+		}
+		if (!Nearest || FVector::DistSquared2D(It->GetComponentLocation(), Player->GetActorLocation()) < FVector::DistSquared2D(Nearest->GetComponentLocation(), Player->GetActorLocation()))
+		{
+			Nearest = *It;
+		}
+	}
+	if (!World || !Nearest)
+	{
+		DevToolsReport(TEXT("FaceTree: no tree"));
+		return;
+	}
+	const FVector Trunk = Nearest->GetComponentLocation();
+	const FVector From = (Player->GetActorLocation() - Trunk).GetSafeNormal2D();
+	const FVector Stand = Trunk + (From.IsNearlyZero() ? FVector::BackwardVector : From) * Away;
+	const float Yaw = static_cast<float>((Trunk - Stand).Rotation().Yaw) - OffDegrees;
+	Player->WarpTo(static_cast<float>(Stand.X) / 100.f, static_cast<float>(Stand.Y) / 100.f, Yaw);
+	DevToolsReport(FString::Printf(TEXT("FaceTree: trunk %s radius %.0f cm, standing %.0f cm off it, yaw %.0f"), *Trunk.ToCompactString(), Nearest->GetScaledCapsuleRadius(), Away, Yaw));
 }
 
 void UAedirDevTools::CrouchTest(AAedirPlayerCharacter* Player, const FString& Args)

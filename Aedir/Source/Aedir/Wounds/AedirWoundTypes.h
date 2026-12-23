@@ -9,7 +9,9 @@ enum class EAedirWoundType : uint8
 {
 	Bruise,
 	Cut,
-	Puncture
+	Puncture,
+	// Skin burst open by blunt blows landing on one place again and again: a torn, roughly round split over a bruise.
+	Split
 };
 
 // How far blunt blows landing on one place again and again have crushed it.

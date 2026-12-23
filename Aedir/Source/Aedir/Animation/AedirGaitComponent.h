@@ -287,6 +287,8 @@ struct AEDIR_API FAedirGaitState
 	FVector2D FistArmEdgeLeadSpeedMinMax = FVector2D(150.f, 400.f);
 	float FistArmEdgeLeadRate = 60.f;
 	float FistArmEdgeLeadMaxDegreesPerSecond = 1200.f;
+	// A blade caught fast in something fixed: its hand keeps the turn it had as it bit.
+	bool FistArmCaught[2] = { false, false };
 
 	// Fighting stance blend, 0 = relaxed, 1 = fully in stance.
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")

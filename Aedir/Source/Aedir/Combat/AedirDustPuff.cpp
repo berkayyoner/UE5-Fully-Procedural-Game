@@ -13,6 +13,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
+#include "Components/CapsuleComponent.h"
 
 namespace
 {
@@ -142,8 +143,12 @@ EAedirDustGround AAedirDustPuff::GroundOf(const FHitResult& Hit)
 			return EAedirDustGround::Wood;
 		}
 	}
-	// A thing without a kind of its own is told by its name and its material's.
+	// A thing without a kind of its own is told by its name and its material's; a tree's trunk is the meadow's standing capsule.
 	const UPrimitiveComponent* Component = Hit.GetComponent();
+	if (Actor && Actor->ActorHasTag(TEXT("AedirMeadow")) && Cast<UCapsuleComponent>(Component))
+	{
+		return EAedirDustGround::Wood;
+	}
 	const UMaterialInterface* Material = Component ? Component->GetMaterial(0) : nullptr;
 	const FString Name = GetNameSafe(Actor) + TEXT(" ") + GetNameSafe(Component) + TEXT(" ") + GetNameSafe(Material);
 	static const TCHAR* const StoneWords[] = { TEXT("Stone"), TEXT("Rock"), TEXT("Cobble"), TEXT("Concrete"), TEXT("Brick"), TEXT("Tile"), TEXT("Wall"), TEXT("Marble"), TEXT("Metal") };

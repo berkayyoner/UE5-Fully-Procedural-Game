@@ -260,7 +260,7 @@ public:
 	// The flesh inside a deep cut lies under the skin, in the body's shadow: it is given this much light of its own, as a
 	// share of a lit surface's, from night (min) to full day (max), so it reads as red wet flesh and not a black hole.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="2"))
-	FVector2D CutInsideLightMinMax = FVector2D(0.08f, 0.45f);
+	FVector2D CutInsideLightMinMax = FVector2D(0.1f, 0.7f);
 
 	// A limb cut off at a joint shows its bone cut with the flesh, standing only this far out of it, on the body and on the
 	// piece.
@@ -294,8 +294,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0.5", Units="cm"))
 	float CrushSameSpotCm = 8.f;
 
+	// On the face, which fists aim at again and again but seldom land on the same finger's width of, as far apart as this.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0.5", Units="cm"))
+	float CrushSameSpotFaceCm = 12.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0.1", Units="s"))
-	float CrushKeepSeconds = 10.f;
+	float CrushKeepSeconds = 20.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0"))
 	float CrushLeastBlowJoules = 10.f;
@@ -309,10 +313,43 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush")
 	FVector2D CrushBoneJoulesBlows = FVector2D(400.f, 6.f);
 
+	// Before its flesh is crushed the skin over the place bursts: a split opens once it has taken CrushSplitJoulesBlows
+	// (joules, and the least number of blows), on the face (the skin thin over the bone) CrushSplitFaceShare of those joules.
+	// It is as bad as SplitSeverityMinMax, from when it opens to when the bone is crushed, and each further blow on it tears
+	// it worse.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush")
+	FVector2D CrushSplitJoulesBlows = FVector2D(110.f, 3.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0.1", ClampMax="1"))
+	float CrushSplitFaceShare = 0.6f;
+
+	// Fists seldom land twice on the same place of a face, but its skin lies thin over the bone everywhere: it splits from all
+	// the blows on it together, once it is worn (the blunt wear, BluntBruiseJoules and on) FaceSplitWearJoules, where the
+	// blow that does it lands, and again each time it is worn FaceSplitStepJoules more.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0"))
+	float FaceSplitWearJoules = 160.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="1"))
+	float FaceSplitStepJoules = 90.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush")
+	FVector2D SplitSeverityMinMax = FVector2D(0.3f, 0.85f);
+
+	// How wide a split gapes (half its width, cm) from the slightest to the worst, and how far into the flesh under it it is
+	// torn (a share of the way to the bone).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush")
+	FVector2D SplitHalfWidthMinMaxCm = FVector2D(0.6f, 1.6f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Crush", meta=(ClampMin="0", ClampMax="0.9"))
+	float SplitDeepShare = 0.15f;
+
 	// Server only. A blunt blow struck by someone lands on this place: adds it to the blows before it there, bruises the place
 	// as deep as they have gone together and breaks the bone of a limb under it once they crush it. Says how far the place
 	// has newly come with this blow (EAedirCrush::None when no further).
 	EAedirCrush AddCrush(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, float EnergyJoules, float ArmorProtection);
+
+	// Whether the place on Bone round WorldLocation (CrushSameSpotCm) has its bone crushed under blows lately.
+	bool IsBoneCrushedAt(FName Bone, const FVector& WorldLocation) const;
 
 	// Server only: told each time a place newly comes further under blows (the eyes listen for theirs being crushed).
 	FAedirCrushReached OnCrushReached;
@@ -497,6 +534,8 @@ private:
 	{
 		float Joules = 0.f;
 		double Time = 0.0;
+		// How worn it was when its skin last split, waning with it.
+		float SplitAt = 0.f;
 	};
 	TMap<FName, FAedirBluntWear> BluntWear;
 
@@ -510,6 +549,8 @@ private:
 		int32 Blows = 0;
 		double Time = 0.0;
 		EAedirCrush Reached = EAedirCrush::None;
+		// Its skin has burst open.
+		bool bSplit = false;
 	};
 	TArray<FAedirCrushSpot> CrushSpots;
 

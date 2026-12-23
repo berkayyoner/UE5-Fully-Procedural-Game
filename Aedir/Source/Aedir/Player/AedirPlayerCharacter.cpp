@@ -75,6 +75,7 @@
 #include "Engine/World.h"
 #include "Game/AedirGameMode.h"
 #include "Items/AedirCatalogItem.h"
+#include "Items/AedirClothSoilComponent.h"
 #include "Items/AedirItemActor.h"
 #include "Components/BoxComponent.h"
 #include "TimerManager.h"
@@ -91,6 +92,7 @@
 #include "GroomAsset.h"
 #include "GroomBindingAsset.h"
 
+static TAutoConsoleVariable<int32> CVarAedirShakeLog(TEXT("aedir.ShakeLog"), 0, TEXT("Logs every frame the view's shake while it is shaken: how far it is thrown now, in degrees."));
 static TAutoConsoleVariable<int32> CVarAedirAutoGetUp(TEXT("aedir.AutoGetUp"), 0, TEXT("1: the player's body gets up by itself whenever it can, for tests left to run on their own."));
 
 namespace
@@ -356,9 +358,28 @@ void AAedirPlayerCharacter::ShakeViewFromHurt(float Damage)
 
 void AAedirPlayerCharacter::ShakeViewFromStrike(float Damage)
 {
-	if (Damage >= ShakeMinDamage && IsLocallyControlled())
+	if (Damage >= ShakeMinDamage)
 	{
-		ShakeView(FMath::Lerp(StrikeShakeDegreesMin, StrikeShakeDegreesMax, FMath::Clamp(Damage / FMath::Max(StrikeShakeFullDamage, 1.f), 0.f, 1.f)), StrikeShakeSeconds);
+		ShakeViewFromJolt(FMath::Clamp(Damage / FMath::Max(StrikeShakeFullDamage, 1.f), 0.f, 1.f));
+	}
+}
+
+void AAedirPlayerCharacter::ShakeViewFromJolt(float Share)
+{
+	// A short stiff shake, not a kick: a bigger one takes over from what is left of a smaller one still going.
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+	const float Degrees = FMath::Lerp(StrikeShakeDegreesMin, StrikeShakeDegreesMax, FMath::Clamp(Share, 0.f, 1.f));
+	const float Left = FMath::Max(1.f - StrikeJoltAge / FMath::Max(StrikeShakeSeconds, 0.02f), 0.f);
+	if (Degrees > StrikeJoltDegrees * Left)
+	{
+		const float Side = FMath::FRandRange(-1.f, 1.f);
+		StrikeJoltDegrees = Degrees;
+		StrikeJoltWay = FVector(1.f, 0.5f * Side, -0.6f * Side).GetSafeNormal();
+		StrikeJoltAge = 0.f;
+		UE_LOG(LogAedir, Log, TEXT("[Shake] %s's view jolts %.2f degrees for %.2f s"), *GetName(), Degrees, StrikeShakeSeconds);
 	}
 }
 
@@ -1531,11 +1552,11 @@ void AAedirPlayerCharacter::UpdateRightButtonHold(float DeltaSeconds)
 
 bool AAedirPlayerCharacter::UsesFistArms(EAedirHand Hand) const
 {
-	// Empty hands and hands with a knife or a one-handed sword are moved by the fists; anything else by the older code.
+	// Empty hands and hands with a knife, a sword, an axe or a polearm are moved by the fists; anything else by the older code.
 	const AAedirItemActor* Item = Interaction ? Interaction->GetHeldItem(Hand) : nullptr;
 	// Something that is not a weapon (a torch, a cup, a stone) is held in the fist, and the arm moves as a fist does.
 	const bool bObject = Item && Item->ItemClass != EAedirItemClass::Weapon && !Item->IsShield() && !(Combat && Combat->IsTwoHandGrip());
-	return FistArms && CVarAedirNewFists.GetValueOnGameThread() != 0 && (!Item || bObject || UAedirFistArms::IsOneHandBlade(Item));
+	return FistArms && CVarAedirNewFists.GetValueOnGameThread() != 0 && (!Item || bObject || UAedirFistArms::IsFistWeapon(Item));
 }
 
 void AAedirPlayerCharacter::HandleRightGuardPressed()
@@ -1695,7 +1716,12 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 				ViewKick += ViewKickSpeed * Step;
 			}
 		}
-		const FVector Kick = ViewKick * UAedirSettingsSubsystem::GetValues().CameraShake;
+		// A jolt from a blow of one's own: shaking quickly, it is gone after StrikeShakeSeconds.
+		StrikeJoltAge += DeltaSeconds;
+		const float JoltLeft = FMath::Max(1.f - StrikeJoltAge / FMath::Max(StrikeShakeSeconds, 0.02f), 0.f);
+		const FVector Jolt = StrikeJoltWay * (StrikeJoltDegrees * JoltLeft * JoltLeft * FMath::Sin(UE_TWO_PI * StrikeShakeHz * StrikeJoltAge + 0.5f * UE_PI));
+		const FVector Kick = (ViewKick + Jolt) * UAedirSettingsSubsystem::GetValues().CameraShake;
+		UE_CLOG(CVarAedirShakeLog.GetValueOnGameThread() != 0 && Kick.Size() > 0.005, LogAedir, Log, TEXT("[ShakeNow] t %.3f %.3f deg"), GetWorld()->GetTimeSeconds(), Kick.Size());
 		const FRotator Shake(Kick.X, Kick.Y, Kick.Z);
 		FollowCamera->SetRelativeRotation(FightCameraSway + Shake + CameraBackTurn);
 	}
@@ -3271,6 +3297,11 @@ void AAedirPlayerCharacter::Wash()
 	if (Wounds)
 	{
 		Wounds->WashBlood(1.f);
+	}
+	// The dirt washes out of the clothes with it, and they come out soaked.
+	if (ClothSoil)
+	{
+		ClothSoil->Wash(1.f);
 	}
 	int32 Stained = 0;
 	for (const AAedirItemActor* Item : Interaction ? Interaction->GetWornItemsCopy() : TArray<AAedirItemActor*>())
@@ -5310,6 +5341,11 @@ void AAedirPlayerCharacter::FaceSolid(int32 Number, float OffCm)
 void AAedirPlayerCharacter::PlaceWall(float AheadCm)
 {
 	RunDevCommand(TEXT("PlaceWall"), FString::SanitizeFloat(AheadCm), false);
+}
+
+void AAedirPlayerCharacter::FaceTree(float AwayCm, float OffDegrees)
+{
+	RunDevCommand(TEXT("FaceTree"), FString::Printf(TEXT("%f %f"), AwayCm, OffDegrees), false);
 }
 
 void AAedirPlayerCharacter::FallTest(float HeightCm)

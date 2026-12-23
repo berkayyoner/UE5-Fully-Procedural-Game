@@ -228,7 +228,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera|Shake")
 	float ShakeMinDamage = 0.5f;
 
-	// Landing a blow of one's own with a fist, a foot or a weapon in hand shakes it a little too, for the weight of the hit.
+	// Landing a blow of one's own with a fist, a foot or a weapon in hand, or a blade stopped hard or wrenched free, jolts the
+	// view very briefly for the weight of it: on the camera alone, Min degrees for the least, Max from StrikeShakeFullDamage
+	// on, shaking StrikeShakeHz times a second and gone after StrikeShakeSeconds; nothing in the world is held still for it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera|Shake")
 	float StrikeShakeDegreesMin = 0.2f;
 
@@ -238,8 +240,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera|Shake")
 	float StrikeShakeFullDamage = 25.f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera|Shake")
-	float StrikeShakeSeconds = 0.25f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera|Shake", meta=(ClampMin="0.02", Units="s"))
+	float StrikeShakeSeconds = 0.12f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera|Shake", meta=(ClampMin="1", Units="Hz"))
+	float StrikeShakeHz = 14.f;
+
+	// The jolt going now: how long since it began, how big it is and which way (pitch, yaw, roll) it shakes.
+	float StrikeJoltAge = 1.f;
+	float StrikeJoltDegrees = 0.f;
+	FVector StrikeJoltWay = FVector::ZeroVector;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	FVector ThirdPersonShoulderOffset = FVector(0.f, 26.f, 10.f);
@@ -653,6 +663,8 @@ public:
 	// bigger shake takes over from a smaller one still going.
 	void ShakeViewFromHurt(float Damage);
 	void ShakeViewFromStrike(float Damage);
+	// A jolt of the view from a blow of one's own, by how hard it was (0 to 1).
+	void ShakeViewFromJolt(float Share);
 	void ShakeView(float Degrees, float Seconds);
 
 	UFUNCTION(Exec)
@@ -1029,6 +1041,11 @@ public:
 	// A fixed block this far ahead (cm), to strike.
 	UFUNCTION(Exec)
 	void PlaceWall(float AheadCm);
+
+	// Dev: the player put this far (cm) from the middle of the nearest tree's trunk, facing it, the trunk turned this many
+	// degrees off straight ahead.
+	UFUNCTION(Exec)
+	void FaceTree(float AwayCm, float OffDegrees);
 
 	// Dev: the fixed things standing about (aside from the land), and the player put before the one of this number, so far off
 	// it as a fist strikes from, facing it.
