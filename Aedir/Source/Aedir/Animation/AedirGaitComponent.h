@@ -765,6 +765,28 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="0", ClampMax="1"))
 	float ReadyHandShare = 0.8f;
 
+	// With a blade up in one hand, the other, empty hand is held ready this far from its own shoulder in the chest's frame
+	// (forward, out to its own side, down; cm for a body of size 1): at the belly, a little out before the body, the elbow
+	// bent and the wrist in line with the forearm, rather than hanging near straight. FreeHandBladeShare of the way there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance")
+	FVector FreeHandBladeOffset = FVector(26.f, 3.f, 30.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="0", ClampMax="1"))
+	float FreeHandBladeShare = 1.f;
+
+	// Tipping over past the feet (the balance's topple), a free arm swings out against the way the body goes: this share of
+	// the way at ToppleFallOutsideCm past the edge, less nearer. The hand goes ToppleArmReachCm from its shoulder, against the
+	// fall and this much forward, out to its own side and down (ToppleArmWay), so an arm on the near side passes before the
+	// body and does not reach through it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Balance", meta=(ClampMin="0", ClampMax="1"))
+	float ToppleArmOutShare = 0.7f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Balance", meta=(Units="cm"))
+	float ToppleArmReachCm = 50.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Balance")
+	FVector ToppleArmWay = FVector(0.3f, 0.5f, 0.6f);
+
 	// A body hurt badly on the head, the neck, the chest, the belly, a side, the groin, a shoulder, an arm or a thigh flinches:
 	// the hand that goes there comes out of the fight for ClutchFlinchMinSeconds to ClutchFlinchMaxSeconds, the longer the
 	// worse, and is held to the place as far as ClutchBlowShare, while the other hand goes on. A hard blow counts from
@@ -1495,8 +1517,8 @@ public:
 	float FistPressTouchSeconds = 0.25f;
 
 	// A blow on the trunk or a shoulder is not held by a hand: the muscles there draw tight against it for a moment instead.
-	// Struck in front or behind, the upper body bends forward over it as over a cut; struck on a side, it bends down to that
-	// side. From ClutchBlowMinPush up to TrunkFlinchDegreesMinMax.Y at ClutchBlowFullPush, drawn in over TrunkFlinchInSeconds,
+	// On the trunk below the shoulders (TrunkFlinchShoulderBelowCm), struck in front or behind, the upper body bends forward
+	// over it as over a cut; struck on a side, it bends down to that side. From ClutchBlowMinPush up to TrunkFlinchDegreesMinMax.Y at ClutchBlowFullPush, drawn in over TrunkFlinchInSeconds,
 	// held TrunkFlinchHoldSeconds and let go over TrunkFlinchOutSeconds.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", ClampMax="60", Units="deg"))
 	FVector2D TrunkFlinchDegreesMinMax = FVector2D(15.0, 38.0);
@@ -1514,6 +1536,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0.01", Units="s"))
 	float TrunkFlinchOutSeconds = 0.6f;
+
+	// Only a blow on the trunk landing more than this far below the shoulders (the lower of the two shoulder joints) bends it
+	// toward the hurt side; one on a shoulder, an arm, the neck or the head, or on the trunk higher up, only shows on the face.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", Units="cm"))
+	float TrunkFlinchShoulderBelowCm = 10.f;
 
 	// The slack shape the weak muscles of a body that is down pull it to (falling, knocked down, out cold): the hips and the
 	// knees a little bent, the arms down at the sides with the elbows bent, the back and the neck bowed forward. Degrees.

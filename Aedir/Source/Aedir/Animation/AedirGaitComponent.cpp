@@ -2303,6 +2303,29 @@ void UAedirGaitComponent::ResolveArmReach(EAedirHand Hand, const UAedirCombatCom
 			Blend.Apply(ActorTransform.TransformPosition(ReadyOffset), FMath::SmoothStep(0.f, 1.f, OtherGuardAlpha) * ReadyHandShare);
 		}
 	}
+	// With a blade up in the other hand alone, an empty hand is held ready before the belly, in the frame the shoulders turn
+	// to, so it goes round with the trunk as the blade swings.
+	if (Interaction && !Interaction->GetHeldItem(Hand) && BodyMesh)
+	{
+		const UAedirFistArms* Fists = CreatureOwner->FindComponentByClass<UAedirFistArms>();
+		const EAedirHand Other = Hand == EAedirHand::Left ? EAedirHand::Right : EAedirHand::Left;
+		const float Up = Fists && Fists->IsArmed(Other) && !Fists->IsHeld(Hand) ? Fists->GetRaised(Other) * (1.f - Fists->GetGripAlpha()) : 0.f;
+		if (Up > 0.f)
+		{
+			const FVector ShoulderL = BodyMesh->GetBoneLocation(TEXT("upperarm_l"));
+			const FVector ShoulderR = BodyMesh->GetBoneLocation(TEXT("upperarm_r"));
+			const FVector Across = FVector::VectorPlaneProject(ShoulderR - ShoulderL, FVector::UpVector).GetSafeNormal();
+			if (!Across.IsNearlyZero())
+			{
+				const FVector Ahead = FVector::CrossProduct(Across, FVector::UpVector);
+				const float Side = Hand == EAedirHand::Left ? -1.f : 1.f;
+				const float Size = static_cast<float>(ActorTransform.GetScale3D().X);
+				const FVector Held = (Hand == EAedirHand::Left ? ShoulderL : ShoulderR)
+					+ (Ahead * FreeHandBladeOffset.X + Across * (Side * FreeHandBladeOffset.Y) - FVector::UpVector * FreeHandBladeOffset.Z) * Size;
+				Blend.Apply(Held, FMath::SmoothStep(0.f, 1.f, Up) * FreeHandBladeShare);
+			}
+		}
+	}
 
 	// A hand held to a hurt place, over the guard; reaching for something and swinging come over it, but not over a flinch.
 	// On its way there it comes round in front of the body on an arc, never through it or round behind.
@@ -2342,6 +2365,35 @@ void UAedirGaitComponent::ResolveArmReach(EAedirHand Hand, const UAedirCombatCom
 	if (bClutchFlinch[ClutchSlot])
 	{
 		Blend.Apply(ClutchOnArc, Way);
+	}
+
+	// Tipping over past the feet while still on them, an arm that is free swings out against the way the body goes, the
+	// further over the more, to help the steps catch it; once falling the protective reflex below takes the arm instead.
+	if (BalanceComponent && BodyMesh && Interaction && !Interaction->GetHeldItem(Hand) && !BalanceComponent->IsRagdoll() && BalanceComponent->IsCenterOfMassOutsideSupport())
+	{
+		const UAedirFistArms* ToppleFists = CreatureOwner->FindComponentByClass<UAedirFistArms>();
+		const float Free = (1.f - SwingAlpha) * (ToppleFists ? 1.f - ToppleFists->GetRaised(Hand) : 1.f);
+		const float Out = FMath::Max(-BalanceComponent->GetSupportMargin() - BalanceComponent->ToppleFreeCm, 0.f);
+		const FVector FeetMid = (BodyMesh->GetBoneLocation(TEXT("foot_l")) + BodyMesh->GetBoneLocation(TEXT("foot_r"))) * 0.5;
+		const FVector Over = FVector::VectorPlaneProject(BalanceComponent->GetCenterOfMassWorld() - FeetMid, FVector::UpVector).GetSafeNormal();
+		const float Share = FMath::SmoothStep(0.f, FMath::Max(BalanceComponent->ToppleFallOutsideCm, 1.f), Out) * FMath::Clamp(ToppleArmOutShare, 0.f, 1.f) * Free;
+		if (Share > 0.f && !Over.IsNearlyZero())
+		{
+			const FVector Shoulder = BodyMesh->GetBoneLocation(Hand == EAedirHand::Left ? TEXT("upperarm_l") : TEXT("upperarm_r"));
+			const FVector Outward = ActorTransform.GetUnitAxis(EAxis::Y) * (Hand == EAedirHand::Left ? -1.f : 1.f);
+			const FVector ArmWay = (-Over + Outward * ToppleArmWay.Y + ActorTransform.GetUnitAxis(EAxis::X) * ToppleArmWay.X - FVector::UpVector * ToppleArmWay.Z).GetSafeNormal();
+			const FVector Wanted = Shoulder + ArmWay * (ToppleArmReachCm * static_cast<float>(ActorTransform.GetScale3D().X));
+			Blend.Apply(Wanted, Share);
+			static const IConsoleVariable* ToppleLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.BalanceLog"));
+			if (ToppleLog && ToppleLog->GetInt() >= (CreatureOwner->IsPlayerControlled() ? 1 : 2))
+			{
+				const FVector WantLocal = ActorTransform.InverseTransformVectorNoScale(Wanted - Shoulder);
+				const FVector HandLocal = ActorTransform.InverseTransformVectorNoScale(BodyMesh->GetBoneLocation(Hand == EAedirHand::Left ? TEXT("hand_l") : TEXT("hand_r")) - Shoulder);
+				const FVector OverLocal = ActorTransform.InverseTransformVectorNoScale(Over);
+				UE_LOG(LogAedir, Display, TEXT("[ToppleArm] %s t %.3f %s out %.1f share %.2f over %.2f %.2f want %.0f %.0f %.0f hand %.0f %.0f %.0f"), *CreatureOwner->GetName(), GetWorld()->GetTimeSeconds(),
+					Hand == EAedirHand::Left ? TEXT("L") : TEXT("R"), Out, Share, OverLocal.X, OverLocal.Y, WantLocal.X, WantLocal.Y, WantLocal.Z, HandLocal.X, HandLocal.Y, HandLocal.Z);
+			}
+		}
 	}
 
 	// The protective reflex is the highest priority while falling and overrides the swing.
@@ -2852,7 +2904,16 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				const EAedirClutchPart Struck = AedirClutchPartOf(Blow.Bone, PartSide);
 				// A blow on the trunk or a shoulder draws the muscles there tight instead of a hand to it; one on an arm, as one
 				// that is blocked, does nothing. Only a cut or a break there is held.
-				if (Blow.Push >= ClutchBlowMinPush && (Struck == EAedirClutchPart::Trunk || Struck == EAedirClutchPart::Shoulder) && Body->GetBoneIndex(Blow.Bone) != INDEX_NONE)
+				const double ShoulderUp = FMath::Min(FVector::DotProduct(Body->GetBoneLocation(TEXT("upperarm_l")), Up), FVector::DotProduct(Body->GetBoneLocation(TEXT("upperarm_r")), Up));
+				const double BlowUp = FVector::DotProduct(Blow.World, Up) - ShoulderUp;
+				const bool bTight = Blow.Push >= ClutchBlowMinPush && (Struck == EAedirClutchPart::Trunk || Struck == EAedirClutchPart::Shoulder) && Body->GetBoneIndex(Blow.Bone) != INDEX_NONE;
+				// Only the trunk below the shoulders bends toward the hurt; a shoulder, or the trunk up by it, only shows on the face.
+				if (bTight && (Struck != EAedirClutchPart::Trunk || BlowUp >= -TrunkFlinchShoulderBelowCm))
+				{
+					const float Hard = FMath::Clamp((Blow.Push - ClutchBlowMinPush) / FMath::Max(ClutchBlowFullPush - ClutchBlowMinPush, 1.f), 0.f, 1.f);
+					FacePainFlash = FMath::Max(FacePainFlash, FMath::Lerp(FacePainHurtMin, 1.f, Hard));
+				}
+				else if (bTight)
 				{
 					const float Hard = FMath::Clamp((Blow.Push - ClutchBlowMinPush) / FMath::Max(ClutchBlowFullPush - ClutchBlowMinPush, 1.f), 0.f, 1.f);
 					const float Degrees = FMath::Lerp(static_cast<float>(TrunkFlinchDegreesMinMax.X), static_cast<float>(TrunkFlinchDegreesMinMax.Y), Hard);
@@ -2866,18 +2927,17 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 					TrunkFlinchAge = 0.f;
 					FacePainFlash = FMath::Max(FacePainFlash, FMath::Lerp(FacePainHurtMin, 1.f, Hard));
 				}
-				static const IConsoleVariable* PainLeanLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.PainLeanLog"));
-				if (PainLeanLog && PainLeanLog->GetInt() != 0)
-				{
-					const double ShoulderUp = FMath::Min(FVector::DotProduct(Body->GetBoneLocation(TEXT("upperarm_l")), Up), FVector::DotProduct(Body->GetBoneLocation(TEXT("upperarm_r")), Up));
-					const bool bLeaned = TrunkFlinchAge == 0.f;
-					UE_LOG(LogAedir, Log, TEXT("[PainLean] %s struck on %s (push %.0f), %.1f cm from the shoulders' height: bend %.1f forward, %.1f to the right%s"), *GetNameSafe(CreatureOwner), *Blow.Bone.ToString(), Blow.Push,
-						FVector::DotProduct(Blow.World, Up) - ShoulderUp, bLeaned ? TrunkFlinchPitch : 0.f, bLeaned ? TrunkFlinchRoll : 0.f, bLeaned ? TEXT("") : TEXT(" (none)"));
-				}
 				else if (Blow.Push >= ClutchBlowMinPush && Struck != EAedirClutchPart::None && Struck != EAedirClutchPart::Arm && Body->GetBoneIndex(Blow.Bone) != INDEX_NONE)
 				{
 					NewHurts.Add({ Blow.Bone, Blow.Local, FMath::Clamp((Blow.Push - ClutchBlowMinPush) / FMath::Max(ClutchBlowFullPush - ClutchBlowMinPush, 1.f), 0.f, 1.f) });
 					FacePainFlash = FMath::Max(FacePainFlash, FMath::Lerp(FacePainHurtMin, 1.f, NewHurts.Last().Severity));
+				}
+				static const IConsoleVariable* PainLeanLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.PainLeanLog"));
+				if (PainLeanLog && PainLeanLog->GetInt() != 0)
+				{
+					const bool bLeaned = TrunkFlinchAge == 0.f;
+					UE_LOG(LogAedir, Log, TEXT("[PainLean] %s struck on %s (push %.0f), %.1f cm from the shoulders' height: bend %.1f forward, %.1f to the right%s"), *GetNameSafe(CreatureOwner), *Blow.Bone.ToString(), Blow.Push,
+						BlowUp, bLeaned ? TrunkFlinchPitch : 0.f, bLeaned ? TrunkFlinchRoll : 0.f, bLeaned ? TEXT("") : TEXT(" (none)"));
 				}
 			}
 		}

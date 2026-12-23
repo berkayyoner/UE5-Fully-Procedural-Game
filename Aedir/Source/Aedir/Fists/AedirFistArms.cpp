@@ -5,6 +5,8 @@
 
 #include "Animation/AedirGaitComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
 #include "GameFramework/Character.h"
@@ -15,6 +17,7 @@
 namespace
 {
 	TAutoConsoleVariable<int32> CVarAedirEdgeLog(TEXT("aedir.EdgeLog"), 0, TEXT("Logs how far a swung blade goes flat first: 0 the edge leads, 1 the flat."));
+	TAutoConsoleVariable<int32> CVarAedirSwingLog(TEXT("aedir.SwingLog"), 0, TEXT("Logs every frame, for each blade held in the fight stance, the mouse and the arms' aim, the hand and the point against the body, the point's speed and how flat first the blade goes."));
 }
 
 namespace
@@ -44,6 +47,47 @@ bool UAedirFistArms::CanTakeBothHands() const
 	return IsOneHandBlade(Right) && !AedirFistsHeldItem(GetOwner(), 0);
 }
 
+FVector UAedirFistArms::ReadBladeFlat(const AAedirItemActor* Item)
+{
+	// The model's drawn parts in the blade's own frame, without the root's collision body (a box as big as the item's own
+	// collision, which hides the thin way): across the long way, the thinner of the other two is the flat's normal, if it is
+	// thin enough beside the other to be a flat at all.
+	if (!Item)
+	{
+		return FVector::ZeroVector;
+	}
+	FBox Local(ForceInit);
+	const FTransform ToItem = FTransform(Item->GetActorQuat(), Item->GetActorLocation()).Inverse();
+	TInlineComponentArray<UStaticMeshComponent*> Parts(Item);
+	for (const UStaticMeshComponent* Part : Parts)
+	{
+		if (!Part || !Part->GetStaticMesh() || Part == Item->GetRootComponent() || !Part->IsVisible())
+		{
+			continue;
+		}
+		const FBox Box = Part->GetStaticMesh()->GetBoundingBox();
+		for (int32 Corner = 0; Corner < 8; ++Corner)
+		{
+			Local += ToItem.TransformPosition(Part->GetComponentTransform().TransformPosition(FVector((Corner & 1) ? Box.Max.X : Box.Min.X, (Corner & 2) ? Box.Max.Y : Box.Min.Y, (Corner & 4) ? Box.Max.Z : Box.Min.Z)));
+		}
+	}
+	if (!Local.IsValid)
+	{
+		return Item->GetFlatAxisLocal();
+	}
+	const FVector Size = Local.GetSize();
+	const int32 Long = Size.X >= Size.Y && Size.X >= Size.Z ? 0 : Size.Y >= Size.Z ? 1 : 2;
+	const int32 A = (Long + 1) % 3;
+	const int32 B = (Long + 2) % 3;
+	if (FMath::Min(Size[A], Size[B]) >= FMath::Max(Size[A], Size[B]) * 0.5)
+	{
+		return FVector::ZeroVector;
+	}
+	FVector Thin = FVector::ZeroVector;
+	Thin[Size[A] <= Size[B] ? A : B] = 1.0;
+	return Thin;
+}
+
 void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
 {
 	// How each held blade goes across itself at its middle, against the body's own going, measured on the blade as it
@@ -51,8 +95,13 @@ void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
 	for (int32 Slot = 0; Slot < 2; ++Slot)
 	{
 		const AAedirItemActor* Item = bArmed[Slot] ? AedirFistsHeldItem(GetOwner(), Slot) : nullptr;
-		const FVector FlatNormal = Item ? Item->GetFlatNormalWorld() : FVector::ZeroVector;
-		if (!Item || DeltaTime <= KINDA_SMALL_NUMBER || FlatNormal.IsNearlyZero())
+		if (BladeFlatItem[Slot].Get() != Item)
+		{
+			BladeFlatItem[Slot] = Item;
+			BladeFlatLocal[Slot] = ReadBladeFlat(Item);
+		}
+		const FVector FlatNormal = Item ? Item->GetActorQuat().RotateVector(BladeFlatLocal[Slot]) : FVector::ZeroVector;
+		if (!Item || DeltaTime <= KINDA_SMALL_NUMBER)
 		{
 			EdgeItemWas[Slot].Reset();
 			BladeGoing[Slot] = FVector::ZeroVector;
@@ -64,11 +113,34 @@ void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
 		const FVector Going = FVector::VectorPlaneProject(bKnown ? (Middle - EdgeMiddleWas[Slot]) / DeltaTime - GetOwner()->GetVelocity() : FVector::ZeroVector, Axis);
 		EdgeMiddleWas[Slot] = Middle;
 		EdgeItemWas[Slot] = Item;
-		BladeGoing[Slot] = Going;
+		// A blade with no flat has no edge to lead with.
+		BladeGoing[Slot] = FlatNormal.IsNearlyZero() ? FVector::ZeroVector : Going;
 		const float Speed = static_cast<float>(Going.Size());
-		if (CVarAedirEdgeLog.GetValueOnGameThread() != 0 && Speed > 150.f)
+		if (CVarAedirEdgeLog.GetValueOnGameThread() != 0 && Speed > 150.f && !FlatNormal.IsNearlyZero())
 		{
 			UE_LOG(LogAedir, Log, TEXT("[Edge] %s slot %d at %.0f cm/s: flat first %.2f, one turn %.2f"), *GetNameSafe(GetOwner()), Slot, Speed, FMath::Abs(static_cast<float>(FVector::DotProduct(Going / Speed, FlatNormal))), OneTurn);
+		}
+		// The point and the hand against the body (forward, right, up), the point's own speed about the body, and the edge's
+		// lead: how far the blade's middle goes flat first, and up or down against the body.
+		const FTransform& Body = GetOwner()->GetActorTransform();
+		const FVector Tip = Body.InverseTransformPositionNoScale(Item->GetGripWorld() + Axis * Item->GetWeaponLength());
+		const FVector TipSpeed = bKnown ? (Tip - SwingTipWas[Slot]) / DeltaTime : FVector::ZeroVector;
+		SwingTipWas[Slot] = Tip;
+		if (CVarAedirSwingLog.GetValueOnGameThread() != 0 && Alpha[Slot] > 0.f)
+		{
+			const ACharacter* Character = Cast<ACharacter>(GetOwner());
+			const FName HandBone = Slot == 1 ? FName(TEXT("hand_r")) : FName(TEXT("hand_l"));
+			const FVector HandAt = Character && Character->GetMesh() ? Body.InverseTransformPositionNoScale(Character->GetMesh()->GetBoneLocation(HandBone)) : FVector::ZeroVector;
+			const FVector GoingLocal = Body.InverseTransformVectorNoScale(Going);
+			const FVector WantLocal = Body.InverseTransformPositionNoScale(FistWorld[Slot]);
+			const FVector ShoulderAt = Character && Character->GetMesh() ? Body.InverseTransformPositionNoScale(Character->GetMesh()->GetBoneLocation(Slot == 1 ? TEXT("upperarm_r") : TEXT("upperarm_l"))) : FVector::ZeroVector;
+			const float HeadZ = Character && Character->GetMesh() ? static_cast<float>(Body.InverseTransformPositionNoScale(Character->GetMesh()->GetBoneLocation(TEXT("head"))).Z) : 0.f;
+			const FVector ElbowAt = Character && Character->GetMesh() ? Body.InverseTransformPositionNoScale(Character->GetMesh()->GetBoneLocation(Slot == 1 ? TEXT("lowerarm_r") : TEXT("lowerarm_l"))) : FVector::ZeroVector;
+			UE_LOG(LogAedir, Display, TEXT("[Swing] t %.3f slot %d mouse %.3f %.3f aim %.3f %.3f speed %.2f %.2f hand %.1f %.1f %.1f tip %.1f %.1f %.1f tipv %.0f %.0f %.0f mid %.0f flat %.2f going %.2f %.2f %.2f wrist %.1f turn %.1f one %.2f waist %.1f two %.2f itemflat %d punch %.2f want %.1f %.1f %.1f sh %.1f %.1f %.1f el %.1f %.1f %.1f head %.1f"),
+				GetWorld()->GetTimeSeconds(), Slot, MouseAim.X, MouseAim.Y, Aim.X, Aim.Y, AimSpeed.X, AimSpeed.Y, HandAt.X, HandAt.Y, HandAt.Z, Tip.X, Tip.Y, Tip.Z, TipSpeed.X, TipSpeed.Y, TipSpeed.Z, Speed,
+				Speed > KINDA_SMALL_NUMBER && !FlatNormal.IsNearlyZero() ? FMath::Abs(static_cast<float>(FVector::DotProduct(Going / Speed, FlatNormal))) : -1.f,
+				Speed > KINDA_SMALL_NUMBER ? GoingLocal.X / Speed : 0.f, Speed > KINDA_SMALL_NUMBER ? GoingLocal.Y / Speed : 0.f, Speed > KINDA_SMALL_NUMBER ? GoingLocal.Z / Speed : 0.f,
+				BladeWristUp[Slot], FistTurn[Slot], OneTurn, WaistYaw, GripAlpha, Item->GetFlatAxisLocal().IsNearlyZero() ? 0 : 1, Punch, WantLocal.X, WantLocal.Y, WantLocal.Z, ShoulderAt.X, ShoulderAt.Y, ShoulderAt.Z, ElbowAt.X, ElbowAt.Y, ElbowAt.Z, HeadZ);
 		}
 	}
 }
@@ -286,27 +358,31 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		// How hard the arms can stop at an end: a blade by its weight, a fist on its spring.
 		const double EdgeBrake = MostAccel > 0.f ? MostAccel * FMath::Max(BladeEdgeBrakeShare, 0.1f) * FMath::Lerp(1.f, TiredSpeedShare, Tired) : W * W;
 		// Going out towards an end no faster than it can stop by it.
-		const auto Brake = [EdgeBrake](double& Speed, double Now, double Low, double High)
+		const auto Brake = [EdgeBrake](double& Speed, double Now, double Low, double High, double Scale)
 		{
-			Speed = FMath::Min(Speed, FMath::Sqrt(2.0 * EdgeBrake * FMath::Max(High - Now, 0.0)));
-			Speed = FMath::Max(Speed, -FMath::Sqrt(2.0 * EdgeBrake * FMath::Max(Now - Low, 0.0)));
+			Speed = FMath::Min(Speed, FMath::Sqrt(2.0 * EdgeBrake * Scale * FMath::Max(High - Now, 0.0)));
+			Speed = FMath::Max(Speed, -FMath::Sqrt(2.0 * EdgeBrake * Scale * FMath::Max(Now - Low, 0.0)));
 		};
 		for (int32 Index = 0; Index < Steps; ++Index)
 		{
 			// A blade's weight is felt as how fast it can be got going or stopped: no faster than MostAccel either way, so it
 			// starts slowly, and once going it runs on past where the mouse stopped before the arms have it back.
+			// A blade's limits are measured with its up and down taken UpDown times shorter, so it goes that much faster there.
+			const double UpDown = MostAccel > 0.f ? FMath::Max(BladeAimUpDownSpeedShare, 0.1f) : 1.0;
 			FVector2D Accel = (MouseAim - Aim) * (W * W) - AimSpeed * (2.f * Damping * W);
 			if (MostAccel > 0.f)
 			{
-				Accel = Accel.GetClampedToMaxSize(MostAccel * FMath::Lerp(1.f, TiredSpeedShare, Tired));
+				Accel = FVector2D(Accel.X, Accel.Y / UpDown).GetClampedToMaxSize(MostAccel * FMath::Lerp(1.f, TiredSpeedShare, Tired));
+				Accel.Y *= UpDown;
 			}
 			AimSpeed += Accel * Step;
 			if (MostSpeed > 0.f)
 			{
-				AimSpeed = AimSpeed.GetClampedToMaxSize(MostSpeed * FMath::Lerp(1.f, TiredSpeedShare, Tired));
+				AimSpeed = FVector2D(AimSpeed.X, AimSpeed.Y / UpDown).GetClampedToMaxSize(MostSpeed * FMath::Lerp(1.f, TiredSpeedShare, Tired));
+				AimSpeed.Y *= UpDown;
 			}
-			Brake(AimSpeed.X, Aim.X, XLow, XHigh);
-			Brake(AimSpeed.Y, Aim.Y, -1.0, 1.0);
+			Brake(AimSpeed.X, Aim.X, XLow, XHigh, 1.0);
+			Brake(AimSpeed.Y, Aim.Y, -1.0, 1.0, UpDown);
 			Aim += AimSpeed * Step;
 			// At an end it stops there, its speed that way spent, rather than pressing on into it.
 			if (Aim.X <= XLow || Aim.X >= XHigh)
@@ -336,7 +412,11 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 	// PunchHoldSeconds after: it lands straight out in front instead of spending itself at the side on the way in.
 	// Coming back from running on past the end of the field is not coming in.
 	const bool bArmComingIn = bSteering && Punch > 0.f && FMath::Abs(static_cast<float>(Aim.X)) > CenterDeadZone && FMath::Abs(Aim.X) < 1.0 && FMath::Sign(AimSpeed.X) == -FMath::Sign(Aim.X);
-	PunchHoldLeft = bArmComingIn ? PunchHoldSeconds : FMath::Max(PunchHoldLeft - DeltaTime, 0.f);
+	// Either hand holding a blade makes it a cut: drawn in from the empty hand's side the punch is that hand's, yet the blade
+	// is what swings.
+	const bool bBladePunch = (bArmed[0] && HeldNow(0)) || (bArmed[1] && HeldNow(1));
+	const float HoldShare = bBladePunch ? FMath::Clamp(BladePunchHoldShare, 0.f, 1.f) : 1.f;
+	PunchHoldLeft = bArmComingIn ? PunchHoldSeconds * HoldShare : FMath::Max(PunchHoldLeft - DeltaTime, 0.f);
 	if (bSteering && PunchHoldLeft > 0.f)
 	{
 		PunchWanted = FMath::Max(PunchWanted, Punch);
@@ -369,7 +449,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			if (bThere || bStalled || PunchWaitFor >= PunchArriveMaxSeconds)
 			{
 				bPunchWaiting = false;
-				PunchArrivedLeft = PunchArrivedHoldSeconds;
+				PunchArrivedLeft = PunchArrivedHoldSeconds * HoldShare;
 				static const IConsoleVariable* PunchLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
 				UE_CLOG(PunchLog && PunchLog->GetInt() != 0, LogAedir, Log, TEXT("[Fists] %s's punch waited %.2f s out for the hand, %.1f cm off it (%s)"), *GetNameSafe(Owner), PunchWaitFor, HandCm,
 					bThere ? TEXT("there") : bStalled ? TEXT("no nearer") : TEXT("out of time"));
@@ -392,7 +472,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		const float Tired = Breath && TiredFrom > KINDA_SMALL_NUMBER ? FMath::Clamp((TiredFrom - Breath->GetStaminaFraction()) / TiredFrom, 0.f, 1.f) : 0.f;
 		// An arm someone holds goes out the slower, the harder it is held.
 		const float HeldSlow = FMath::Lerp(1.f, HeldPunchSpeedShare, HeldShare[PunchSlot]);
-		float Next = FMath::FInterpConstantTo(Punch, PunchWanted, DeltaTime, (PunchWanted > Punch ? PunchOutRate * HeldSlow : PunchBackRate) * FMath::Lerp(1.f, TiredSpeedShare, Tired));
+		float Next = FMath::FInterpConstantTo(Punch, PunchWanted, DeltaTime, (PunchWanted > Punch ? PunchOutRate * HeldSlow : bBladePunch ? BladePunchBackRate : PunchBackRate) * FMath::Lerp(1.f, TiredSpeedShare, Tired));
 		// Going out costs breath: as far as what is left pays for, and no further. A blade costs more than a fist.
 		const float Cost = bArmed[PunchSlot] && HeldNow(PunchSlot) ? BladeSwingStaminaCost : PunchStaminaCost;
 		if (Next > Before && Cost > 0.f)
@@ -525,10 +605,14 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		PoleLevel = (PoleLevel + Up * (FistRaise * RisingElbowRaise + FistLower * FallingElbowRaise)).GetSafeNormal();
 		// One arm alone brought across past the middle turns its elbow out from the shoulder, so the arm goes round the body
 		// and not into it.
+		// A blade's elbow goes out before the chest and down instead (BladeCrossElbowWay).
 		if (!bBoth && AimSide != 0.f && AimSide != Side)
 		{
-			const FVector CrossPole = (Right * Side + Up * 0.25f).GetSafeNormal();
-			PoleLevel = FMath::Lerp(PoleLevel, CrossPole, CrossElbowOut * FMath::Clamp(FMath::Abs(SinT) / FMath::Max(FMath::Sin(FMath::DegreesToRadians(SingleArmAcrossShare * ArcDegrees * 0.5f)), 0.01f), 0.f, 1.f)).GetSafeNormal();
+			const FVector CrossPole = bBlade ? (Forward * BladeCrossElbowWay.X + Right * (Side * BladeCrossElbowWay.Y) + Up * BladeCrossElbowWay.Z).GetSafeNormal() : (Right * Side + Up * 0.25f).GetSafeNormal();
+			// Cut over in one turn the elbow is left where the guard had it and goes out as the cut is let go of, so the arm is
+			// not wrung round about its own line at the end of a fast swing.
+			const float CrossShare = bBlade ? BladeCrossElbowShare * (1.f - OneTurn) : CrossElbowOut;
+			PoleLevel = FMath::Lerp(PoleLevel, CrossPole, CrossShare * FMath::Clamp(FMath::Abs(SinT) / FMath::Max(FMath::Sin(FMath::DegreesToRadians(SingleArmAcrossShare * ArcDegrees * 0.5f)), 0.01f), 0.f, 1.f)).GetSafeNormal();
 		}
 		const FVector Shoulder = Slot == 1 ? ShoulderR : ShoulderL;
 		const float SinL = FMath::Sin(bBlade ? LookTilt : 0.f);
