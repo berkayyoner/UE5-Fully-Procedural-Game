@@ -62,7 +62,9 @@
 #include "GameFramework/SpringArmComponent.h"
 #include "Animation/AedirProceduralAnimInstance.h"
 #include "Player/AedirCameraBoom.h"
+#include "Items/AedirItemOutlineComponent.h"
 #include "Player/AedirSlowMotionComponent.h"
+#include "Wounds/AedirEyeComponent.h"
 #include "Items/AedirInteractionComponent.h"
 #include "Physics/AedirBalanceComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -188,6 +190,8 @@ AAedirPlayerCharacter::AAedirPlayerCharacter(const FObjectInitializer& ObjectIni
 	WeatherEffects = CreateDefaultSubobject<UAedirWeatherEffectsComponent>(TEXT("WeatherEffects"));
 	FistArms = CreateDefaultSubobject<UAedirFistArms>(TEXT("FistArms"));
 	SlowMotion = CreateDefaultSubobject<UAedirSlowMotionComponent>(TEXT("SlowMotion"));
+	EyeSight = CreateDefaultSubobject<UAedirEyeComponent>(TEXT("EyeSight"));
+	ItemOutline = CreateDefaultSubobject<UAedirItemOutlineComponent>(TEXT("ItemOutline"));
 
 	Hair = CreateDefaultSubobject<UGroomComponent>(TEXT("Hair"));
 	Hair->SetupAttachment(Face ? Face.Get() : GetMesh());
@@ -2953,6 +2957,11 @@ void AAedirPlayerCharacter::ElbowCheck(const FString& CheckArgs)
 void AAedirPlayerCharacter::ClutchTest(const FString& TestArgs)
 {
 	RunDevCommand(TEXT("ClutchTest"), TestArgs, true);
+}
+
+void AAedirPlayerCharacter::Eye(const FString& EyeArgs)
+{
+	RunDevCommand(TEXT("Eye"), EyeArgs, true);
 }
 
 void AAedirPlayerCharacter::ScaleCheck(const FString& CheckArgs)

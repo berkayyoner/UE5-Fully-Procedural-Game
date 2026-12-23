@@ -5,6 +5,7 @@
 #include "Items/AedirInteractionComponent.h"
 #include "Physics/AedirBalanceComponent.h"
 #include "Wounds/AedirSever.h"
+#include "Wounds/AedirEyeComponent.h"
 
 #include "Aedir.h"
 #include "Components/DecalComponent.h"
@@ -174,6 +175,13 @@ namespace
 	FName WoundResolveBone(const USkeletalMeshComponent* Mesh, FName Bone)
 	{
 		return (!Bone.IsNone() && Mesh->DoesSocketExist(Bone)) ? Bone : NAME_None;
+	}
+
+	// The head and the face's own bones, where the eyes are.
+	bool WoundIsFace(FName Bone)
+	{
+		const FString Name = Bone.ToString();
+		return Name.StartsWith(TEXT("head")) || Name.StartsWith(TEXT("FACIAL"));
 	}
 
 	FTransform WoundBoneTransform(const USkeletalMeshComponent* Mesh, FName Bone)
@@ -581,7 +589,14 @@ EAedirCrush UAedirWoundComponent::AddCrush(FName Bone, const FVector& WorldLocat
 	const float Near = CrushSameSpotCm / FMath::Max(static_cast<float>(Mesh->GetComponentScale().X), 0.01f);
 	// Places left alone too long are whole again as far as the next blows go.
 	CrushSpots.RemoveAll([this, Now](const FAedirCrushSpot& Spot) { return Now - Spot.Time > CrushKeepSeconds; });
-	FAedirCrushSpot* Spot = CrushSpots.FindByPredicate([&](const FAedirCrushSpot& Each) { return Each.Bone == ResolvedBone && FVector::Dist(Each.Offset, Offset) <= Near; });
+	// Blows at one eye and at the other are not on the same place, near as the eyes are.
+	const FTransform Reference = WoundBoneTransform(Mesh, ResolvedBone);
+	const bool bFace = WoundIsFace(ResolvedBone);
+	const int32 Eye = bFace ? UAedirEyeComponent::FindEyeAt(GetOwner(), WorldLocation) : INDEX_NONE;
+	FAedirCrushSpot* Spot = CrushSpots.FindByPredicate([&](const FAedirCrushSpot& Each)
+	{
+		return Each.Bone == ResolvedBone && FVector::Dist(Each.Offset, Offset) <= Near && (!bFace || UAedirEyeComponent::FindEyeAt(GetOwner(), Reference.TransformPosition(Each.Offset)) == Eye);
+	});
 	if (!Spot)
 	{
 		Spot = &CrushSpots.AddDefaulted_GetRef();
@@ -620,6 +635,7 @@ EAedirCrush UAedirWoundComponent::AddCrush(FName Bone, const FVector& WorldLocat
 		return EAedirCrush::None;
 	}
 	Spot->Reached = Stage;
+	OnCrushReached.Broadcast(ResolvedBone, Reference.TransformPosition(Spot->Offset), Stage);
 	static const TCHAR* const Told[] = { TEXT(""), TEXT("is bruised deep"), TEXT("has its flesh crushed"), TEXT("has its bone crushed") };
 	UE_LOG(LogAedir, Log, TEXT("[Crush] %s's %s %s under %d blows on the same place, %.0f J together"), *GetNameSafe(GetOwner()), *ResolvedBone.ToString(), Told[static_cast<int32>(Stage)], Spot->Blows, Spot->Joules);
 	return Stage;
@@ -694,9 +710,14 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 	const float ServerTime = static_cast<float>(GetWoundServerTime());
 
 	const float Merge = MergeCm > 0.f ? MergeCm : WoundMergeDistance;
-	FAedirWound* Existing = ActiveWounds.FindByPredicate([ResolvedBone, Type, &LocalOffset, Merge](const FAedirWound& Wound)
+	// On the face, a wound at one eye merges only with one at the same eye, and one at neither with one at neither: the
+	// eyes lie nearer each other than wounds merge.
+	const bool bFace = WoundIsFace(ResolvedBone);
+	const int32 Eye = bFace ? UAedirEyeComponent::FindEyeAt(GetOwner(), WorldLocation) : INDEX_NONE;
+	FAedirWound* Existing = ActiveWounds.FindByPredicate([&](const FAedirWound& Wound)
 	{
-		return Wound.Bone == ResolvedBone && Wound.Type == Type && FVector::Dist(Wound.Offset, LocalOffset) <= Merge;
+		return Wound.Bone == ResolvedBone && Wound.Type == Type && FVector::Dist(Wound.Offset, LocalOffset) <= Merge
+			&& (!bFace || UAedirEyeComponent::FindEyeAt(GetOwner(), Reference.TransformPosition(Wound.Offset)) == Eye);
 	});
 
 	const bool bMerged = Existing != nullptr;

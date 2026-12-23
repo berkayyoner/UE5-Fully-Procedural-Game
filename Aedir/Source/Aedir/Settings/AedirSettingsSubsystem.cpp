@@ -789,6 +789,7 @@ void UAedirSettingsSubsystem::BuildGameplayOptions()
 		&Values.CameraBodyMotion, { TEXT("Off"), TEXT("50%"), TEXT("100%") }, { 0.f, 0.5f, 1.f });
 	AddBool(EAedirSettingsPage::Interface, TEXT("ShowCompass"), TEXT("Compass"), TEXT("Shows the compass at the top of the screen."), &Values.bShowCompass);
 	AddBool(EAedirSettingsPage::Interface, TEXT("ShowBars"), TEXT("Status bars"), TEXT("Shows the health, stamina and mana bars."), &Values.bShowBars);
+	AddBool(EAedirSettingsPage::Interface, TEXT("ItemOutline"), TEXT("Item outline"), TEXT("Draws a thin white edge round the item you look at."), &Values.bItemOutline);
 	AddChoice(EAedirSettingsPage::Interface, TEXT("Subtitles"), TEXT("Subtitles"), TEXT("Shows what is said aloud written low on the screen: everything said near you, only conversations with you, or nothing."),
 		{ TEXT("All"), TEXT("Dialogue"), TEXT("Off") },
 		[&Values]() { return static_cast<int32>(Values.Subtitles); },

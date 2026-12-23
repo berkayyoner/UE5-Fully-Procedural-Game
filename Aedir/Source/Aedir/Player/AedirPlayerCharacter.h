@@ -364,6 +364,14 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|SlowMotion")
 	TObjectPtr<class UAedirSlowMotionComponent> SlowMotion;
 
+	// The eyes: blood in them reddens the view, one put out blackens its half, both blind (see UAedirEyeComponent).
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Eyes")
+	TObjectPtr<class UAedirEyeComponent> EyeSight;
+
+	// The thin white edge round the item looked at, one post-process pass on the camera (see UAedirItemOutlineComponent).
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Outline")
+	TObjectPtr<class UAedirItemOutlineComponent> ItemOutline;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Player")
 	float MinViewPitch = -80.f;
 
@@ -623,6 +631,11 @@ public:
 	// to watch a hand go to it and hold it (ClutchTest alone lists the places).
 	UFUNCTION(Exec)
 	void ClutchTest(const FString& TestArgs);
+
+	// Eye <hurt|destroy|crush|blind|heal|info> [left|right|both] [me|selected|nearest]: a bleeding cut at an eye, one that
+	// puts it out (crush: blows on it until its flesh is crushed), both put out, the eyes seeing again, or how they are.
+	UFUNCTION(Exec)
+	void Eye(const FString& EyeArgs);
 
 	// ScaleCheck [watch]: lists every physics shape whose place in its body is scaled (the physics wants those unscaled and
 	// complains when one touches the ground or a mesh); watch checks again each second and reports the new ones.

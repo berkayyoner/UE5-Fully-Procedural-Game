@@ -84,6 +84,8 @@ struct FAedirGameplaySettings
 	float CameraShake = 1.f;
 	bool bShowCompass = true;
 	bool bShowBars = true;
+	// A thin white edge round the item looked at.
+	bool bItemOutline = true;
 	EAedirSubtitleMode Subtitles = EAedirSubtitleMode::All;
 	float FootstepVolume = 1.f;
 	float WeatherVolume = 1.f;

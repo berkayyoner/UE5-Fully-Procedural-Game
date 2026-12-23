@@ -122,6 +122,7 @@ int32 UAedirDevTools::SpawnBandits(UWorld* World, const FVector& Center, const F
 #include "Weather/AedirWeatherSubsystem.h"
 #include "Wounds/AedirBloodSubsystem.h"
 #include "Wounds/AedirWoundComponent.h"
+#include "Wounds/AedirEyeComponent.h"
 #include "Physics/PhysicsInterfaceCore.h"
 #include "PhysicsEngine/BodyInstance.h"
 
@@ -195,6 +196,152 @@ namespace
 	bool DevToolsIsToken(const FString& Token, const TCHAR* Expected)
 	{
 		return Token.Equals(Expected, ESearchCase::IgnoreCase);
+	}
+}
+
+// The eyes (Eye command): wounds opened at them through the wound component as blows would, read back by UAedirEyeComponent.
+namespace
+{
+	// Eye <hurt|destroy|crush|blind|heal|info> [left|right|both] [me|selected|nearest] [joules=<n>]: hurt opens a shallow,
+	// bleeding cut at the eye; destroy a cut to the bone there; crush lands blows on it until its flesh is crushed; blind puts
+	// both out; heal has the eyes see again (the wounds stay on the face); info says how they are. The eye is the left one
+	// unless another is named; on the player unless the one clicked in the console or the nearest is named.
+	void DevToolsEye(AAedirPlayerCharacter* Player, const FString& Args)
+	{
+		const TArray<FString> Tokens = DevToolsTokens(Args);
+		const FString Action = Tokens.IsValidIndex(0) ? Tokens[0].ToLower() : FString();
+		bool bSides[2] = { true, false };
+		float Joules = 60.f;
+		AAedirCreature* Target = Player;
+		for (int32 Index = 1; Index < Tokens.Num(); ++Index)
+		{
+			const FString& Token = Tokens[Index];
+			if (DevToolsIsToken(Token, TEXT("left")) || DevToolsIsToken(Token, TEXT("l")))
+			{
+				bSides[0] = true;
+				bSides[1] = false;
+			}
+			else if (DevToolsIsToken(Token, TEXT("right")) || DevToolsIsToken(Token, TEXT("r")))
+			{
+				bSides[0] = false;
+				bSides[1] = true;
+			}
+			else if (DevToolsIsToken(Token, TEXT("both")))
+			{
+				bSides[0] = bSides[1] = true;
+			}
+			else if (DevToolsIsToken(Token, TEXT("me")))
+			{
+				Target = Player;
+			}
+			else if (DevToolsIsToken(Token, TEXT("selected")))
+			{
+				Target = Cast<AAedirCreature>(Player->GetConsoleSelection());
+			}
+			else if (DevToolsIsToken(Token, TEXT("nearest")))
+			{
+				Target = nullptr;
+				for (TActorIterator<AAedirCreature> It(Player->GetWorld()); It; ++It)
+				{
+					if (*It != Player && (!Target || FVector::DistSquared(It->GetActorLocation(), Player->GetActorLocation()) < FVector::DistSquared(Target->GetActorLocation(), Player->GetActorLocation())))
+					{
+						Target = *It;
+					}
+				}
+			}
+			else if (Token.StartsWith(TEXT("joules=")))
+			{
+				Joules = FMath::Max(FCString::Atof(*Token.RightChop(7)), 1.f);
+			}
+		}
+		const bool bKnown = Action == TEXT("hurt") || Action == TEXT("destroy") || Action == TEXT("crush") || Action == TEXT("blind") || Action == TEXT("heal") || Action == TEXT("info");
+		if (!bKnown)
+		{
+			DevToolsReport(TEXT("Usage: Eye <hurt|destroy|crush|blind|heal|info> [left|right|both] [me|selected|nearest] [joules=60]"));
+			return;
+		}
+		USkeletalMeshComponent* Body = Target ? Target->GetMesh() : nullptr;
+		if (!Body || !Target->Wounds)
+		{
+			DevToolsReport(TEXT("Eye: no body to look at"));
+			return;
+		}
+		// The player has the eyes from the start; anyone else is given them now.
+		UAedirEyeComponent* Eyes = Target->FindComponentByClass<UAedirEyeComponent>();
+		if (!Eyes)
+		{
+			Eyes = NewObject<UAedirEyeComponent>(Target, TEXT("EyeSight"));
+			Eyes->RegisterComponent();
+		}
+		if (Action == TEXT("blind"))
+		{
+			bSides[0] = bSides[1] = true;
+		}
+		if (Action == TEXT("heal"))
+		{
+			Eyes->HealEyes();
+		}
+		else if (Action != TEXT("info"))
+		{
+			UAedirWoundComponent* Wounds = Target->Wounds;
+			const FVector HeadAt = Body->GetBoneLocation(Eyes->HeadBone);
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				FVector EyeAt;
+				if (!bSides[Side] || !Eyes->GetEyeLocation(Side == 0, EyeAt))
+				{
+					continue;
+				}
+				// On the skin in front of the eye, found by a line in from outside the face; kept within the eye's reach.
+				const FVector Normal = ((EyeAt - HeadAt).GetSafeNormal() + Target->GetActorForwardVector()).GetSafeNormal();
+				FVector Location = EyeAt;
+				FHitResult Skin;
+				if (Body->LineTraceComponent(Skin, EyeAt + Normal * 30.f, EyeAt, FCollisionQueryParams(SCENE_QUERY_STAT(AedirDevEye), false)))
+				{
+					Location = EyeAt + (Skin.ImpactPoint - EyeAt).GetClampedToMaxSize(Eyes->EyeReachCm * 0.6f);
+				}
+				const FVector Way = Target->GetActorRightVector() * (Wounds->EdgeCutLeastSpeed + 50.f);
+				bool bDone = false;
+				if (Action == TEXT("crush"))
+				{
+					const int32 Blows = FMath::Max(FMath::RoundToInt(Wounds->CrushFleshJoulesBlows.Y), 1);
+					const float Each = static_cast<float>(Wounds->CrushFleshJoulesBlows.X) / static_cast<float>(Blows) + 5.f;
+					EAedirCrush Reached = EAedirCrush::None;
+					for (int32 Blow = 0; Blow < Blows; ++Blow)
+					{
+						Reached = FMath::Max(Reached, Wounds->AddCrush(Eyes->HeadBone, Location, Normal, Each, 0.f));
+					}
+					bDone = Reached >= EAedirCrush::FleshCrushed;
+				}
+				else
+				{
+					// Laid as an edge's cut, which merges only with one right beside it: a blow's cut merges with any
+					// within the wound component's merge distance, which takes in the other eye.
+					Wounds->SetCutWay(Way, Normal, Action == TEXT("hurt") ? 0 : 2);
+					bDone = Wounds->AddSlice(Eyes->HeadBone, Location, Normal, UAedirWoundComponent::ComputeSeverity(EAedirDamageType::Slash, Joules, 0.f), Normal, -1.f);
+				}
+				DevToolsReport(FString::Printf(TEXT("Eye %s on %s's %s eye: %s, %.1f cm from the eye"), *Action, *Target->GetName(), Side == 0 ? TEXT("left") : TEXT("right"),
+					bDone ? TEXT("done") : TEXT("nothing came of it"), FVector::Dist(Location, EyeAt)));
+			}
+		}
+		if (Action == TEXT("info"))
+		{
+			// Every wound on the head and face: its kind, how bad, and how far it lies from each eye.
+			FVector EyeAt[2];
+			const bool bEyes = Eyes->GetEyeLocation(true, EyeAt[0]) && Eyes->GetEyeLocation(false, EyeAt[1]);
+			for (const FAedirWound& Wound : Target->Wounds->ActiveWounds)
+			{
+				if (!bEyes || Wound.Bone.IsNone() || Body->GetBoneIndex(Wound.Bone) == INDEX_NONE || FVector::Dist(Body->GetBoneLocation(Wound.Bone), Body->GetBoneLocation(Eyes->HeadBone)) > 30.f)
+				{
+					continue;
+				}
+				const FVector At = Body->GetSocketTransform(Wound.Bone, RTS_World).TransformPosition(Wound.Offset);
+				DevToolsReport(FString::Printf(TEXT("Eye: wound %d on %s, %s %.2f deep %.2f, %.1f cm from the left eye, %.1f from the right"), Wound.Id, *Wound.Bone.ToString(),
+					*StaticEnum<EAedirWoundType>()->GetNameStringByValue(static_cast<int64>(Wound.Type)), Wound.GetSeverity(), Wound.GetDeepShare(), FVector::Dist(At, EyeAt[0]), FVector::Dist(At, EyeAt[1])));
+			}
+		}
+		Eyes->Refresh();
+		DevToolsReport(FString::Printf(TEXT("Eye: %s"), *Eyes->Describe()));
 	}
 }
 
@@ -455,6 +602,10 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		ClutchTest(Player, Args);
 	}
+	else if (Command == TEXT("Eye"))
+	{
+		DevToolsEye(Player, Args);
+	}
 	else if (Command == TEXT("ScaleCheck"))
 	{
 		ScaleCheck(Player, Args);
@@ -537,7 +688,7 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 		int32 Count = 0;
 		for (TActorIterator<AAedirBloodDrop> It(Player->GetWorld()); It; ++It)
 		{
-			++Count;
+			Count += It->IsParked() ? 0 : 1;
 		}
 		const UAedirBloodSubsystem* Blood = Player->GetWorld()->GetSubsystem<UAedirBloodSubsystem>();
 		UE_LOG(LogAedir, Display, TEXT("[Dev] BloodCount %d drops flying, %d marks on the ground"), Count, Blood ? Blood->GetSplatCount() : 0);
@@ -598,7 +749,7 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 		// HitMe <bone> <joules> <from yaw> [cut 0|1] [nearest]: a blow on the player's own body, or on the living person nearest
 		// it, as a weapon would land it, coming from that side (0 the front, 90 the right), for seeing how the body takes it.
 		const TArray<FString> Tokens = DevToolsTokens(Args);
-		const FName Bone = Tokens.IsValidIndex(0) ? FName(*Tokens[0]) : FName(TEXT("spine_03"));
+		FName Bone = Tokens.IsValidIndex(0) ? FName(*Tokens[0]) : FName(TEXT("spine_03"));
 		const float Joules = Tokens.IsValidIndex(1) ? FCString::Atof(*Tokens[1]) : 200.f;
 		const float FromYaw = Tokens.IsValidIndex(2) ? FCString::Atof(*Tokens[2]) : 0.f;
 		const bool bCut = Tokens.IsValidIndex(3) && FCString::Atoi(*Tokens[3]) != 0;
@@ -618,7 +769,17 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 			}
 		}
 		const FVector From = FRotator(0.f, Target->GetActorRotation().Yaw + FromYaw, 0.f).Vector();
-		const FVector At = Target->GetMesh()->GetBoneLocation(Bone);
+		FVector At = Target->GetMesh()->GetBoneLocation(Bone);
+		// A bone of the face alone (an eye, a cheek): the blow lands on the head, on the skin over it, as an edge there would.
+		if (Target->GetMesh()->GetBoneIndex(Bone) == INDEX_NONE && Target->Face && Target->Face->GetBoneIndex(Bone) != INDEX_NONE)
+		{
+			const FVector Under = Target->Face->GetBoneLocation(Bone);
+			FHitResult Skin;
+			const bool bSkin = Target->GetMesh()->LineTraceComponent(Skin, Under + From * 30.f, Under, FCollisionQueryParams(SCENE_QUERY_STAT(AedirDevHitFace), false));
+			Bone = TEXT("head");
+			// A hand or arm in the way is not the face: then right on the bone.
+			At = (bSkin && Skin.BoneName == Bone ? FVector(Skin.ImpactPoint) : Under) - From * 10.f;
+		}
 		if (Target->Balance)
 		{
 			FAedirImpactInfo Impact;

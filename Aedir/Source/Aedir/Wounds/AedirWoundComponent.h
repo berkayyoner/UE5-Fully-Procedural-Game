@@ -12,6 +12,8 @@ class UMaterialInstanceDynamic;
 class USkeletalMeshComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FAedirWounded, EAedirWoundType, Type, FName, Bone, float, Severity);
+// A place blows have landed on again and again has newly come this far: on which part, where it is now in the world.
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FAedirCrushReached, FName /*Bone*/, const FVector& /*WorldLocation*/, EAedirCrush /*Stage*/);
 
 // Client-side visual state of one wound. Never replicated.
 USTRUCT()
@@ -274,6 +276,9 @@ public:
 	// as deep as they have gone together and breaks the bone of a limb under it once they crush it. Says how far the place
 	// has newly come with this blow (EAedirCrush::None when no further).
 	EAedirCrush AddCrush(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, float EnergyJoules, float ArmorProtection);
+
+	// Server only: told each time a place newly comes further under blows (the eyes listen for theirs being crushed).
+	FAedirCrushReached OnCrushReached;
 
 	// How much less blood (out of 100) a body has room for with a cut, a stab or a limb off, the worst of each, until it is
 	// closed; all of them together no more than BloodRoomLostMax. Opened or opened again, the worst lets this much out at once.
