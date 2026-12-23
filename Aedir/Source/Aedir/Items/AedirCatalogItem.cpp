@@ -379,6 +379,7 @@ void AAedirCatalogItem::ApplyWornLook()
 			{
 				Look->SetScalarParameterValue(TEXT("Soak"), Def->WornSoak);
 				Look->SetScalarParameterValue(TEXT("ClothFuzz"), Def->WornFuzz);
+				Look->SetScalarParameterValue(TEXT("LayerOutCm"), Def->WornLayerOutCm);
 			}
 			WornMesh->SetMaterial(Slot, Material);
 		}

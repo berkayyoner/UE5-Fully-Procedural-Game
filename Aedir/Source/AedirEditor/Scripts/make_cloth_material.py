@@ -116,6 +116,18 @@ link(scalar("ClothFuzz", 0.0), cloth_in, "ClothFuzz")
 link(mask_rgb, cloth_in, "M")
 
 col, rough, fuzz, cloth = cloth_soil.add_soil(mat, node, custom, link, scalar, colour, colour_in, rough_in, fuzz_in, cloth_in)
+# A garment worn over another (a shirt over trousers) is drawn LayerOutCm further out from the body below LayerTopCm (on
+# the body as made, fading in over LayerFadeCm above it), so the waist and the ties under it do not show through.
+layer = custom(-700, 200, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+               "return N * LayerOutCm * saturate((LayerTopCm - Pos.z / max(BodyScale, 0.01)) / max(LayerFadeCm, 0.1));",
+               ["N", "Pos", "LayerOutCm", "LayerTopCm", "LayerFadeCm", "BodyScale"])
+link(node(unreal.MaterialExpressionVertexNormalWS, -1000, 200), layer, "N")
+link(node(unreal.MaterialExpressionPreSkinnedPosition, -1000, 300), layer, "Pos")
+link(scalar("LayerOutCm", 0.0), layer, "LayerOutCm")
+link(scalar("LayerTopCm", 112.0), layer, "LayerTopCm")
+link(scalar("LayerFadeCm", 10.0), layer, "LayerFadeCm")
+link(scalar("BodyScale", 1.0), layer, "BodyScale")
+attrs_pin(layer, ("WorldPositionOffset",))
 attrs_pin(col, ("BaseColor",))
 attrs_pin(rough, ("Roughness",))
 attrs_pin(fuzz, ("SubsurfaceColor",))

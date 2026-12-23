@@ -83,6 +83,8 @@ struct AEDIR_API FAedirItemDef
 	// leather less) and how much fuzz its cloth has (none: it looks as the plain scanned material shows it).
 	float WornSoak = 1.f;
 	float WornFuzz = 0.f;
+	// Worn over another garment (a shirt over trousers): drawn this far (cm) further out from the body below the waist.
+	float WornLayerOutCm = 0.f;
 
 	// A model longer than the item's blade: its full length and where its middle lies on the item.
 	float ModelLengthCm = 0.f;

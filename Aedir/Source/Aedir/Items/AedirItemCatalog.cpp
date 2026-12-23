@@ -200,6 +200,11 @@ namespace
 			{
 				Item.WornSoak = 0.45f;
 			}
+			// The shirts hang over the trousers' waist.
+			if (Item.Id == FName(TEXT("LinenShirt")) || Item.Id == FName(TEXT("LinenShirtWhite")))
+			{
+				Item.WornLayerOutCm = 1.5f;
+			}
 			if (Item.Id == FName(TEXT("LinenShirtWhite")))
 			{
 				Item.WornLookFolder = TEXT("MedievalShirtWhite");

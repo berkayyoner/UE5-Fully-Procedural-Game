@@ -90,6 +90,38 @@ void UAedirClothSoilComponent::BeginPlay()
 void UAedirClothSoilComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	const FVector Place = GetOwner()->GetActorLocation();
+	if ((bPlaced && FVector::DistSquared(Place, LastPlace) > FMath::Square(SettleMoveCm)) || (LastDelta > 0.f && DeltaTime > SettleHitchSeconds && DeltaTime > LastDelta * SettleHitchRatio))
+	{
+		UE_CLOG(CVarAedirClothSoilLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[ClothSoil] %s moved %.0f cm in a frame of %.3f s"), *GetOwner()->GetName(), FVector::Dist(Place, LastPlace), DeltaTime);
+		SettleCloth();
+	}
+	LastPlace = Place;
+	bPlaced = true;
+	LastDelta = DeltaTime;
+	if (SettleIn >= 0.f)
+	{
+		SettleIn -= DeltaTime;
+		if (SettleIn < 0.f)
+		{
+			TArray<AActor*> Actors = { GetOwner() };
+			GetOwner()->GetAttachedActors(Actors, false, true);
+			int32 Settled = 0;
+			for (AActor* Actor : Actors)
+			{
+				TInlineComponentArray<USkeletalMeshComponent*> Meshes(Actor);
+				for (USkeletalMeshComponent* Mesh : Meshes)
+				{
+					if (Mesh && Mesh->GetSkeletalMeshAsset() && !Mesh->GetSkeletalMeshAsset()->GetMeshClothingAssets().IsEmpty())
+					{
+						Mesh->ForceClothNextUpdateTeleportAndReset();
+						++Settled;
+					}
+				}
+			}
+			UE_CLOG(CVarAedirClothSoilLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[ClothSoil] cloth of %d garments on %s settled on the body"), Settled, *GetOwner()->GetName());
+		}
+	}
 	Accumulated += DeltaTime;
 	const float Every = 1.f / FMath::Max(UpdatesPerSecond, 1.f);
 	if (Accumulated < Every)
@@ -99,6 +131,11 @@ void UAedirClothSoilComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 	const float Seconds = FMath::Min(Accumulated, 1.f);
 	Accumulated = 0.f;
 	Step(Seconds);
+}
+
+void UAedirClothSoilComponent::SettleCloth()
+{
+	SettleIn = SettleDelaySeconds;
 }
 
 void UAedirClothSoilComponent::Step(float Seconds)
@@ -242,6 +279,12 @@ void UAedirClothSoilComponent::FindGarments()
 			}
 			Found.Add(Garment);
 			bDirty = true;
+			// Put on, or shown again after a fall: its cloth starts from the body as it stands.
+			if (Garment.bHasCloth)
+			{
+				UE_CLOG(CVarAedirClothSoilLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[ClothSoil] %s wears %s anew"), *GetOwner()->GetName(), *Mesh->GetSkeletalMeshAsset()->GetName());
+				SettleCloth();
+			}
 		}
 	}
 	Garments = MoveTemp(Found);

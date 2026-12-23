@@ -50,6 +50,27 @@ public:
 	// For tests and shots: sets the wetness and every region's dirt at once.
 	void SetSoil(float NewWetness, float NewDirt, float NewMudShare);
 
+	// The cloth of everything worn starts again from where the posed body holds it, SettleDelaySeconds from now: after a
+	// garment goes on or comes back after a fall, or the body is moved at a stroke, cloth carried there in one step comes
+	// through the body and stays caught in it.
+	void SettleCloth();
+
+	// How long after it is asked the cloth is settled, so the body's pose has reached the garments first.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothSoil", meta=(ClampMin=0))
+	float SettleDelaySeconds = 0.15f;
+
+	// A move of the body this far (cm) between two frames counts as a stroke that settles the cloth.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothSoil", meta=(ClampMin=10))
+	float SettleMoveCm = 150.f;
+
+	// A hitch, a frame at least this long (s) and SettleHitchRatio times the one before, carries the body too far in one
+	// step of the cloth, as a stroke does: it settles the cloth too. Frames that are slow all along do not.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothSoil", meta=(ClampMin=0.02))
+	float SettleHitchSeconds = 0.1f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothSoil", meta=(ClampMin=1.5))
+	float SettleHitchRatio = 3.f;
+
 	// How often the soil is worked out and drawn, per second.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothSoil", meta=(ClampMin=1))
 	float UpdatesPerSecond = 5.f;
@@ -165,6 +186,10 @@ private:
 	float MudShare = 0.f;
 	TArray<FGarment> Garments;
 	float Accumulated = 0.f;
+	float SettleIn = -1.f;
+	FVector LastPlace = FVector::ZeroVector;
+	bool bPlaced = false;
+	float LastDelta = 0.f;
 	float ShelterTimer = 0.f;
 	bool bSheltered = false;
 	float GarmentTimer = 0.f;
