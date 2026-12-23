@@ -1,6 +1,7 @@
 #include "AedirCharacterMovementComponent.h"
 
 #include "Aedir.h"
+#include "Combat/AedirDustPuff.h"
 #include "Combat/AedirCombatComponent.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
@@ -566,4 +567,22 @@ float UAedirCharacterMovementComponent::GetDirectionalSpeedMultiplier() const
 	}
 
 	return BackSpeedMultiplier;
+}
+
+void UAedirCharacterMovementComponent::HandleImpact(const FHitResult& Hit, float TimeSlice, const FVector& MoveDelta)
+{
+	Super::HandleImpact(Hit, TimeSlice, MoveDelta);
+	// Run into a wall or anything fixed, the body knocks dust off it by how fast it came straight into it. Another body,
+	// a loose thing or ground it can stand on is not a wall.
+	const AAedirCreature* Creature = Cast<AAedirCreature>(GetCharacterOwner());
+	const UPrimitiveComponent* Other = Hit.GetComponent();
+	if (!Creature || !Creature->Combat || !Hit.bBlockingHit || IsWalkable(Hit) || Cast<APawn>(Hit.GetActor()) || (Other && Other->IsSimulatingPhysics()))
+	{
+		return;
+	}
+	const FVector Normal = Hit.ImpactNormal.GetSafeNormal();
+	const float Into = FMath::Max(-static_cast<float>(FVector::DotProduct(Velocity, Normal)), 0.f);
+	const float Energy = UAedirCombatComponent::ComputeImpactEnergy(BumpDustBodyKg, Into) * AAedirDustPuff::GroundShare(AAedirDustPuff::GroundOf(Hit));
+	UE_CLOG(AAedirDustPuff::IsLogging() && Into > 50.f, LogAedir, Log, TEXT("[Dust] %s runs into %s at %.0f cm/s: %.0f J"), *Creature->GetName(), *GetNameSafe(Hit.GetActor()), Into, Energy);
+	Creature->Combat->KnockDustBetween(Hit.ImpactPoint, Normal, Energy, BumpDustJoulesMinMax, TEXT("body running into a wall"));
 }

@@ -1982,6 +1982,9 @@ void UAedirCombatComponent::KnockOnWorld(const AAedirItemActor* Item, const FHit
 		return;
 	}
 	LastWorldKnockTime = GetWorld()->GetTimeSeconds();
+	// The ground or the thing struck gives dust by what the weapon brought into it: its own weight and the forearm behind it.
+	const FVector Into = Hit.ImpactNormal.IsNearlyZero() ? FVector::UpVector : FVector(Hit.ImpactNormal);
+	KnockDustOnWorld(Hit, Into, ComputeImpactEnergy(Item->Weight + ForearmMass, FMath::Min(KnockSpeed, AedirImpactCountedMaxSpeed)), true, TEXT("weapon on the world"));
 	const bool bWoodenThing = Hit.GetActor() && (Hit.GetActor()->GetName().Contains(TEXT("Wood")) || Hit.GetActor()->GetName().Contains(TEXT("Log")) || Hit.GetActor()->GetName().Contains(TEXT("Tree")));
 	const float Hard = FMath::Clamp(FMath::GetRangePct(AedirWorldKnockLeastSpeed, AedirSfxHitFullSpeed, KnockSpeed), 0.f, 1.f);
 	UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Knock] %s's %s knocks on %s at %.0f cm/s"), *Creature->GetName(), *Item->GetName(), *GetNameSafe(Hit.GetActor()), KnockSpeed);
@@ -5007,8 +5010,8 @@ void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, 
 	// The edge of a blade cuts the skin wherever it is drawn over it: in a cut going on through the body, in one dragged
 	// across it, or in a blade drawn along the skin hard enough. Each new place it reaches along the way is opened, a shallow
 	// cut beside the last, so the cut is as long as the way the edge touched. Its flat only presses; steel or mail over the
-	// place is not cut through. An edge that only brushes the skin, with less than EdgeCutLeastJoules coming into it and no
-	// cut of its own to draw on, opens nothing however fast it slides past.
+	// place is not cut through. An edge that only brushes the skin, with less than EdgeCutLeastJoules pressed into it or
+	// drawn along it and no cut of its own to draw on, opens nothing.
 	const AAedirItemActor* HeldItem = GetHeldItem(Hand);
 	if (!IsAuthoritative() || !HeldItem || HeldItem->GetDamageType() != EAedirDamageType::Slash || !Victim || !Victim->Wounds || Creature->IsFriendOf(Victim) || (Victim->Stats && Victim->Stats->bInvulnerable))
 	{
@@ -5037,10 +5040,12 @@ void UAedirCombatComponent::SliceAlong(EAedirHand Hand, AAedirCreature* Victim, 
 	{
 		return;
 	}
+	// What is behind the edge: the arm pressing it in, or the blade's own weight drawn along the skin at the speed it goes.
 	const float Pressed = ComputeImpactEnergy(MassEff * GetStrengthBlowScale(), CameInSpeed) * (1.f - Armour.Protection);
-	if (!bInCut && !bDrawingOn && Pressed < EdgeCutLeastJoules)
+	const float Drawn = ComputeImpactEnergy(HeldItem->Weight * GetStrengthBlowScale(), Speed) * (1.f - Armour.Protection);
+	if (!bInCut && !bDrawingOn && Pressed < EdgeCutLeastJoules && Drawn < EdgeCutLeastJoules)
 	{
-		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Slice] %s's edge brushes %s's %s at %.0f cm/s (%.0f into it, %.1f J): too light to cut"), *Creature->GetName(), *Victim->GetName(), *Bone.ToString(), Speed, CameInSpeed, Pressed);
+		UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Slice] %s's edge brushes %s's %s at %.0f cm/s (%.0f into it, %.1f J pressed, %.1f J drawn): too light to cut"), *Creature->GetName(), *Victim->GetName(), *Bone.ToString(), Speed, CameInSpeed, Pressed, Drawn);
 		return;
 	}
 	const float Severity = FMath::Lerp(AedirSliceSeverityMinMax.X, AedirSliceSeverityMinMax.Y, FMath::SmoothStep(AedirSliceLeastSpeed, AedirSliceFullSpeed, Speed)) * (1.f - Armour.Protection);
@@ -5247,6 +5252,7 @@ void UAedirCombatComponent::ProcessImpactSweep(EAedirHand Hand, FAedirArmDynamic
 
 		RegisterImpact(Hand, HitActor, Now);
 		ApplyPhysicsImpact(Arm, Hit, HitComponent, RelativeSpeed, MassEff);
+		KnockDustOnWorld(Hit, -TipVelocity.GetSafeNormal(), ComputeImpactEnergy(MassEff, RelativeSpeed), HeldItem != nullptr, HeldItem ? TEXT("weapon on a loose thing") : TEXT("fist on a loose thing"));
 		if (HeldItem)
 		{
 			SpendStroke(Hand, HitActor, NAME_None, TEXT("thing"));
@@ -5450,10 +5456,14 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		Impact.bCannotFell = !HeldItem && Zone == EAedirBodyZone::Torso;
 		Victim->Balance->ApplyHitReaction(Impact);
 	}
-	// A solid fist knocks a little dust off the body, back the way it came.
+	// A solid fist knocks a little dust off the body, back the way it came; a weapon's blow, edge or blunt, less of it.
 	if (!HeldItem)
 	{
 		KnockDust(Hit.ImpactPoint, -TipVelocity.GetSafeNormal(), Energy, TEXT("fist on a body"));
+	}
+	else
+	{
+		KnockDustBetween(Hit.ImpactPoint, -TipVelocity.GetSafeNormal(), Energy * AAedirDustPuff::GroundShare(EAedirDustGround::Body), WeaponDustJoulesMinMax, TEXT("weapon on a body"));
 	}
 	if (AAedirNpc* VictimNpc = Cast<AAedirNpc>(Victim))
 	{
@@ -5463,7 +5473,8 @@ void UAedirCombatComponent::ApplyCreatureImpact(EAedirHand Hand, FAedirArmDynami
 		Victim->Balance ? Victim->Balance->GetBalance() : 1.f, Victim->Balance && Victim->Balance->IsRagdoll() ? 1 : 0);
 
 	// Too little behind the edge to open the skin: it neither cuts nor is heard cutting.
-	const bool bEdgeTooLight = Energy * ArmorFactor < EdgeCutLeastJoules;
+	const bool bEdgeTooLight = ComputeImpactEnergy(MassEff, EdgeSpeed) * ArmorFactor < EdgeCutLeastJoules;
+	UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0 && Landed == EAedirDamageType::Slash, LogAedir, Log, TEXT("[EdgeGate] %s on %s: %.1f J at the edge, %.0f cm/s into it, edge %.0f cm/s, %.2f kg, armour %.2f, glance %d, too light %d"), *Victim->GetName(), *Bone.ToString(), ComputeImpactEnergy(MassEff, EdgeSpeed), RelativeSpeed, EdgeSpeed, MassEff, ArmorFactor, bGlance ? 1 : 0, bEdgeTooLight ? 1 : 0);
 	bool bCutOpened = false;
 	bool bSevered = false;
 	if (Victim->Wounds && Landed == EAedirDamageType::Slash && !bGlance && !bEdgeTooLight)
@@ -5738,6 +5749,7 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 		bAIHadWeapon = false;
 		AITactic = EAedirAITactic::Press;
 		AIBlowsLeft = FMath::Max(AIFlurryBlowsMin, 1);
+		AIComboLeft = 0;
 		ReleaseAIGrab();
 		return;
 	}
@@ -6103,6 +6115,48 @@ void UAedirCombatComponent::NoteAIBlow()
 	}
 }
 
+void UAedirCombatComponent::PlanAICombo()
+{
+	// A person plans its run of blows as it starts one.
+	const AAedirNpc* Npc = Cast<AAedirNpc>(Creature);
+	if (!Npc || AIComboLeft > 0)
+	{
+		return;
+	}
+	const FAedirNpcCombo Combo = Npc->PlanCombination(AITarget.Get());
+	AIComboBlows = Combo.Blows;
+	AIComboLeft = Combo.Blows;
+	AIComboThrown = 0;
+	AIComboRestShare = Combo.RestShare;
+	if (AITactic == EAedirAITactic::Press)
+	{
+		AIBlowsLeft = Combo.Blows;
+	}
+}
+
+bool UAedirCombatComponent::ContinueAICombo(float Distance, float Reach)
+{
+	// A blow of the run has gone: the next follows straight on unless the run is thrown, the foe is out of reach or down, a
+	// friend has come into the way or the breath is spent; then the guard is taken again.
+	const AAedirNpc* Npc = Cast<AAedirNpc>(Creature);
+	if (!Npc || AIComboLeft <= 0)
+	{
+		return false;
+	}
+	++AIComboThrown;
+	--AIComboLeft;
+	const bool bSpent = Creature->Stats && Creature->Stats->GetStamina() < Creature->Stats->GetMaxStamina() * AedirAIRestStaminaShare;
+	const TCHAR* Stop = AIComboLeft <= 0 ? TEXT("the run thrown") : bAIFriendInWay ? TEXT("a friend in the way") : bSpent ? TEXT("out of breath")
+		: Distance > Reach + Npc->ComboReachSlackCm * static_cast<float>(Creature->GetActorScale3D().X) ? TEXT("the foe out of reach") : AITarget && AITarget->Stats && (AITarget->Stats->IsKnockedOut() || AITarget->Stats->IsDying()) ? TEXT("the foe senseless") : nullptr;
+	if (!Stop)
+	{
+		return true;
+	}
+	AIComboLeft = 0;
+	Npc->LogComboGuard(AIComboThrown, AIComboBlows, Stop, Distance);
+	return false;
+}
+
 void UAedirCombatComponent::UpdateAITactic(float DeltaTime, float Distance, bool bArmed)
 {
 	AITacticTimer += DeltaTime;
@@ -6380,6 +6434,8 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 				NoteAIBlow();
 				break;
 			}
+			PlanAICombo();
+			const AAedirNpc* ComboNpc = Cast<AAedirNpc>(Creature);
 			// Mostly at the head; now and then into the body. An open side is gone for at the head, and a spent foe more often.
 			const float HeadChance = bGoForOpening ? (AIFoeOpenSide == 2 ? 1.f : AIOpeningHeadChance) : bFoeSpent ? FMath::Max(AIHeadChance, AIFoeSpentHeadChance) : AIHeadChance;
 			AIMousePart = bAITargetDown ? 1 : (FMath::FRand() < HeadChance ? 0 : 1);
@@ -6405,7 +6461,9 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 				// A fist is drawn back only a little and below where it goes, so it is thrown out at the face straight ahead,
 				// not swung round from over the head; a blade is drawn back wide for its swing.
 				AIMouseWindup = bArmed ? FVector2D(Side * AedirAIMouseWindupAcross, Height) : FVector2D(Side * AIFistWindupAcross, FMath::Lerp(GuardHeight, Height, AIFistWindupHeightShare));
-				AIMouseStrike = FVector2D(-Side * (bArmed ? AedirAIMouseBladeThrough : AIFistThrough), Height);
+				// In a person's run a fist sweeps on over to the far side, where the other is then drawn back for the next blow.
+				const float FistThrough = ComboNpc ? (AIComboLeft > 1 ? ComboNpc->ComboSweepAcross : ComboNpc->ComboLastSweepAcross) : AIFistThrough;
+				AIMouseStrike = FVector2D(-Side * (bArmed ? AedirAIMouseBladeThrough : FistThrough), Height);
 				// A fist comes up across from low, or down across from high, now and then, not always level.
 				const float Angle = FMath::FRand();
 				if (!bArmed && !bAITargetDown && Angle < AIFistRisingChance + AIFistFallingChance)
@@ -6418,6 +6476,10 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 			AIMousePhase = 1;
 			AIMouseTimer = 0.f;
 			AINearestFistCm = UE_BIG_NUMBER;
+			if (ComboNpc)
+			{
+				ComboNpc->LogComboSweep(AIComboThrown + 1, AIComboBlows, AIMouseWindup, AIMouseStrike, bArmed);
+			}
 			Fists->TakePeakStraight(EAedirHand::Left);
 			Fists->TakePeakStraight(EAedirHand::Right);
 			Fists->TakePeakAhead(EAedirHand::Left);
@@ -6433,6 +6495,11 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 		if (bAIFriendInWay)
 		{
 			UE_LOG(LogAedir, Log, TEXT("[NpcFriend] %s takes back its blow: a friend has come into its way"), *Creature->GetName());
+			if (const AAedirNpc* ComboNpc = Cast<AAedirNpc>(Creature); ComboNpc && AIComboLeft > 0)
+			{
+				ComboNpc->LogComboGuard(AIComboThrown, AIComboBlows, TEXT("a friend in the way"), Distance);
+			}
+			AIComboLeft = 0;
 			AIMousePhase = 0;
 			AIMouseTimer = 0.f;
 			break;
@@ -6502,6 +6569,24 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 			}
 			AIMousePhase = 4;
 			AIMouseTimer = 0.f;
+			const AAedirNpc* ComboNpc = Cast<AAedirNpc>(Creature);
+			if (ComboNpc && ContinueAICombo(Distance, Reach))
+			{
+				// The next blow of the run from where this sweep ended: the fist drawn back over there is thrown back across at
+				// once, after the moment's pause at the end of a draw. Ended near the middle, it is drawn back to a side first.
+				const float From = static_cast<float>(AIMouseStrike.X);
+				const bool bFromSide = FMath::Abs(From) >= 0.5f;
+				const float NextSide = bFromSide ? FMath::Sign(From) : -FMath::Sign(static_cast<float>(AIMouseWindup.X));
+				AIMousePart = bAITargetDown ? 1 : (FMath::FRand() < AIHeadChance ? 0 : 1);
+				const float Height = FMath::Min(HeightFor(AIMousePart) + (AIMousePart == 0 && !bArmed ? AIHeadAimLift : 0.f), 1.f);
+				const float Through = bArmed ? AedirAIMouseBladeThrough : (AIComboLeft > 1 ? ComboNpc->ComboSweepAcross : ComboNpc->ComboLastSweepAcross);
+				AIMouseWindup = bFromSide ? AIMouseStrike : FVector2D(NextSide * (bArmed ? AedirAIMouseWindupAcross : AIFistWindupAcross), Height);
+				AIMouseStrike = FVector2D(-NextSide * Through, Height);
+				bAINextLeft = NextSide > 0.f;
+				AIMousePhase = bFromSide ? 2 : 1;
+				AINearestFistCm = UE_BIG_NUMBER;
+				ComboNpc->LogComboSweep(AIComboThrown + 1, AIComboBlows, AIMouseWindup, AIMouseStrike, bArmed);
+			}
 		}
 		break;
 	default:
@@ -6518,7 +6603,9 @@ void UAedirCombatComponent::UpdateAIFistArms(UAedirFistArms* Fists, bool bArmed,
 				AITarget ? FVector::Dist2D(Creature->GetActorLocation(), AITarget->GetActorLocation()) : 0.f, Fists->TakePeakStraight(Thrown), Fists->TakePeakAhead(Thrown));
 			AIMousePhase = 0;
 			AIMouseTimer = 0.f;
-			AIMouseWait = FMath::Clamp(AISwingWaitSeconds * FMath::FRandRange(0.8f, 1.2f), 0.1f, AedirAIMouseWaitMax);
+			// After a run, tired, the guard is kept longer.
+			AIMouseWait = FMath::Clamp(AISwingWaitSeconds * FMath::FRandRange(0.8f, 1.2f), 0.1f, AedirAIMouseWaitMax) * AIComboRestShare;
+			AIComboRestShare = 1.f;
 		}
 		break;
 	}
@@ -6664,6 +6751,7 @@ bool UAedirCombatComponent::UpdateAIWeaponStrike(EAedirHand Hand, float Distance
 		}
 		else if (Distance <= Reach && AIStrikeTimer >= AIAttackInterval && !bAIFriendInWay)
 		{
+			PlanAICombo();
 			// Blows come from every side and height: across at the body or low at the legs, down on a slant, rising from below,
 			// straight down from overhead. One lying on the ground is struck down at from over it.
 			const float Side = FMath::RandBool() ? 1.f : -1.f;
@@ -6748,6 +6836,12 @@ bool UAedirCombatComponent::UpdateAIWeaponStrike(EAedirHand Hand, float Distance
 			Arm.PunchBlend = 0.f;
 			AIStrikePhase = 3;
 			AIStrikeTimer = 0.f;
+			// In a run the next blow is drawn back at once from where this one ended, without going back to the guard.
+			if (ContinueAICombo(Distance, Reach))
+			{
+				AIStrikePhase = 0;
+				AIStrikeTimer = AIAttackInterval;
+			}
 		}
 		break;
 
@@ -7734,12 +7828,26 @@ void UAedirCombatComponent::ServerUpdateArmAim_Implementation(EAedirHand Hand, F
 
 void UAedirCombatComponent::KnockDust(const FVector& Point, const FVector& Normal, float EnergyJoules, const TCHAR* What)
 {
-	if (!IsAuthoritative() || EnergyJoules < FistDustFromJoules)
+	KnockDustBetween(Point, Normal, EnergyJoules, FVector2D(FistDustFromJoules, FistDustFullJoules), What);
+}
+
+void UAedirCombatComponent::KnockDustBetween(const FVector& Point, const FVector& Normal, float EnergyJoules, const FVector2D& JoulesMinMax, const TCHAR* What)
+{
+	// Decided once where the blow is, then thrown on every machine; one body puffs at most once in the dust's cooldown.
+	float Strength = 0.f;
+	if (!IsAuthoritative() || !AAedirDustPuff::StrengthFromJoules(EnergyJoules, JoulesMinMax, Strength) || !AAedirDustPuff::ClaimSource(GetWorld(), this))
 	{
 		return;
 	}
-	UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Dust] %s's %s knocks dust off at %.0f J"), *Creature->GetName(), What, EnergyJoules);
-	MulticastFistDust(Point, Normal.GetSafeNormal(), FMath::Clamp((EnergyJoules - FistDustFromJoules) / FMath::Max(FistDustFullJoules - FistDustFromJoules, 1.f), 0.f, 1.f));
+	UE_CLOG(CVarAedirHitLog.GetValueOnGameThread() != 0 || AAedirDustPuff::IsLogging(), LogAedir, Log, TEXT("[Dust] %s's %s knocks dust off at %.0f J, strength %.2f"), *Creature->GetName(), What, EnergyJoules, Strength);
+	MulticastFistDust(Point, Normal.GetSafeNormal(), Strength);
+}
+
+void UAedirCombatComponent::KnockDustOnWorld(const FHitResult& Hit, const FVector& Normal, float EnergyJoules, bool bWeapon, const TCHAR* What)
+{
+	// Dry ground gives the most, wood less, stone a little; a weapon's blow is weighed on its own scale, a fist's on the fist's.
+	const float Share = AAedirDustPuff::GroundShare(AAedirDustPuff::GroundOf(Hit));
+	KnockDustBetween(Hit.ImpactPoint, Normal, EnergyJoules * Share, bWeapon ? WeaponDustJoulesMinMax : FVector2D(FistDustFromJoules, FistDustFullJoules), What);
 }
 
 void UAedirCombatComponent::MulticastFistDust_Implementation(FVector_NetQuantize Point, FVector_NetQuantizeNormal Normal, float Strength)

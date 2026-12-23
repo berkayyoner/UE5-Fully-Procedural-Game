@@ -1,16 +1,25 @@
 #include "Combat/AedirDustPuff.h"
 
+#include "Aedir.h"
 #include "Weather/AedirWeatherManager.h"
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Engine/HitResult.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 
 namespace
 {
+	TAutoConsoleVariable<int32> CVarAedirDustLog(TEXT("aedir.DustLog"), 0, TEXT("Logs every puff of dust thrown or held back, how strong, and how many hang in the air (1)."));
+	// Cooldown entries older than this are let go, so the list of sources stays short.
+	constexpr double DustSourceForgetSeconds = 5.0;
+
 	const TCHAR* const DustPuffPlanePath = TEXT("/Engine/BasicShapes/Plane.Plane");
 	const TCHAR* const DustPuffMaterialPath = TEXT("/Game/Aedir/Materials/M_AedirPrecip.M_AedirPrecip");
 	constexpr float DustPuffPlaneCm = 100.f;
@@ -38,13 +47,152 @@ void AAedirDustPuff::Spawn(UWorld* World, const FVector& Point, const FVector& N
 	{
 		return;
 	}
+	// So many hanging in the air already, one more is not seen among them: it is not thrown.
+	UAedirDustSubsystem* Dust = World->GetSubsystem<UAedirDustSubsystem>();
+	if (Dust && Dust->LivePuffs >= GetDefault<AAedirDustPuff>()->MaxLivePuffs)
+	{
+		++Dust->PuffsHeldBack;
+		UE_CLOG(IsLogging(), LogAedir, Log, TEXT("[Dust] puff held back: %d already in the air"), Dust->LivePuffs);
+		return;
+	}
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	if (AAedirDustPuff* Puff = World->SpawnActor<AAedirDustPuff>(AAedirDustPuff::StaticClass(), FTransform(Point), Params))
 	{
+		if (Dust)
+		{
+			++Dust->LivePuffs;
+			++Dust->PuffsThrown;
+			Puff->bCounted = true;
+		}
 		Puff->Look = InLook;
 		Puff->Begin(Normal.GetSafeNormal(), FMath::Clamp(Strength, 0.f, 1.f));
+		UE_CLOG(IsLogging() && Dust, LogAedir, Log, TEXT("[Dust] puff %d of %d specks, strength %.2f, at %s; %d in the air"), Dust->PuffsThrown, Puff->Places.Num(), Strength, *Point.ToCompactString(), Dust->LivePuffs);
 	}
+}
+
+bool AAedirDustPuff::Knock(UWorld* World, const UObject* Source, const FVector& Point, const FVector& Normal, float EnergyJoules, const FVector2D& JoulesMinMax, const TCHAR* What)
+{
+	float Strength = 0.f;
+	if (!World || !StrengthFromJoules(EnergyJoules, JoulesMinMax, Strength) || !ClaimSource(World, Source))
+	{
+		return false;
+	}
+	UE_CLOG(IsLogging(), LogAedir, Log, TEXT("[Dust] %s's %s at %.0f J, strength %.2f"), *GetNameSafe(Source), What, EnergyJoules, Strength);
+	Spawn(World, Point, Normal, Strength);
+	return true;
+}
+
+bool AAedirDustPuff::StrengthFromJoules(float EnergyJoules, const FVector2D& JoulesMinMax, float& OutStrength)
+{
+	const float From = static_cast<float>(JoulesMinMax.X);
+	if (EnergyJoules < From)
+	{
+		return false;
+	}
+	OutStrength = FMath::Clamp((EnergyJoules - From) / FMath::Max(static_cast<float>(JoulesMinMax.Y) - From, 1.f), 0.f, 1.f);
+	return true;
+}
+
+bool AAedirDustPuff::ClaimSource(UWorld* World, const UObject* Source)
+{
+	UAedirDustSubsystem* Dust = World ? World->GetSubsystem<UAedirDustSubsystem>() : nullptr;
+	if (!Dust || !Source)
+	{
+		return Dust != nullptr;
+	}
+	const double Now = World->GetTimeSeconds();
+	const FObjectKey Key(Source);
+	if (const double* Last = Dust->LastPuffTime.Find(Key); Last && Now - *Last < GetDefault<AAedirDustPuff>()->SourceCooldownSeconds)
+	{
+		UE_CLOG(IsLogging(), LogAedir, Log, TEXT("[Dust] %s puffed %.2f s ago: held back"), *GetNameSafe(Source), Now - *Last);
+		return false;
+	}
+	if (Dust->LastPuffTime.Num() > 64)
+	{
+		for (auto It = Dust->LastPuffTime.CreateIterator(); It; ++It)
+		{
+			if (Now - It.Value() > DustSourceForgetSeconds)
+			{
+				It.RemoveCurrent();
+			}
+		}
+	}
+	Dust->LastPuffTime.Add(Key, Now);
+	return true;
+}
+
+EAedirDustGround AAedirDustPuff::GroundOf(const FHitResult& Hit)
+{
+	const AActor* Actor = Hit.GetActor();
+	if (Cast<APawn>(Actor) || (Actor && Cast<APawn>(Actor->GetAttachParentActor())))
+	{
+		return EAedirDustGround::Body;
+	}
+	// The ground's own kind of surface, as the footsteps read it: stone or concrete, and wood.
+	if (const UPhysicalMaterial* Physical = Hit.PhysMaterial.Get())
+	{
+		const EPhysicalSurface Surface = Physical->SurfaceType.GetValue();
+		if (Surface == SurfaceType2)
+		{
+			return EAedirDustGround::Stone;
+		}
+		if (Surface == SurfaceType3)
+		{
+			return EAedirDustGround::Wood;
+		}
+	}
+	// A thing without a kind of its own is told by its name and its material's.
+	const UPrimitiveComponent* Component = Hit.GetComponent();
+	const UMaterialInterface* Material = Component ? Component->GetMaterial(0) : nullptr;
+	const FString Name = GetNameSafe(Actor) + TEXT(" ") + GetNameSafe(Component) + TEXT(" ") + GetNameSafe(Material);
+	static const TCHAR* const StoneWords[] = { TEXT("Stone"), TEXT("Rock"), TEXT("Cobble"), TEXT("Concrete"), TEXT("Brick"), TEXT("Tile"), TEXT("Wall"), TEXT("Marble"), TEXT("Metal") };
+	static const TCHAR* const WoodWords[] = { TEXT("Wood"), TEXT("Log"), TEXT("Tree"), TEXT("Plank"), TEXT("Table"), TEXT("Crate"), TEXT("Barrel"), TEXT("Fence") };
+	for (const TCHAR* Word : WoodWords)
+	{
+		if (Name.Contains(Word))
+		{
+			return EAedirDustGround::Wood;
+		}
+	}
+	for (const TCHAR* Word : StoneWords)
+	{
+		if (Name.Contains(Word))
+		{
+			return EAedirDustGround::Stone;
+		}
+	}
+	return EAedirDustGround::Dry;
+}
+
+float AAedirDustPuff::GroundShare(EAedirDustGround Ground)
+{
+	const AAedirDustPuff* Defaults = GetDefault<AAedirDustPuff>();
+	switch (Ground)
+	{
+	case EAedirDustGround::Body: return Defaults->BodyDustShare;
+	case EAedirDustGround::Wood: return Defaults->WoodDustShare;
+	case EAedirDustGround::Stone: return Defaults->StoneDustShare;
+	default: return 1.f;
+	}
+}
+
+bool AAedirDustPuff::IsLogging()
+{
+	return CVarAedirDustLog.GetValueOnGameThread() != 0;
+}
+
+void AAedirDustPuff::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (bCounted)
+	{
+		if (UAedirDustSubsystem* Dust = GetWorld() ? GetWorld()->GetSubsystem<UAedirDustSubsystem>() : nullptr)
+		{
+			Dust->LivePuffs = FMath::Max(Dust->LivePuffs - 1, 0);
+		}
+		bCounted = false;
+	}
+	Super::EndPlay(Reason);
 }
 
 void AAedirDustPuff::Begin(const FVector& Normal, float Strength)

@@ -51,6 +51,14 @@ struct AEDIR_API FAedirNpcRelationship
 	int32 Value = 0;
 };
 
+// A run of blows planned before the first is thrown: how many sweeps of the mouse follow one another before the guard is
+// taken again, and how many times the usual wait it keeps its guard after it.
+struct FAedirNpcCombo
+{
+	int32 Blows = 1;
+	float RestShare = 1.f;
+};
+
 struct FAedirDialogueTopic
 {
 	FText Label;
@@ -101,6 +109,58 @@ public:
 	// before a person goes to take it up.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc")
 	FVector2D DroppedItemWaitSeconds = FVector2D(2.0, 3.5);
+
+	// A run of blows against a foe in the fight stance (which guards it in part) has between the first pair of blows at no
+	// aggression and the second at the most; against one out of it, its hands down, the third, thrown back to back to bring
+	// it down quickly.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo")
+	FIntPoint ComboBlowsCalmMinMax = FIntPoint(1, 2);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo")
+	FIntPoint ComboBlowsFierceMinMax = FIntPoint(4, 5);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo")
+	FIntPoint ComboBlowsOpenFoeMinMax = FIntPoint(4, 6);
+
+	// A foe whose health, senses or breath is below this share looks less and less able to defend itself: the aggression a
+	// run is planned with rises by up to ComboFoeWeakAggression as the lowest of them goes to none.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo", meta=(ClampMin="0.01", ClampMax="1"))
+	float ComboFoeWeakFrom = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo", meta=(ClampMin="0", ClampMax="1"))
+	float ComboFoeWeakAggression = 0.6f;
+
+	// Its own breath below ComboTiredFrom of its stamina, a run is shortened down to ComboTiredBlowsShare of its blows with
+	// none left, and the guard after it kept up to ComboTiredRestShare times as long.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo", meta=(ClampMin="0.01", ClampMax="1"))
+	float ComboTiredFrom = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo", meta=(ClampMin="0", ClampMax="1"))
+	float ComboTiredBlowsShare = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo", meta=(ClampMin="1"))
+	float ComboTiredRestShare = 2.f;
+
+	// Bare-handed, a blow of the run sweeps the mouse this share of the way over to the far side, where the other fist is
+	// then drawn back for the next; the last sweeps ComboLastSweepAcross of the way before the mouse comes back to the middle.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo", meta=(ClampMin="0", ClampMax="1"))
+	float ComboSweepAcross = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo", meta=(ClampMin="0", ClampMax="1"))
+	float ComboLastSweepAcross = 1.f;
+
+	// The run goes on while the foe stays within the reach of the blow and this much more (cm, at the body's own scale):
+	// the feet step in after it as the next sweep is thrown.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Combo", meta=(ClampMin="0", Units="cm"))
+	float ComboReachSlackCm = 40.f;
+
+	// How many blows the next run against that foe has, from its own aggression, the foe's stance and state and its own
+	// breath. Logged under aedir.NpcComboLog.
+	FAedirNpcCombo PlanCombination(const AAedirCreature* Foe) const;
+	static bool IsComboLogOn();
+	// For aedir.NpcComboLog: one sweep of the mouse in a run, and the run's end back on guard.
+	void LogComboSweep(int32 Blow, int32 Blows, const FVector2D& From, const FVector2D& To, bool bBlade) const;
+	void LogComboGuard(int32 Thrown, int32 Blows, const TCHAR* Why, float DistanceCm) const;
 
 	bool HasLainLongEnough(const AAedirItemActor* Item) const;
 

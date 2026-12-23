@@ -3,6 +3,7 @@
 
 #include "Aedir.h"
 #include "Audio/AedirSfxSubsystem.h"
+#include "Combat/AedirDustPuff.h"
 
 #include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -127,6 +128,12 @@ void AAedirItemActor::BeginPlay()
 		MendWeldsHandle = Scene->OnPhysScenePreTick.AddWeakLambda(this, [this](FPhysScene_Chaos*, float)
 		{
 			MendWelds();
+			// How fast it went before the last two steps, so a touch told of after them is weighed by how fast it came into it.
+			if (Mesh && !IsHeld() && Mesh->IsSimulatingPhysics())
+			{
+				EarlierStepVelocity = StepStartVelocity;
+				StepStartVelocity = Mesh->GetPhysicsLinearVelocity();
+			}
 		});
 	}
 
@@ -159,6 +166,15 @@ void AAedirItemActor::HandleMeshHit(UPrimitiveComponent* HitComponent, AActor* O
 			UAedirSfxSubsystem::Play(this, EAedirSfx::MetalDrop, Hit.ImpactPoint, FMath::Clamp(FMath::GetRangePct(DropSoundLeastSpeedCm, DropSoundFullSpeedCm, Lost), 0.15f, 1.f));
 			UE_CLOG(CVarAedirItemSoundLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[ItemSound] %s lands on %s, losing %.0f cm/s"), *GetName(), *GetNameSafe(OtherActor), Lost);
 		}
+	}
+	// Any loose thing coming down or thrown against something knocks dust off it.
+	if (World && Mesh && Mesh->IsSimulatingPhysics() && !IsHeld() && !WasJustReleasedBy(OtherActor))
+	{
+		// Lying still on something it is pressed against it all the time: only what it came into it at counts, and no more
+		// than the push it got back.
+		const FVector Way = Hit.ImpactNormal.GetSafeNormal();
+		const float Into = FMath::Max(FMath::Abs(static_cast<float>(FVector::DotProduct(StepStartVelocity, Way))), FMath::Abs(static_cast<float>(FVector::DotProduct(EarlierStepVelocity, Way))));
+		KnockLandingDust(Hit, FMath::Min(Into, static_cast<float>(NormalImpulse.Size()) / FMath::Max(Mesh->GetMass(), 0.01f)), TEXT("lands"));
 	}
 	// Loose on the ground and struck by a creature's swinging limb: thrown as the limb's weight against its own would throw it.
 	if (!Mesh || !Mesh->IsSimulatingPhysics() || IsHeld() || !Cast<AAedirCreature>(OtherActor) || !Cast<USkeletalMeshComponent>(OtherComp) || !OtherComp->IsSimulatingPhysics(Hit.BoneName))
@@ -884,8 +900,29 @@ void AAedirItemActor::WatchDropSound()
 			UAedirSfxSubsystem::Play(this, EAedirSfx::MetalDrop, Mesh->Bounds.Origin - FVector(0.f, 0.f, Mesh->Bounds.BoxExtent.Z), FMath::Clamp(FMath::GetRangePct(DropSoundLeastSpeedCm, DropSoundFullSpeedCm, Lost), 0.15f, 1.f));
 			UE_CLOG(CVarAedirItemSoundLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[ItemSound] %s comes down, losing %.0f cm/s at once"), *GetName(), Lost);
 		}
+		// Struck hard on the ground while let fall, the dust comes off right under it, whether the physics told of the touch
+		// or not; on a body the touch itself tells.
+		if (bStruck && !bOnBody && Lost > DropSoundLeastSpeedCm)
+		{
+			FHitResult Under;
+			Under.bBlockingHit = true;
+			Under.ImpactPoint = Mesh->Bounds.Origin - FVector(0.f, 0.f, Mesh->Bounds.BoxExtent.Z);
+			Under.ImpactNormal = FVector::UpVector;
+			KnockLandingDust(Under, Lost, TEXT("comes down"));
+		}
 		DropWatchVelocity = Velocity;
 	}), 0.001f, Params);
+}
+
+void AAedirItemActor::KnockLandingDust(const FHitResult& Hit, float LostSpeed, const TCHAR* What)
+{
+	// The energy it loses there, as much of it as what it struck gives off as dust; out along the face struck.
+	UWorld* World = GetWorld();
+	const float Kilos = Mesh ? Mesh->GetMass() : FMath::Max(Weight, 0.01f);
+	const float Joules = 0.5f * Kilos * FMath::Square(LostSpeed / 100.f) * AAedirDustPuff::GroundShare(AAedirDustPuff::GroundOf(Hit));
+	const FVector Normal = Hit.ImpactNormal.IsNearlyZero() ? FVector::UpVector : FVector(Hit.ImpactNormal);
+	UE_CLOG(AAedirDustPuff::IsLogging() && LostSpeed > 60.f, LogAedir, Log, TEXT("[Dust] %s %s on %s losing %.0f cm/s, %.1f kg: %.0f J"), *GetName(), What, *GetNameSafe(Hit.GetActor()), LostSpeed, Kilos, Joules);
+	AAedirDustPuff::Knock(World, this, Hit.ImpactPoint, Normal, Joules, LandingDustJoulesMinMax, What);
 }
 
 void AAedirItemActor::SetHighlighted(bool bNewHighlighted)

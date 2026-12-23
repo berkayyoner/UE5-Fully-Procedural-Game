@@ -159,6 +159,16 @@ public:
 	virtual bool DoJump(bool bReplayingMoves, float DeltaTime) override;
 	virtual void UpdateFromCompressedFlags(uint8 Flags) override;
 	virtual FNetworkPredictionData_Client* GetPredictionData_Client() const override;
+	virtual void HandleImpact(const FHitResult& Hit, float TimeSlice = 0.f, const FVector& MoveDelta = FVector::ZeroVector) override;
+
+	// Running into a wall or anything fixed knocks dust off it by the body's energy into it: none below the first number
+	// (J), the most from the second; a walk into it is too gentle to puff.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement|Fx")
+	FVector2D BumpDustJoulesMinMax = FVector2D(90.f, 350.f);
+
+	// The weight the body brings into the wall, for that energy.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement|Fx", meta=(ClampMin="0", Units="kg"))
+	float BumpDustBodyKg = 70.f;
 
 	UFUNCTION(BlueprintCallable, Category="Aedir|Movement")
 	void SetWantsToRun(bool bNewWantsToRun);

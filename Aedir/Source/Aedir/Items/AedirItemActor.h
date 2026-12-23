@@ -329,12 +329,21 @@ public:
 	// Let fall, it is listened to this long for the knocks of coming down.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0", Units="s"))
 	float DropSoundWatchSeconds = 4.f;
+
+	// Loose and landing, thrown or let fall, it knocks dust off what it strikes by the energy it loses there: none below the
+	// first number (J), the most from the second.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Fx")
+	FVector2D LandingDustJoulesMinMax = FVector2D(4.f, 60.f);
 private:
 	void WatchDropSound();
+	// Losing LostSpeed (cm/s) at once against Hit, it puffs dust there by its weight.
+	void KnockLandingDust(const FHitResult& Hit, float LostSpeed, const TCHAR* What);
 	double LastDropSoundTime = -1.0;
 	double LastBodyTouchTime = -1.0;
 	double DropWatchUntil = 0.0;
 	FVector DropWatchVelocity = FVector::ZeroVector;
+	FVector StepStartVelocity = FVector::ZeroVector;
+	FVector EarlierStepVelocity = FVector::ZeroVector;
 	FTimerHandle DropWatchTimer;
 public:
 

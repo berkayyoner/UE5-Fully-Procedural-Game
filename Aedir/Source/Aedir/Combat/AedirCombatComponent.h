@@ -214,9 +214,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage")
 	float WeaponFullHarmJoules = 200.f;
 
-	// An edge that meets the skin with less than EdgeCutLeastJoules behind it (counted at the speed it came into the skin,
-	// after what is worn over the place) opens no cut and is not heard cutting: it only touches. An edge already drawing a
-	// cut it opened goes on cutting along its way whatever it presses with.
+	// An edge that meets the skin with less than EdgeCutLeastJoules behind it (counted at the speed the edge goes, into the
+	// skin or drawn along it, after what is worn over the place) opens no cut and is not heard cutting: it only touches. An
+	// edge already drawing a cut it opened goes on cutting along its way whatever it presses with.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage")
 	float EdgeCutLeastJoules = 15.f;
 
@@ -318,6 +318,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Fx")
 	float FistDustFullJoules = 130.f;
+
+	// A weapon blow knocks dust off what it lands on by its energy, from the first to the second number (J): all of it off
+	// dry ground or a loose thing, a share off a body, wood or stone (the shares are set on AAedirDustPuff).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Fx")
+	FVector2D WeaponDustJoulesMinMax = FVector2D(30.f, 300.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat")
 	float SwingStaminaCost = 7.f;
@@ -1215,6 +1220,10 @@ public:
 	// A body's own blow or knock landing this hard (a fist, a foot, a head, a fall, a body thrown against something) knocks
 	// a little dust off where it lands, back along Normal: none below FistDustFromJoules, the most at FistDustFullJoules.
 	void KnockDust(const FVector& Point, const FVector& Normal, float EnergyJoules, const TCHAR* What = TEXT("blow"));
+	// The same for any blow or knock, puffing from JoulesMinMax.X to the most at JoulesMinMax.Y.
+	void KnockDustBetween(const FVector& Point, const FVector& Normal, float EnergyJoules, const FVector2D& JoulesMinMax, const TCHAR* What);
+	// A held weapon or a fist struck on the world or a loose thing: dust by its energy and what it struck.
+	void KnockDustOnWorld(const FHitResult& Hit, const FVector& Normal, float EnergyJoules, bool bWeapon, const TCHAR* What);
 	static EAedirBodyZone ClassifyBodyZone(FName BoneName);
 	static float GetZoneDamageMultiplier(EAedirBodyZone Zone);
 	static float ComputeDamageTypeFactor(EAedirDamageType Type, float AxialAlignment);
@@ -1565,6 +1574,14 @@ private:
 	void SetAITactic(EAedirAITactic Tactic, const TCHAR* Why);
 	// A blow has been thrown at the foe.
 	void NoteAIBlow();
+	// A person's run of blows (AAedirNpc::PlanCombination): how many it planned, how many are still to come one straight
+	// after the other, how many have gone, and how much longer than usual it keeps its guard after.
+	int32 AIComboBlows = 0;
+	int32 AIComboLeft = 0;
+	int32 AIComboThrown = 0;
+	float AIComboRestShare = 1.f;
+	void PlanAICombo();
+	bool ContinueAICombo(float Distance, float Reach);
 	float GetAIAggression() const;
 	int32 AIGrabSlot = INDEX_NONE;
 	float AIGrabTimer = 0.f;
