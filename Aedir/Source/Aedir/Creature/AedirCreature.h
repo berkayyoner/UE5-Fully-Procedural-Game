@@ -62,6 +62,27 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Body")
 	TObjectPtr<USkeletalMeshComponent> Braies;
 
+	// The braies' worn undyed linen (M_AedirLinen): its faded off-white, the weave's size (cm of cloth one scanned tile
+	// covers) and how strongly its light and dark show, how pale it is worn at the seat and the hems, how stained, how
+	// much fuzz catches the light, and how far the hems' loose threads hang (share of the frayed strip).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies")
+	FLinearColor BraiesTint = FLinearColor(0.58f, 0.53f, 0.415f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies", meta=(ClampMin="1"))
+	float BraiesWeaveCm = 9.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies", meta=(ClampMin="0"))
+	float BraiesWeaveContrast = 0.55f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies", meta=(ClampMin="0"))
+	float BraiesWear = 0.8f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies", meta=(ClampMin="0"))
+	float BraiesStain = 0.9f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies", meta=(ClampMin="0", ClampMax="1"))
+	float BraiesFuzz = 0.55f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies", meta=(ClampMin="0", ClampMax="1"))
+	float BraiesFray = 0.8f;
+
+	// The braies, for the clothes' cloth turned on or off with the rest.
+	USkeletalMeshComponent* GetBraies() const { return Braies; }
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing=OnRep_GroupId, Category="Aedir|Groups")
 	FName GroupId;
 
@@ -87,6 +108,11 @@ public:
 	// Shows the braies, or puts them away under what is worn over them.
 	void UpdateBraies();
 	FTimerHandle BraiesTimer;
+	// Dresses the braies in the linen, its amounts from the tunables above.
+	void ApplyBraiesLook();
+	// With aedir.CordLog on: how far the bow's cord hangs and swings off where it is skinned, a line every tenth of a second.
+	void LogBraiesCord();
+	FTimerHandle BraiesCordTimer;
 
 	// The collision mask the body and what it holds share, so its own weapon and fists pass through it.
 	uint8 GetBodyMaskBit() const { return BodyMaskBit; }

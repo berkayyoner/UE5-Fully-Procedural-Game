@@ -284,6 +284,15 @@ void AAedirCatalogItem::SetClothOn(UWorld* World, bool bOn)
 			Worn->RecreateClothingActors();
 		}
 	}
+	// The braies' bow cord with them.
+	for (TActorIterator<AAedirCreature> It(World); It; ++It)
+	{
+		if (USkeletalMeshComponent* Braies = It->GetBraies())
+		{
+			Braies->bDisableClothSimulation = !bOn;
+			Braies->RecreateClothingActors();
+		}
+	}
 }
 
 void AAedirCatalogItem::ApplyWornLook()

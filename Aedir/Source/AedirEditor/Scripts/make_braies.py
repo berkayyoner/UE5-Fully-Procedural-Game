@@ -11,6 +11,11 @@
 # - The top and the hems are turned over inside, so the openings show the cloth's thickness, not a paper edge.
 # - Weights come from the skin under each point, smoothed over the cloth; the drawstring follows the pelvis.
 # - The linen's colour, normal and masks are drawn here as a tiling weave (T_MedievalBraies_A/N/RMF.png).
+# - For the braies' worn linen (M_AedirLinen, maps by linen_textures.py) it writes what the material reads of the cut: a
+#   second UV set with each point's distance from its nearest stitching and how far along it, and a vertex colour of
+#   where the cloth is worn, stained and bent, and of the frayed strip that hangs under each hem's fold. The bow's loops
+#   and ends are a section of their own (MedievalBraiesCord), made cloth by AedirImportModels -CordCloth=, simulated on a
+#   narrow strip down the middle of each (MedievalBraiesCordProxy).
 import bpy, sys, json, math, random, os
 from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
@@ -42,6 +47,11 @@ LEG_ROWS = 9
 TILE_CM = 44.0             # the weave repeats every this many centimetres: further than any one view of the cloth
 LINING_CM = 0.14           # the cloth's thickness: its inside is a second face this far in, the weave on it too
 WEIGHT_ROUNDS = 10
+FRAY_CM, FRAY_OUT_CM = 0.7, 0.12   # the frayed strip under the hem's fold, and how far it leans out
+HEM_STITCH_CM = 1.0        # the turned hem is sewn down this far over its fold
+BAND_STITCH_CM = 0.3       # the casing the elastic runs in is sewn this far under the band
+CORD_PROXY_CM = 1.2         # how wide the strip the bow's cord is simulated on is
+SEAM_REACH_CM = 4.0        # the seam distance written for the material is held at this, further off
 TROUSERS = len(argv) > 4 and argv[4] == "trousers"
 WOOL = (74, 63, 52)       # the trousers' wool; the braies are undyed linen
 LINEN = (201, 189, 163)
@@ -290,6 +300,8 @@ def trouser_fold(z, arc, half):
     return (0.25 + 0.7 * knee + 0.6 * shin) * LEG_FOLD_CM * (0.6 * math.sin(2 * math.pi * 6 * arc + half + z * 0.15) + 0.4 * math.sin(2 * math.pi * 3 * arc + 2.1 * half - z * 0.07))
 
 legs = {}
+hem_rows = {}
+fray_ends = set()
 for half in (1, -1):
     # The top ring: back middle, the outside of this half to the front middle, then the gusset back.
     left = half == 1
@@ -360,6 +372,24 @@ for half in (1, -1):
             else:
                 faces.append((a[jj], a[j], b[j], b[jj]))
     legs[half] = leg_rings
+    hem_rows[half] = [pts[i].copy() for i in last]
+    # The braies' hem frays: a narrow strip hangs on from the fold, the material showing only loose threads of it.
+    if not TROUSERS:
+        fringe_ids = []
+        for j, i in enumerate(fold_ids):
+            p = pts[i]
+            h, c = leg_hull(p.z, half)
+            way = Vector((p.x - c.x, p.y - c.y))
+            way.normalize()
+            fringe_ids.append(len(pts))
+            pts.append(Vector((p.x + way.x * FRAY_OUT_CM, p.y + way.y * FRAY_OUT_CM, p.z - FRAY_CM)))
+        fray_ends.update(fringe_ids)
+        for j in range(L):
+            jj = (j + 1) % L
+            if left:
+                faces.append((fold_ids[j], fold_ids[jj], fringe_ids[jj], fringe_ids[j]))
+            else:
+                faces.append((fold_ids[jj], fold_ids[j], fringe_ids[j], fringe_ids[jj]))
     # The shins wound round with bands from the ankle up, each turn lying half over the one under it.
     if TROUSERS:
         z0, z1 = hem_z(0) - 2.0, knee_z - BAND_FROM_KNEE_CM
@@ -390,6 +420,10 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 me = bpy.data.meshes.new(NAME)
 me.from_pydata([tuple(p) for p in pts], [], faces)
 me.update()
+# Which points end the frayed strip under the hem, kept through the smoothing, the inside and the join.
+fray_attr = me.attributes.new("fray", "FLOAT", "POINT")
+for i in fray_ends:
+    fray_attr.data[i].value = 1.0
 obj = bpy.data.objects.new(NAME, me)
 bpy.context.scene.collection.objects.link(obj)
 import bmesh
@@ -466,6 +500,7 @@ def string(points, radius=0.32):
     bpy.context.scene.collection.objects.link(o)
     return o
 pieces = []
+cord_lines = []
 BOW = 0.95 if TROUSERS else 1.0
 if TROUSERS:
     # The cord runs round the waist over the band and comes out at the front to the knot.
@@ -485,6 +520,7 @@ for side in (1, -1):
     pieces.append(string(loop, 0.32 * (1.05 if TROUSERS else 1.0)))
     tail = [knot + Vector((side * (0.6 + 1.4 * s) + side * 0.6 * math.sin(3 * s), -0.4 - 0.25 * s, -9.0 * BOW * s)) for s in [i / 12 for i in range(13)]]
     pieces.append(string(tail, 0.32 * (1.05 if TROUSERS else 1.0)))
+    cord_lines += [loop, tail]
 knot_mesh = bpy.data.meshes.new("Knot")
 bmk = bmesh.new()
 bmesh.ops.create_uvsphere(bmk, u_segments=10, v_segments=6, radius=0.75 * (0.9 if TROUSERS else 1.0))
@@ -503,11 +539,13 @@ string_objs = [o for o in bpy.context.scene.objects if o.name.startswith("String
 string_count = 0
 for o in string_objs:
     string_count += len(o.data.vertices)
+# The braies' bow loops and ends are a section of their own, the game's cloth: the knot and the band stay as skinned.
+cord_mat = None if TROUSERS else bpy.data.materials.new(NAME + "Cord")
 bpy.ops.object.select_all(action="DESELECT")
 for o in string_objs:
     o.select_set(True)
     o.data.materials.clear()
-    o.data.materials.append(mat)
+    o.data.materials.append(cord_mat if cord_mat and o is not ko else mat)
     for poly in o.data.polygons:
         poly.use_smooth = True
     # The string is laid on the band as the weave lies: a strip of it along its length.
@@ -517,12 +555,164 @@ for o in string_objs:
         for li in poly.loop_indices:
             co = o.data.vertices[o.data.loops[li].vertex_index].co
             o.data.uv_layers[0].data[li].uv = (co.x * 0.2, co.z * 0.2)
+# What the cord's cloth is simulated on: a narrow strip down the middle of each loop and end, facing forward, which the
+# round cord drawn follows; a round cord simulated itself folds flat.
+if cord_mat:
+    proxy_mat = bpy.data.materials.new(NAME + "CordProxy")
+    pm = bpy.data.meshes.new("CordProxy")
+    bmp = bmesh.new()
+    for line in cord_lines:
+        prev = None
+        for i, p in enumerate(line):
+            t = (line[min(i + 1, len(line) - 1)] - line[max(i - 1, 0)]).normalized()
+            across = t.cross(Vector((0.0, -1.0, 0.0)))
+            if across.length < 1e-4:
+                across = Vector((1.0, 0.0, 0.0))
+            across.normalize()
+            pair = (bmp.verts.new(p - across * CORD_PROXY_CM * 0.5), bmp.verts.new(p + across * CORD_PROXY_CM * 0.5))
+            if prev:
+                bmp.faces.new((prev[0], prev[1], pair[1], pair[0]))
+            prev = pair
+    bmp.to_mesh(pm)
+    bmp.free()
+    pm.materials.append(proxy_mat)
+    po = bpy.data.objects.new("CordProxy", pm)
+    bpy.context.scene.collection.objects.link(po)
+    po.data.uv_layers.new(name="UVMap")
+    po.select_set(True)
+    string_objs.append(po)
 cloth_count = len(me.vertices)
 obj.select_set(True)
 bpy.context.view_layer.objects.active = obj
 bpy.ops.object.join()
 me = obj.data
 print("[braies] with the drawstring: %d points" % len(me.vertices))
+
+# ---- what the material reads of the cut, for the braies: the seams and where the cloth is worn, stained and bent.
+# Second UVs: how far each point lies from its nearest line of stitching (cm, signed, held at SEAM_REACH_CM) and how far
+# along that line it is (cm), so the stitches come out crisp and evenly spaced at any size the faces are.
+# Colour: red where it is worn pale (the seat, the hems, the inner thighs, the band's edge), green where it is stained
+# (sat on, and yellowed under the band at the front), blue where it bends into wrinkles (the crotch, the groin, under the
+# seat, under the band), alpha down the frayed strip under the hems.
+def hash3(x, y, z):
+    h = math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453
+    return h - math.floor(h)
+def value_noise(p, cell):
+    q = p / cell
+    x0, y0, z0 = math.floor(q.x), math.floor(q.y), math.floor(q.z)
+    tx, ty, tz = q.x - x0, q.y - y0, q.z - z0
+    tx, ty, tz = tx * tx * (3 - 2 * tx), ty * ty * (3 - 2 * ty), tz * tz * (3 - 2 * tz)
+    acc = 0.0
+    for dx in (0, 1):
+        for dy in (0, 1):
+            for dz in (0, 1):
+                w = (tx if dx else 1 - tx) * (ty if dy else 1 - ty) * (tz if dz else 1 - tz)
+                acc += w * hash3(x0 + dx, y0 + dy, z0 + dz)
+    return acc
+if not TROUSERS:
+    # Each leg's middle line, from the crotch down to the hem, to measure round the leg by.
+    leg_axis = {}
+    for half in (1, -1):
+        hem = hem_rows[half]
+        hz = sum(p.z for p in hem) / len(hem)
+        c_top = leg_hull(crotch_z - 0.5, half)[1]
+        c_hem = leg_hull(hz + 0.5, half)[1]
+        leg_axis[half] = (crotch_z - 0.5, c_top, hz + 0.5, c_hem)
+    def leg_of(p):
+        return 1 if (p.x - MID_X) * LEFT_SIGN > 0 else -1
+    def leg_centre(p, half):
+        z0, c0, z1, c1 = leg_axis[half]
+        s = min(max((p.z - z0) / (z1 - z0), 0.0), 1.2)
+        return c0 + (c1 - c0) * s
+    def leg_angle(p, half):
+        # Round the leg from its inside (0) by way of the front (+), in radians, and how far out from its middle.
+        c = leg_centre(p, half)
+        f = Vector((p.x - c.x, p.y - c.y))
+        inner = Vector((-LEFT_SIGN * half, 0.0))
+        front = Vector((0.0, -1.0))
+        return math.atan2(f.dot(front), f.dot(inner)), max(f.length, 1.0)
+    def hem_under(p, half):
+        # The hem's own height at this point's way round the leg.
+        a, _ = leg_angle(p, half)
+        best, bz = 1e9, p.z
+        for q in hem_rows[half]:
+            d = abs(math.remainder(leg_angle(q, half)[0] - a, 2 * math.pi))
+            if d < best:
+                best, bz = d, q.z
+        return bz
+    band_low = waist_z - BAND_CM
+    seat_c = seat_hull(crotch_z + 8.0)[1]
+    def seams_of(p):
+        # The nearest stitching: the casing under the band, the middle seam front and back and under the crotch, and on
+        # the legs the inside seam and the turned hem.
+        cands = []
+        ang_seat = math.atan2(p.x - seat_c.x, -(p.y - seat_c.y))
+        cands.append((p.z - (band_low - BAND_STITCH_CM), ang_seat * 17.0))
+        on_leg = p.z < crotch_z + 0.6 and abs(p.x - MID_X) > 1.2
+        if not on_leg:
+            # Along the middle seam: round from the front over the crotch to the back, by the angle about a point above it.
+            cands.append((p.x - MID_X, math.atan2(p.y - pelvis.y, crotch_z + 10.0 - p.z) * 12.0))
+        else:
+            half = leg_of(p)
+            a, r = leg_angle(p, half)
+            hem_cand = (p.z - (hem_under(p, half) + HEM_STITCH_CM), a * r)
+            # The fold and the frayed strip under it go by the hem alone: their threads hang along it.
+            if p.z < hem_under(p, half) + 0.2:
+                return max(min(hem_cand[0], SEAM_REACH_CM), -SEAM_REACH_CM), hem_cand[1]
+            cands.append((a * r, p.z))
+            cands.append(hem_cand)
+        d, along = min(cands, key=lambda e: abs(e[0]))
+        return max(min(d, SEAM_REACH_CM), -SEAM_REACH_CM), along
+    def looks_of(p):
+        back = max(min((p.y - pelvis.y) / 8.0, 1.0), 0.0)
+        front = max(min(-(p.y - pelvis.y) / 8.0, 1.0), 0.0)
+        across = p.x - MID_X
+        on_leg = p.z < crotch_z + 0.6 and abs(across) > 1.2
+        n1 = value_noise(p, 5.0)
+        n2 = value_noise(p + Vector((17.0, 3.0, 9.0)), 2.2)
+        # Worn: sat on, rubbed between the thighs, the hems and the band's edge.
+        wear = 0.85 * back * math.exp(-((p.z - (crotch_z + 5.0)) / 6.5) ** 2) * math.exp(-(across / 10.0) ** 2)
+        if on_leg:
+            half = leg_of(p)
+            a, r = leg_angle(p, half)
+            wear += 0.9 * math.exp(-max(p.z - hem_under(p, half), 0.0) / 2.2)
+            wear += 0.45 * math.exp(-(a / 0.9) ** 2) * math.exp(-((p.z - (crotch_z - 3.0)) / 4.0) ** 2)
+        wear += 0.5 * math.exp(-max(waist_z - p.z, 0.0) / 0.9)
+        wear *= 0.75 + 0.5 * n1
+        # Stained: earth where it is sat on, yellowed at the front under the band, and a few faint marks anywhere.
+        stain = 0.8 * back * math.exp(-((p.z - (crotch_z + 2.5)) / 4.5) ** 2) * math.exp(-(across / 8.0) ** 2)
+        stain += 0.45 * front * math.exp(-((p.z - (band_low - 5.0)) / 4.0) ** 2) * math.exp(-(across / 6.0) ** 2)
+        stain += 0.35 * front * math.exp(-((p.z - (crotch_z + 1.0)) / 3.0) ** 2) * math.exp(-(across / 5.0) ** 2)
+        stain = stain * (0.4 + 1.2 * n2) + 0.5 * max(value_noise(p + Vector((5.0, 11.0, 2.0)), 7.0) - 0.72, 0.0) / 0.28
+        # Bent: under the crotch, the groin's creases running down and in, under the seat and under the band.
+        bend = math.exp(-((p.z - crotch_z) / 3.0) ** 2) * math.exp(-(across / 7.0) ** 2)
+        groin = (p.z - crotch_z) - 0.9 * (abs(across) - 3.0)
+        bend += 0.8 * front * math.exp(-(groin / 2.5) ** 2) * (1.0 if crotch_z - 2.0 < p.z < crotch_z + 12.0 else 0.0)
+        bend += 0.7 * back * math.exp(-((p.z - (crotch_z + 0.5)) / 2.2) ** 2)
+        bend += 0.6 * math.exp(-max(band_low - p.z, 0.0) / 3.0) * (1.0 if p.z < band_low + 0.2 else 0.0)
+        bend *= 0.7 + 0.6 * n1
+        return min(max(wear, 0.0), 1.0), min(max(stain, 0.0), 1.0), min(max(bend, 0.0), 1.0)
+    seam_uv = me.uv_layers.new(name="Seams")
+    col = me.color_attributes.new("Look", "FLOAT_COLOR", "POINT")
+    fray_vals = me.attributes["fray"].data
+    point_seam, point_look = {}, {}
+    for v in me.vertices:
+        i = v.index
+        if i >= cloth_count:
+            point_seam[i] = (SEAM_REACH_CM, 0.0)
+            point_look[i] = (0.15, 0.0, 0.0)
+        else:
+            point_seam[i] = seams_of(v.co)
+            point_look[i] = looks_of(v.co)
+        w, s, b = point_look[i]
+        col.data[i].color = (w, s, b, fray_vals[i].value)
+    for loop in me.loops:
+        seam_uv.data[loop.index].uv = point_seam[loop.vertex_index]
+    me.color_attributes.active_color = col
+    looks = [point_look[i] for i in range(cloth_count)]
+    seam_near = sum(1 for i in range(cloth_count) if abs(point_seam[i][0]) < 0.6)
+    print("[braies] looks: worn %.2f, stained %.2f, bent %.2f on average; %d of %d points within 0.6 cm of a seam, %d frayed ends" % (
+        sum(l[0] for l in looks) / len(looks), sum(l[1] for l in looks) / len(looks), sum(l[2] for l in looks) / len(looks), seam_near, cloth_count, sum(1 for i in range(cloth_count) if fray_vals[i].value > 0.5)))
 
 # ---- weights: the skin's under each point, smoothed over the cloth; the drawstring on the pelvis alone.
 body_bm = bmesh.new()
@@ -640,7 +830,7 @@ bpy.context.view_layer.objects.active = arm_obj
 bpy.context.scene.unit_settings.system = "METRIC"
 bpy.context.scene.unit_settings.scale_length = 0.01
 out_fbx = os.path.join(OUTDIR, "SK_%s.fbx" % NAME)
-bpy.ops.export_scene.fbx(filepath=out_fbx, use_selection=True, object_types={"ARMATURE", "MESH"}, global_scale=1.0, apply_unit_scale=True, apply_scale_options="FBX_SCALE_NONE", axis_forward="-Y", axis_up="Z", bake_space_transform=False, use_mesh_modifiers=False, mesh_smooth_type="FACE", add_leaf_bones=False, primary_bone_axis="Y", secondary_bone_axis="X", use_armature_deform_only=False, armature_nodetype="NULL", bake_anim=False)
+bpy.ops.export_scene.fbx(filepath=out_fbx, use_selection=True, object_types={"ARMATURE", "MESH"}, global_scale=1.0, apply_unit_scale=True, apply_scale_options="FBX_SCALE_NONE", axis_forward="-Y", axis_up="Z", bake_space_transform=False, use_mesh_modifiers=False, mesh_smooth_type="FACE", add_leaf_bones=False, primary_bone_axis="Y", secondary_bone_axis="X", use_armature_deform_only=False, armature_nodetype="NULL", bake_anim=False, colors_type="LINEAR")
 print("[braies] wrote %s" % out_fbx)
 
 # ---- the linen: a plain weave of slubbed thread, the warp and the weft over and under each other.

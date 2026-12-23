@@ -52,7 +52,9 @@ namespace
 
 	// The shapes cloth worn on the man collides with, measured off his own skin: a capsule along each limb bone, and across
 	// the trunk a capsule lying side to side at each bone of the spine, which fills its width as well as its depth.
-	UPhysicsAsset* MakeClothBodies(const FString& PackagePath)
+	// Without the trunk (bTrunk false), the limbs' capsules alone: for a cord hanging in front of the trunk, which the
+	// trunk's broad capsules would reach out to and push through to the back.
+	UPhysicsAsset* MakeClothBodies(const FString& PackagePath, bool bTrunk = true)
 	{
 		USkeletalMesh* Body = LoadObject<USkeletalMesh>(nullptr, WornBodyPath);
 		if (!Body || !Body->GetImportedModel() || Body->GetImportedModel()->LODModels.IsEmpty())
@@ -180,6 +182,10 @@ namespace
 		};
 		for (const auto& Part : Trunk)
 		{
+			if (!bTrunk)
+			{
+				break;
+			}
 			const int32 Bone = Bones.FindBoneIndex(Part[0]);
 			const int32 Next = Bones.FindBoneIndex(Part[1]);
 			if (Bone == INDEX_NONE || Next == INDEX_NONE)
@@ -424,6 +430,148 @@ namespace
 		}
 		return UEditorLoadingAndSavingUtils::SavePackages(ToSave, false) ? 0 : 1;
 	}
+
+	// A drawstring's bow made cloth: the section of the given material slot (the loops and the hanging ends) is held where
+	// it comes out of the knot and let hang free of its skinned place the further along it is, so the ends swing as the
+	// body moves while the knot stays on the band.
+	int32 MakeCordCloth(const FString& MeshPath, const FString& SlotName, float HoldCm, float ReachCm, float FreeCm, float BendStiffness, float AnimDrive, float KernelCm)
+	{
+		USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, *MeshPath);
+		if (!Mesh || !Mesh->GetImportedModel() || Mesh->GetImportedModel()->LODModels.IsEmpty())
+		{
+			UE_LOG(LogAedirEditor, Error, TEXT("No skeletal mesh %s"), *MeshPath);
+			return 1;
+		}
+		UPhysicsAsset* ClothBodies = nullptr;
+		{
+			FScopedSkeletalMeshPostEditChange PostEdit(Mesh);
+			for (int32 Lod = 0; Lod < Mesh->GetImportedModel()->LODModels.Num(); ++Lod)
+			{
+				for (int32 Section = 0; Section < Mesh->GetImportedModel()->LODModels[Lod].Sections.Num(); ++Section)
+				{
+					FSkeletalMeshClothingSystemUtilities::RemoveClothingFromSection(Mesh, Lod, Section, nullptr);
+				}
+			}
+			for (int32 Index = Mesh->GetMeshClothingAssets().Num() - 1; Index >= 0; --Index)
+			{
+				Mesh->GetMeshClothingAssets().RemoveAt(Index);
+			}
+			const FSkeletalMeshLODModel& Lod0 = Mesh->GetImportedModel()->LODModels[0];
+			// The cord drawn, and the narrow strip down its middle it is simulated on (the slot's name with "Proxy"), taken out
+			// of what is drawn: a round cord simulated itself folds flat.
+			int32 CordSection = INDEX_NONE;
+			int32 ProxySection = INDEX_NONE;
+			for (int32 Section = 0; Section < Lod0.Sections.Num(); ++Section)
+			{
+				const TArray<FSkeletalMaterial>& Slots = Mesh->GetMaterials();
+				const FName Slot = Slots.IsValidIndex(Lod0.Sections[Section].MaterialIndex) ? Slots[Lod0.Sections[Section].MaterialIndex].MaterialSlotName : NAME_None;
+				CordSection = Slot == FName(*SlotName) ? Section : CordSection;
+				ProxySection = Slot == FName(*(SlotName + TEXT("Proxy"))) ? Section : ProxySection;
+			}
+			if (CordSection == INDEX_NONE)
+			{
+				UE_LOG(LogAedirEditor, Error, TEXT("%s has no section of the slot %s"), *MeshPath, *SlotName);
+				return 1;
+			}
+			// The knot: where the most of the cord's points crowd together, every loop and end starting there.
+			const int32 SimSection = ProxySection != INDEX_NONE ? ProxySection : CordSection;
+			const TArray<FSoftSkinVertex>& Points = Lod0.Sections[SimSection].SoftVertices;
+			int32 Crowded = 0;
+			FVector3f Knot = FVector3f::ZeroVector;
+			for (const FSoftSkinVertex& Point : Points)
+			{
+				int32 Near = 0;
+				FVector3f Sum = FVector3f::ZeroVector;
+				for (const FSoftSkinVertex& Other : Points)
+				{
+					if (FVector3f::DistSquared(Point.Position, Other.Position) < 1.f)
+					{
+						++Near;
+						Sum += Other.Position;
+					}
+				}
+				if (Near > Crowded)
+				{
+					Crowded = Near;
+					Knot = Sum / static_cast<float>(Near);
+				}
+			}
+			UE_LOG(LogAedirEditor, Display, TEXT("Cord section %d of %d, simulated on section %d: %d points, the knot at %s (%d points within a centimetre)"), CordSection, Lod0.Sections.Num(), SimSection, Points.Num(), *Knot.ToString(), Crowded);
+
+			FClothingSystemEditorInterfaceModule& ClothingEditor = FModuleManager::LoadModuleChecked<FClothingSystemEditorInterfaceModule>(TEXT("ClothingSystemEditorInterface"));
+			UClothingAssetFactoryBase* Factory = ClothingEditor.GetClothingAssetFactory();
+			FSkeletalMeshClothBuildParams Params;
+			Params.AssetName = FPaths::GetBaseFilename(MeshPath) + TEXT("_Cord");
+			Params.LodIndex = 0;
+			Params.SourceSection = SimSection;
+			Params.bRemoveFromMesh = SimSection != CordSection;
+			// What it collides with: the thighs it hangs between, not the trunk it hangs in front of.
+			ClothBodies = MakeClothBodies(FPackageName::GetLongPackagePath(Mesh->GetPackage()->GetName()) / (TEXT("PA_") + FPaths::GetBaseFilename(MeshPath) + TEXT("_Cord")), false);
+			Params.PhysicsAsset = ClothBodies ? TSoftObjectPtr<UPhysicsAsset>(ClothBodies) : TSoftObjectPtr<UPhysicsAsset>(FSoftObjectPath(ImportBodyPhysicsPath));
+			UClothingAssetCommon* Cloth = Cast<UClothingAssetCommon>(Factory ? Factory->CreateFromSkeletalMesh(Mesh, Params) : nullptr);
+			if (!Cloth || Cloth->LodData.IsEmpty())
+			{
+				UE_LOG(LogAedirEditor, Error, TEXT("Could not make cloth of %s"), *MeshPath);
+				return 1;
+			}
+			Mesh->AddClothingAsset(Cloth);
+			FClothLODDataCommon& ClothLod = Cloth->LodData[0];
+			FClothPhysicalMeshData& Physical = ClothLod.PhysicalMeshData;
+			FPointWeightMap* Mask = ClothLod.PointWeightMaps.FindByPredicate([](const FPointWeightMap& Map) { return Map.CurrentTarget == static_cast<uint8>(EWeightMapTargetCommon::MaxDistance); });
+			if (!Mask)
+			{
+				Mask = &ClothLod.PointWeightMaps.AddDefaulted_GetRef();
+			}
+			Mask->Initialize(Physical.Vertices.Num());
+			Mask->CurrentTarget = static_cast<uint8>(EWeightMapTargetCommon::MaxDistance);
+			Mask->bEnabled = true;
+			int32 Loose = 0;
+			float Most = 0.f;
+			for (int32 Point = 0; Point < Physical.Vertices.Num(); ++Point)
+			{
+				// Held within HoldCm of the knot, then freer the further along, FreeCm at ReachCm and beyond.
+				const float Along = FMath::Clamp((FVector3f::Dist(Physical.Vertices[Point], Knot) - HoldCm) / FMath::Max(ReachCm - HoldCm, 0.1f), 0.f, 1.f);
+				Mask->Values[Point] = FMath::Pow(Along, 1.3f) * FreeCm;
+				Loose += Mask->Values[Point] > 0.f ? 1 : 0;
+				Most = FMath::Max(Most, Mask->Values[Point]);
+			}
+			Cloth->ApplyParameterMasks();
+			UE_LOG(LogAedirEditor, Display, TEXT("The cord lets %d of %d points move, up to %.1f cm"), Loose, Physical.Vertices.Num(), Most);
+			// A twisted linen cord: it does not stretch, bends without buckling, swings freely and settles soon.
+			for (const TPair<FName, TObjectPtr<UClothConfigBase>>& Config : Cloth->ClothConfigs)
+			{
+				if (UChaosClothConfig* Chaos = Cast<UChaosClothConfig>(Config.Value))
+				{
+					Chaos->EdgeStiffnessWeighted = { 1.f, 1.f };
+					Chaos->BendingStiffnessWeighted = { BendStiffness, BendStiffness };
+					Chaos->DampingCoefficient = ClothDamping;
+					Chaos->AnimDriveStiffness = { AnimDrive, AnimDrive };
+					Chaos->AnimDriveDamping = { AnimDrive * 2.f, AnimDrive * 2.f };
+					Chaos->LinearVelocityScale = FVector(ClothVelocityScale);
+					Chaos->AngularVelocityScale = ClothVelocityScale;
+					Chaos->CollisionThickness = 0.3f;
+					Chaos->bUseCCD = true;
+				}
+			}
+			// The round cord follows its flat strip through several of the strip's triangles at once, so a twist of the strip
+			// does not crush the cord flat.
+			ClothLod.bUseMultipleInfluences = true;
+			ClothLod.SkinningKernelRadius = KernelCm;
+			FString Error;
+			if (!FSkeletalMeshClothingSystemUtilities::AssignClothingToSection(Mesh, Cloth, 0, CordSection, 0, &Error))
+			{
+				UE_LOG(LogAedirEditor, Error, TEXT("Could not put the cloth on %s: %s"), *MeshPath, *Error);
+				return 1;
+			}
+			UE_LOG(LogAedirEditor, Display, TEXT("Made %s cord cloth: %d points, %d of them loose"), *MeshPath, Physical.Vertices.Num(), Loose);
+		}
+		TArray<UPackage*> ToSave = { Mesh->GetPackage() };
+		if (ClothBodies)
+		{
+			ToSave.Add(ClothBodies->GetPackage());
+		}
+		return UEditorLoadingAndSavingUtils::SavePackages(ToSave, false) ? 0 : 1;
+	}
 }
 
 UAedirImportModelsCommandlet::UAedirImportModelsCommandlet()
@@ -515,6 +663,23 @@ int32 UAedirImportModelsCommandlet::Main(const FString& Params)
 		FParse::Value(*Params, TEXT("BackRadius="), BackRadius);
 		FParse::Value(*Params, TEXT("BackDistance="), BackDistance);
 		return MakeCloth(ClothMesh, Pin, TorsoFrom, Base, Torso, SleeveFrom, Sleeve, Bend, Drive, BackRadius, BackDistance);
+	}
+
+	// -CordCloth=<skeletal mesh path> [-Slot=MedievalBraiesCord -Hold=0.9 -Reach=9 -Free=6 -Bend=0.6 -Drive=0.05 -Kernel=1.5]: the section
+	// of that material slot made cloth, held within Hold cm of the knot, free up to Free cm at Reach cm along and beyond.
+	FString CordMesh;
+	if (FParse::Value(*Params, TEXT("CordCloth="), CordMesh))
+	{
+		FString Slot = TEXT("MedievalBraiesCord");
+		float Hold = 0.9f, Reach = 9.f, Free = 6.f, Bend = 0.6f, Drive = 0.05f, Kernel = 1.5f;
+		FParse::Value(*Params, TEXT("Slot="), Slot);
+		FParse::Value(*Params, TEXT("Hold="), Hold);
+		FParse::Value(*Params, TEXT("Reach="), Reach);
+		FParse::Value(*Params, TEXT("Free="), Free);
+		FParse::Value(*Params, TEXT("Bend="), Bend);
+		FParse::Value(*Params, TEXT("Drive="), Drive);
+		FParse::Value(*Params, TEXT("Kernel="), Kernel);
+		return MakeCordCloth(CordMesh, Slot, Hold, Reach, Free, Bend, Drive, Kernel);
 	}
 
 	FString Source;

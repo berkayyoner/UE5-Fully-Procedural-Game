@@ -19,6 +19,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Graphics/AedirScannedMaterial.h"
+#include "Items/AedirCatalogItem.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -30,12 +31,15 @@
 #include "Wounds/AedirWoundComponent.h"
 
 static TAutoConsoleVariable<int32> CVarAedirBraies(TEXT("aedir.Braies"), 1, TEXT("Every body wears its linen braies under all else (1), or goes bare under it (0), to look at the body itself."));
+static TAutoConsoleVariable<int32> CVarAedirCordLog(TEXT("aedir.CordLog"), 0, TEXT("Log where the player's braies cord hangs as simulated, ten times a second (1), or not (0)."));
+static TAutoConsoleVariable<int32> CVarAedirLinenDebug(TEXT("aedir.LinenDebug"), 0, TEXT("The braies show what their linen reads of the cut instead of the cloth: 1 worn (red), stained (green) and bent (blue); 2 the seams, the stitches and the frayed strip."));
 static TAutoConsoleVariable<int32> CVarAedirClutchArmPass(TEXT("aedir.ClutchArmPass"), 1, TEXT("While a hand holds a wound, the body's arms and its own weapon pass each other (1), or push each other (0)."));
 static TAutoConsoleVariable<int32> CVarAedirSelfCollision(TEXT("aedir.SelfCollision"), 1, TEXT("Whether a body stands against its own weapon and its arms against its trunk (1), or passes through them (0)."));
 
 namespace
 {
 	const TCHAR* const AedirBraiesPath = TEXT("/Game/Megascans/3D_Assets/MedievalBraies/SK_MedievalBraies.SK_MedievalBraies");
+	const TCHAR* const AedirLinenPath = TEXT("/Game/Aedir/Cloth/M_AedirLinen.M_AedirLinen");
 	const TCHAR* const AedirManBodyPath = TEXT("/Game/Aedir/Characters/MetaHuman/Build/MHC_AedirMan/Body/SKM_MHC_AedirMan_BodyMesh.SKM_MHC_AedirMan_BodyMesh");
 	const TCHAR* const AedirManFaceAnimPath = TEXT("/Game/Aedir/Characters/MetaHuman/Common/Face/ABP_Face.ABP_Face_C");
 	const TCHAR* const AedirManFacePath = TEXT("/Game/Aedir/Characters/MetaHuman/Build/MHC_AedirMan/Face/SKM_MHC_AedirMan_FaceMesh.SKM_MHC_AedirMan_FaceMesh");
@@ -263,8 +267,11 @@ void AAedirCreature::BeginPlay()
 		Braies->RegisterComponent();
 		Braies->SetLeaderPoseComponent(GetMesh());
 		Braies->bUseAttachParentBound = true;
-		AedirScannedMaterial::Apply(Braies, TEXT("MedievalBraies"));
+		// The bow's cord is cloth, simulated with the clothes' cloth.
+		Braies->bDisableClothSimulation = !AAedirCatalogItem::IsClothOn();
+		ApplyBraiesLook();
 		GetWorldTimerManager().SetTimer(BraiesTimer, this, &AAedirCreature::UpdateBraies, 0.25f, true, 0.f);
+		GetWorldTimerManager().SetTimer(BraiesCordTimer, this, &AAedirCreature::LogBraiesCord, 0.1f, true);
 	}
 
 	ApplyAppearance();
@@ -281,12 +288,84 @@ void AAedirCreature::UpdateBraies()
 	{
 		return;
 	}
+	// The linen's debug view follows its console variable.
+	if (UMaterialInstanceDynamic* Look = Cast<UMaterialInstanceDynamic>(Braies->GetMaterial(0)))
+	{
+		Look->SetScalarParameterValue(TEXT("DebugLook"), static_cast<float>(CVarAedirLinenDebug.GetValueOnGameThread()));
+	}
 	const bool bShown = CVarAedirBraies.GetValueOnGameThread() != 0 && !Interaction->GetArmorAt(TEXT("thigh_l"), GetMesh()->GetBoneLocation(TEXT("thigh_l")), EAedirDamageType::Blunt).bCovered;
 	if (Braies->IsVisible() != bShown)
 	{
 		Braies->SetVisibility(bShown);
 		UE_LOG(LogAedir, Verbose, TEXT("[Braies] %s's braies %s"), *GetName(), bShown ? TEXT("show") : TEXT("are under what is worn"));
 	}
+}
+
+void AAedirCreature::ApplyBraiesLook()
+{
+	UMaterialInterface* Linen = LoadObject<UMaterialInterface>(nullptr, AedirLinenPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!Braies)
+	{
+		return;
+	}
+	if (!Linen)
+	{
+		// A build without the linen wears the braies' own drawn weave.
+		AedirScannedMaterial::Apply(Braies, TEXT("MedievalBraies"));
+		return;
+	}
+	UMaterialInstanceDynamic* Look = UMaterialInstanceDynamic::Create(Linen, Braies);
+	Look->SetVectorParameterValue(TEXT("Tint"), BraiesTint);
+	Look->SetScalarParameterValue(TEXT("WeaveCm"), BraiesWeaveCm);
+	Look->SetScalarParameterValue(TEXT("WeaveContrast"), BraiesWeaveContrast);
+	Look->SetScalarParameterValue(TEXT("WearAmount"), BraiesWear);
+	Look->SetScalarParameterValue(TEXT("StainAmount"), BraiesStain);
+	Look->SetScalarParameterValue(TEXT("Fuzz"), BraiesFuzz);
+	Look->SetScalarParameterValue(TEXT("FrayAmount"), BraiesFray);
+	Look->SetScalarParameterValue(TEXT("DebugLook"), static_cast<float>(CVarAedirLinenDebug.GetValueOnGameThread()));
+	for (int32 Slot = 0; Slot < FMath::Max(Braies->GetNumMaterials(), 1); ++Slot)
+	{
+		Braies->SetMaterial(Slot, Look);
+	}
+}
+
+void AAedirCreature::LogBraiesCord()
+{
+	if (CVarAedirCordLog.GetValueOnGameThread() == 0 || !Braies || !GetMesh() || !IsPlayerControlled())
+	{
+		return;
+	}
+	// The cord's points as simulated, in the pelvis' own frame (x along the spine, the others across and through it): the
+	// end hanging lowest, and the middle of them all; their change from line to line is the swing.
+	const TMap<int32, FClothSimulData>& Sim = Braies->GetCurrentClothingData_GameThread();
+	const FTransform Pelvis = GetMesh()->GetSocketTransform(TEXT("pelvis"));
+	int32 Points = 0;
+	FVector Mean = FVector::ZeroVector;
+	FVector Lowest = FVector::ZeroVector;
+	float LowestZ = TNumericLimits<float>::Max();
+	for (const TPair<int32, FClothSimulData>& Entry : Sim)
+	{
+		// The simulation's points lie in its own space, which its transform takes to the world.
+		for (const FVector3f& At : Entry.Value.Positions)
+		{
+			const FVector World = Entry.Value.Transform.TransformPosition((FVector)At);
+			Mean += World;
+			++Points;
+			if (World.Z < LowestZ)
+			{
+				LowestZ = World.Z;
+				Lowest = World;
+			}
+		}
+	}
+	if (Points == 0)
+	{
+		UE_LOG(LogAedir, Display, TEXT("[Cord] no cord simulated (cloth disabled %d, simulation %d)"), Braies->bDisableClothSimulation ? 1 : 0, Braies->GetClothingSimulation() ? 1 : 0);
+		return;
+	}
+	Mean /= Points;
+	UE_LOG(LogAedir, Display, TEXT("[Cord] t %.2f points %d end %s middle %s speed %.0f yaw %.1f"), GetWorld()->GetTimeSeconds(), Points,
+		*Pelvis.InverseTransformPosition(Lowest).ToCompactString(), *Pelvis.InverseTransformPosition(Mean).ToCompactString(), GetVelocity().Size2D(), GetActorRotation().Yaw);
 }
 
 void AAedirCreature::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
