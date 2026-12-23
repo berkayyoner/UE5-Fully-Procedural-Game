@@ -685,13 +685,8 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	else if (Command == TEXT("BloodCount"))
 	{
 		// BloodCount: how many drops of blood are in the world now.
-		int32 Count = 0;
-		for (TActorIterator<AAedirBloodDrop> It(Player->GetWorld()); It; ++It)
-		{
-			Count += It->IsParked() ? 0 : 1;
-		}
 		const UAedirBloodSubsystem* Blood = Player->GetWorld()->GetSubsystem<UAedirBloodSubsystem>();
-		UE_LOG(LogAedir, Display, TEXT("[Dev] BloodCount %d drops flying, %d marks on the ground"), Count, Blood ? Blood->GetSplatCount() : 0);
+		UE_LOG(LogAedir, Display, TEXT("[Dev] BloodCount %d drops flying, %d marks on the ground"), Blood ? Blood->GetFlyingCount() : 0, Blood ? Blood->GetSplatCount() : 0);
 	}
 	else if (Command == TEXT("SeverMe"))
 	{
@@ -1680,9 +1675,13 @@ void UAedirDevTools::BloodTest(AAedirPlayerCharacter* Player, const FString& Arg
 	const FVector Location = Player->GetActorLocation() + Forward * 60.f + FVector(0.f, 0.f, 40.f);
 	const float Severity = Tokens.IsValidIndex(1) ? FMath::Clamp(FCString::Atof(*Tokens[1]), 0.f, 1.f) : 0.9f;
 	Blood->SpawnSpray(Location, Forward, Severity, EAedirWoundType::Cut, Forward);
-	// Where it was asked for, and which way, to see the spray against.
-	DrawDebugSphere(World, Location, 1.5f, 8, FColor::Green, false, 6.f);
-	DrawDebugLine(World, Location, Location + Forward * 30.f, FColor::Cyan, false, 6.f, 0, 0.5f);
+	// Where it was asked for, and which way, to see the spray against: only with aedir.BloodLog, so shots of the blood stay clean.
+	static const IConsoleVariable* BloodLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.BloodLog"));
+	if (BloodLog && BloodLog->GetInt() != 0)
+	{
+		DrawDebugSphere(World, Location, 1.5f, 8, FColor::Green, false, 6.f);
+		DrawDebugLine(World, Location, Location + Forward * 30.f, FColor::Cyan, false, 6.f, 0, 0.5f);
+	}
 	DevToolsReport(FString::Printf(TEXT("Blood spray spawned in front of the player at %s, at %.2f of the full speed"), *Location.ToCompactString(), Blood->SpraySpeedShare));
 }
 

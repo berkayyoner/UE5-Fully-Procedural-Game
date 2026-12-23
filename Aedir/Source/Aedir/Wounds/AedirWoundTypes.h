@@ -69,6 +69,10 @@ struct AEDIR_API FAedirWound
 	UPROPERTY()
 	uint8 Deep255 = 0;
 
+	// A bruise's radius on the skin in millimetres: as wide as what struck touched it.
+	UPROPERTY()
+	uint8 BruiseMm = 0;
+
 	// Server world time the bone was laid bare, kept by the server alone.
 	double BaredTime = 0.0;
 

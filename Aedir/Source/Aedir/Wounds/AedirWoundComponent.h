@@ -69,9 +69,14 @@ public:
 	UPROPERTY(ReplicatedUsing=OnRep_Wounds, VisibleAnywhere, Category="Aedir|Wounds")
 	TArray<FAedirWound> ActiveWounds;
 
-	// How opaque a bruise is against the material's own measure: more, and less skin shows through it.
+	// How dark a bruise is against the material's own measure: more, and less of the skin's own colour shows through it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds", meta=(ClampMin="0"))
-	float BruiseOpacityScale = 1.5f;
+	float BruiseOpacityScale = 1.f;
+
+	// How strongly a bruise shows, from the slightest that shows at all to the worst (0 to 1, before BruiseOpacityScale): a
+	// bruise only forms past a real blow, so even the slightest is plainly seen.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds")
+	FVector2D BruiseStrengthMinMax = FVector2D(0.5f, 1.f);
 
 	// The spray goes this share the way the blow went and the rest off the skin; going into the body, it comes out of the
 	// far side, looked for this far through it.
@@ -151,12 +156,32 @@ public:
 	UPROPERTY(EditAnywhere, Category="Aedir|Wounds|Blunt")
 	float FaceBluntShare = 2.2f;
 
-	// A bruise on the skin is this wide (its radius, in cm) from the lightest blow to the hardest.
-	UPROPERTY(EditAnywhere, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0.5"))
-	float BruiseRadiusMinCm = 4.f;
+	// A bruise is as wide as what struck touched the skin (its radius, in cm): a fist's knuckles; a kick, a fall or the
+	// ground (nothing told what struck); a weapon by its weight, from the lightest to the heaviest of BruiseWeaponMassMinMaxKg.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0.3"))
+	float BruiseFistRadiusCm = 2.2f;
 
-	UPROPERTY(EditAnywhere, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0.5"))
-	float BruiseRadiusMaxCm = 10.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0.3"))
+	float BruiseBodyRadiusCm = 3.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt")
+	FVector2D BruiseWeaponRadiusMinMaxCm = FVector2D(2.2f, 5.5f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt")
+	FVector2D BruiseWeaponMassMinMaxKg = FVector2D(0.8f, 4.f);
+
+	// Another blow within this share of a bruise's radius of it lands on the same bruise: it darkens it and does not spread
+	// it. Each blow darkens it by its own counted energy against BluntDarkestJoules.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0"))
+	float BruiseSameSpotShare = 1.5f;
+
+	// A bruise's colour with time (game hours and days): fresh reddish purple, deep purple-blue by BruiseDarkenGameHours,
+	// then greenish yellow, fading out over BruiseFadeGameDays more.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0.01"))
+	float BruiseDarkenGameHours = 3.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0.01"))
+	float BruiseFadeGameDays = 2.f;
 
 	// How far round a cut its blood is smeared on the skin, from the slightest to the worst (in cm), and round a stab.
 	UPROPERTY(EditAnywhere, Category="Aedir|Wounds")
@@ -193,7 +218,7 @@ public:
 	float BoneCutLeastSeverity = 0.45f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="1"))
-	float MuscleGapeShare = 0.7f;
+	float MuscleGapeShare = 0.85f;
 
 	// A bone gives only where skin and muscle are cut away over it, to another blow straight on it: within this of the bare
 	// place (cm), this long after it was laid bare, while it has not healed past this share.
@@ -226,9 +251,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
 	FVector2D StabHalfWidthMinMaxCm = FVector2D(0.3f, 0.8f);
 
-	// A limb cut off at a joint shows its bone standing this far out of the flesh, on the body and on the piece.
+	// A cut into the muscle gapes wider the deeper it goes, as the cut muscle draws back: this many times its width when it
+	// reaches the bone, so the open muscle shows between the lips.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="1", ClampMax="3"))
+	float DeepCutWideScale = 1.5f;
+
+	// A limb cut off at a joint shows its bone cut with the flesh, standing only this far out of it, on the body and on the
+	// piece.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="5", Units="cm"))
-	float BoneProudCm = 0.9f;
+	float BoneProudCm = 0.25f;
 
 	// How the edge that opens the next wound goes and lies: the cut runs where its sweep meets the skin, and goes as deep as
 	// its level (as GetCutLevel has it) and its speed (Motion against the body) take it. Taken by that wound.
@@ -336,6 +367,10 @@ public:
 	static float GetHealSeconds(EAedirWoundType Type, float Severity);
 	static float ComputeBleedRate(EAedirWoundType Type, float Severity, float AgeSeconds);
 	static float ComputeAge01(EAedirWoundType Type, float Severity, float AgeSeconds);
+	// How a bruise of this age (s) looks: 0 fresh, 1 at its darkest, 2 turned yellow, and how much of it is left (1 to 0).
+	float GetBruiseStage(float AgeSeconds, float& Left) const;
+	// How long a bruise lasts, in seconds.
+	float GetBruiseLifeSeconds() const;
 
 	// Server only. Returns true when a wound was opened or merged into an existing one. A blunt blow only wears the place:
 	// see the blunt settings. SpeedCmPerSec is how fast it came, below 0 when not known (then as fast as a hard blow).

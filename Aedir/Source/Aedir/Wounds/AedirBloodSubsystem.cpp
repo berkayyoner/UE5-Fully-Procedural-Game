@@ -5,42 +5,40 @@
 #include "Wounds/AedirHitchLog.h"
 #include "Components/DecalComponent.h"
 #include "Components/SkeletalMeshComponent.h"
-#include "Components/StaticMeshComponent.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/AssetManager.h"
 #include "Engine/HitResult.h"
 #include "Engine/StreamableManager.h"
-#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Math/RotationMatrix.h"
 #include "ProceduralMeshComponent.h"
-#include "UObject/ConstructorHelpers.h"
 #include "UObject/SoftObjectPath.h"
+#include "Weather/AedirWeatherManager.h"
 
 namespace
 {
-	// Drops of blood are a few millimetres across: each flying drop is under a centimetre.
-	// A drop of the burst is drawn this much longer along its way for each cm/s it goes at.
-	constexpr float AedirBurstStretchPerCmPerSecond = 0.012f;
-	constexpr float BloodDropScale = 0.0055f;
-	constexpr float BloodDropLifeSpan = 4.f;
 	constexpr float BloodDropStartOutCm = 6.f;
-	constexpr float BloodDropLinearDamping = 0.05f;
 	constexpr float BloodCutSpeedMin = 280.f;
 	constexpr float BloodCutSpeedMax = 900.f;
 	constexpr float BloodPunctureSpeedMin = 60.f;
 	constexpr float BloodPunctureSpeedMax = 180.f;
 	constexpr float BloodSeverityMinSpeedScale = 0.6f;
-	constexpr float BloodSplatDepth = 6.f;
-	constexpr float BloodSplatRadiusPerScale = 8.f;
-	constexpr float BloodSplatMinScale = 0.05f;
+	// Large drops leave a little slower than the rest of a spray.
+	constexpr float BloodLargeDropSpeedShare = 0.8f;
+	// How far a stain reaches either way off the ground (cm): no further than the ground's own unevenness, so it does not
+	// paint a hand or a cut-off piece lying near it in flat red.
+	constexpr float BloodSplatDepth = 1.5f;
+	constexpr float BloodSplatMinRadiusCm = 0.4f;
 	constexpr float BloodSplatFadeStartFraction = 0.9f;
 	constexpr float BloodSplatFadeDurationFraction = 0.1f;
-	// A drop that lands leaves a spot a few centimetres across, not a hand-sized splash.
-	constexpr float BloodDropHitSplatScale = 0.24f;
+	// A drop's eight-sided shape: its front, its tail and four round its middle, and the faces between them.
+	constexpr int32 BloodDropCorners = 6;
+	constexpr int32 BloodDropFaces[24] = { 0, 4, 2, 0, 3, 4, 0, 5, 3, 0, 2, 5, 1, 2, 4, 1, 4, 3, 1, 3, 5, 1, 5, 2 };
+	// The round middle of a drop lies this share of its radius ahead of its centre: round in front, drawn out behind.
+	constexpr float BloodDropMiddleAhead = 0.2f;
 
 	struct FBloodMaterialSlot
 	{
@@ -74,7 +72,7 @@ namespace
 		}
 
 		Slot.bMissing = true;
-		UE_LOG(LogAedir, Warning, TEXT("Blood material %s is missing, blood splats are skipped"), *Slot.Soft.ToSoftObjectPath().ToString());
+		UE_LOG(LogAedir, Warning, TEXT("Blood material %s is missing, that blood is not drawn"), *Slot.Soft.ToSoftObjectPath().ToString());
 		return nullptr;
 	}
 
@@ -86,7 +84,13 @@ namespace
 
 	FBloodMaterialSlot& BloodDropSlot()
 	{
-		static FBloodMaterialSlot Slot(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+		static FBloodMaterialSlot Slot(TEXT("/Game/Aedir/Materials/M_BloodDrop.M_BloodDrop"));
+		return Slot;
+	}
+
+	FBloodMaterialSlot& BloodMistSlot()
+	{
+		static FBloodMaterialSlot Slot(TEXT("/Game/Aedir/Materials/M_BloodMist.M_BloodMist"));
 		return Slot;
 	}
 
@@ -94,192 +98,99 @@ namespace
 	{
 		return World && World->GetNetMode() != NM_DedicatedServer;
 	}
+
+	TAutoConsoleVariable<int32> CVarAedirBloodLog(TEXT("aedir.BloodLog"), 0, TEXT("Log each blood stain as it lands: how big, how it came in and how far it is drawn out (1)."));
 }
 
-AAedirBloodDrop::AAedirBloodDrop()
+AAedirBloodFlight::AAedirBloodFlight()
 {
 	PrimaryActorTick.bCanEverTick = false;
-
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereMesh(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
-
-	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
-	RootComponent = Mesh;
-
-	if (SphereMesh.Succeeded())
-	{
-		Mesh->SetStaticMesh(SphereMesh.Object);
-	}
-
-	Mesh->SetRelativeScale3D(FVector(BloodDropScale));
-	Mesh->SetCastShadow(false);
-	Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-	// A drop is of a kind nothing else blocks, not even another drop: as world-dynamic they struck each other leaving the
-	// wound and all burst in the air within a few hundredths of a second, so no spray was ever seen.
-	Mesh->SetCollisionObjectType(ECC_Destructible);
-	Mesh->SetCollisionResponseToAllChannels(ECR_Ignore);
-	Mesh->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
-	Mesh->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Block);
-	// So small and so fast, a drop stepped through the ground between two frames and never left a mark: it is swept.
-	Mesh->BodyInstance.bUseCCD = true;
-	Mesh->SetSimulatePhysics(true);
-	Mesh->SetEnableGravity(true);
-	Mesh->SetLinearDamping(BloodDropLinearDamping);
-	Mesh->SetNotifyRigidBodyCollision(true);
-	Mesh->OnComponentHit.AddDynamic(this, &AAedirBloodDrop::OnDropHit);
-}
-
-void AAedirBloodDrop::Launch(const FVector& Location, const FVector& Velocity, UMaterialInterface* Material, float Size)
-{
-	SizeShare = FMath::Clamp(Size, 0.05f, 1.f);
-	bSplatted = false;
-	bParked = false;
-	SetActorLocationAndRotation(Location, FRotator::ZeroRotator, false, nullptr, ETeleportType::ResetPhysics);
-	Mesh->SetRelativeScale3D(FVector(BloodDropScale * SizeShare));
-	if (Material && Mesh->GetMaterial(0) != Material)
-	{
-		Mesh->SetMaterial(0, Material);
-	}
-	SetActorHiddenInGame(false);
-	Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-	Mesh->SetSimulatePhysics(true);
-	Mesh->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
-	Mesh->SetPhysicsLinearVelocity(Velocity);
-	SetLifeSpan(BloodDropLifeSpan);
-	LaunchedFrom = GetActorLocation();
-}
-
-void AAedirBloodDrop::Park()
-{
-	bParked = true;
-	bSplatted = true;
-	Mesh->SetSimulatePhysics(false);
-	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	SetActorHiddenInGame(true);
-	SetLifeSpan(0.f);
-}
-
-void AAedirBloodDrop::LifeSpanExpired()
-{
-	// Its time up before it landed: put away, as one that landed is.
-	if (UAedirBloodSubsystem* Blood = GetWorld() ? GetWorld()->GetSubsystem<UAedirBloodSubsystem>() : nullptr)
-	{
-		Blood->ReturnDrop(this);
-		return;
-	}
-	Super::LifeSpanExpired();
-}
-
-void AAedirBloodDrop::OnDropHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComponent, FVector NormalImpulse, const FHitResult& Hit)
-{
-	AEDIR_HITCH_SCOPE("DropHit");
-	if (bSplatted)
-	{
-		return;
-	}
-
-	bSplatted = true;
-	UE_LOG(LogAedir, Verbose, TEXT("[Blood] drop hit %s after %.2f s at %s, %.0f cm out along the ground from %s"), *GetNameSafe(OtherActor), GetGameTimeSinceCreation(), *Hit.ImpactPoint.ToCompactString(), FVector::Dist2D(LaunchedFrom, Hit.ImpactPoint), *LaunchedFrom.ToCompactString());
-
-	UAedirBloodSubsystem* Blood = GetWorld() ? GetWorld()->GetSubsystem<UAedirBloodSubsystem>() : nullptr;
-	if (!Blood)
-	{
-		Destroy();
-		return;
-	}
-	Blood->SpawnSplat(Hit.ImpactPoint, Hit.ImpactNormal, BloodDropHitSplatScale * SizeShare);
-	Blood->ReturnDrop(this);
-}
-
-AAedirBloodBurst::AAedirBloodBurst()
-{
-	PrimaryActorTick.bCanEverTick = true;
 	Mesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Mesh"));
 	RootComponent = Mesh;
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetCastShadow(false);
+	Mesh->bUseAsyncCooking = false;
 }
 
-void AAedirBloodBurst::Throw(TArray<FAedirBurstDrop>&& Thrown, UMaterialInterface* Material)
+void AAedirBloodFlight::Draw(const TArray<FAedirFlyingDrop>& Drops, UMaterialInterface* DropLook, UMaterialInterface* MistLook, float StretchSeconds, float TailShare, float MostStretch)
 {
-	AEDIR_HITCH_SCOPE("BurstThrow");
-	Drops = MoveTemp(Thrown);
-	Build(true);
-	if (Material)
+	AEDIR_HITCH_SCOPE("DropDraw");
+	for (int32 Section = 0; Section < 2; ++Section)
 	{
-		Mesh->SetMaterial(0, Material);
-	}
-}
-
-void AAedirBloodBurst::Tick(float DeltaSeconds)
-{
-	AEDIR_HITCH_SCOPE("BurstTick");
-	Super::Tick(DeltaSeconds);
-	const FVector Gravity(0.f, 0.f, GetWorld() ? GetWorld()->GetGravityZ() : -980.f);
-	bool bAny = false;
-	for (FAedirBurstDrop& Drop : Drops)
-	{
-		Drop.Age += DeltaSeconds;
-		// One yet to leave.
-		if (Drop.Age < 0.f)
+		const bool bMist = Section == 1;
+		int32 Count = 0;
+		const FAedirFlyingDrop* First = nullptr;
+		for (const FAedirFlyingDrop& Drop : Drops)
 		{
-			bAny = true;
-			continue;
-		}
-		Drop.Velocity += Gravity * DeltaSeconds;
-		Drop.At += Drop.Velocity * DeltaSeconds;
-		bAny |= Drop.Age < Drop.Life;
-	}
-	if (!bAny)
-	{
-		Destroy();
-		return;
-	}
-	Build(false);
-}
-
-void AAedirBloodBurst::Build(bool bFirst)
-{
-	// Each drop a small eight-sided stone, drawn out the way it goes, shrinking away as its time runs out.
-	TArray<FVector> Vertices;
-	TArray<FVector> Normals;
-	TArray<int32> Triangles;
-	Vertices.Reserve(Drops.Num() * 6);
-	Normals.Reserve(Drops.Num() * 6);
-	for (const FAedirBurstDrop& Drop : Drops)
-	{
-		const int32 First = Vertices.Num();
-		const float Left = Drop.Age < 0.f ? 0.f : FMath::Clamp(1.f - Drop.Age / FMath::Max(Drop.Life, KINDA_SMALL_NUMBER), 0.f, 1.f);
-		const float Radius = Drop.Radius * FMath::Sqrt(Left);
-		const FMatrix Frame = FRotationMatrix::MakeFromX(Drop.Velocity.IsNearlyZero() ? FVector::UpVector : Drop.Velocity);
-		const float Stretch = 1.f + static_cast<float>(Drop.Velocity.Size()) * AedirBurstStretchPerCmPerSecond;
-		const FVector X = Frame.GetUnitAxis(EAxis::X);
-		const FVector Y = Frame.GetUnitAxis(EAxis::Y);
-		const FVector Z = Frame.GetUnitAxis(EAxis::Z);
-		for (const FVector& Way : { X, -X, Y, -Y, Z, -Z })
-		{
-			const bool bAlong = Vertices.Num() - First < 2;
-			Vertices.Add(Drop.At + Way * (Radius * (bAlong ? Stretch : 1.f)));
-			Normals.Add(Way);
-		}
-		if (bFirst)
-		{
-			static const int32 Faces[24] = { 0, 4, 2, 0, 3, 4, 0, 5, 3, 0, 2, 5, 1, 2, 4, 1, 4, 3, 1, 3, 5, 1, 5, 2 };
-			for (const int32 Corner : Faces)
+			if (Drop.bMist == bMist)
 			{
-				Triangles.Add(First + Corner);
+				First = First ? First : &Drop;
+				++Count;
 			}
 		}
-	}
-	const TArray<FVector2D> NoUvs;
-	const TArray<FLinearColor> NoColors;
-	const TArray<FProcMeshTangent> NoTangents;
-	if (bFirst)
-	{
-		Mesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, NoUvs, NoColors, NoTangents, false);
-	}
-	else
-	{
-		Mesh->UpdateMeshSection_LinearColor(0, Vertices, Normals, NoUvs, NoColors, NoTangents);
+		if (Count == 0)
+		{
+			if (Room[Section] > 0)
+			{
+				Mesh->SetMeshSectionVisible(Section, false);
+			}
+			continue;
+		}
+		const bool bGrow = Count > Room[Section];
+		if (bGrow)
+		{
+			Room[Section] = FMath::Max(64, static_cast<int32>(FMath::RoundUpToPowerOfTwo(static_cast<uint32>(Count))));
+		}
+		TArray<FVector> Vertices;
+		TArray<FVector> Normals;
+		Vertices.Reserve(Room[Section] * BloodDropCorners);
+		Normals.Reserve(Room[Section] * BloodDropCorners);
+		for (const FAedirFlyingDrop& Drop : Drops)
+		{
+			if (Drop.bMist != bMist)
+			{
+				continue;
+			}
+			const float Speed = static_cast<float>(Drop.Velocity.Size());
+			const FMatrix Frame = FRotationMatrix::MakeFromX(Speed > KINDA_SMALL_NUMBER ? Drop.Velocity : FVector::DownVector);
+			const FVector X = Frame.GetUnitAxis(EAxis::X);
+			const FVector Y = Frame.GetUnitAxis(EAxis::Y);
+			const FVector Z = Frame.GetUnitAxis(EAxis::Z);
+			// A mist speck fades away by shrinking as its moment runs out.
+			const float Radius = bMist ? Drop.Radius * FMath::Sqrt(FMath::Clamp(1.f - Drop.Age / FMath::Max(Drop.Life, KINDA_SMALL_NUMBER), 0.f, 1.f)) : Drop.Radius;
+			const float Back = FMath::Min(Radius * TailShare + Speed * StretchSeconds, Radius * MostStretch);
+			const FVector Middle = Drop.At + X * (Radius * BloodDropMiddleAhead);
+			Vertices.Append({ Middle + X * Radius, Drop.At - X * Back, Middle + Y * Radius, Middle - Y * Radius, Middle + Z * Radius, Middle - Z * Radius });
+			Normals.Append({ X, -X, Y, -Y, Z, -Z });
+		}
+		// The room not used now is drawn as nothing, every corner at one point.
+		while (Vertices.Num() < Room[Section] * BloodDropCorners)
+		{
+			Vertices.Add(First->At);
+			Normals.Add(FVector::UpVector);
+		}
+		const TArray<FVector2D> NoUvs;
+		const TArray<FLinearColor> NoColors;
+		const TArray<FProcMeshTangent> NoTangents;
+		if (bGrow)
+		{
+			TArray<int32> Triangles;
+			Triangles.Reserve(Room[Section] * 24);
+			for (int32 Index = 0; Index < Room[Section]; ++Index)
+			{
+				for (const int32 Corner : BloodDropFaces)
+				{
+					Triangles.Add(Index * BloodDropCorners + Corner);
+				}
+			}
+			Mesh->CreateMeshSection_LinearColor(Section, Vertices, Triangles, Normals, NoUvs, NoColors, NoTangents, false);
+			Mesh->SetMaterial(Section, bMist ? MistLook : DropLook);
+		}
+		else
+		{
+			Mesh->UpdateMeshSection_LinearColor(Section, Vertices, Normals, NoUvs, NoColors, NoTangents);
+			Mesh->SetMeshSectionVisible(Section, true);
+		}
 	}
 }
 
@@ -303,6 +214,8 @@ void UAedirBloodSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_Wound_Cut.M_Wound_Cut")),
 		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_Wound_Bruise.M_Wound_Bruise")),
 		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_Blood_Splat.M_Blood_Splat")),
+		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_BloodDrop.M_BloodDrop")),
+		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_BloodMist.M_BloodMist")),
 	};
 	// The registry may not have gone through that folder yet as the world begins: it is gone through now, it is small.
 	TArray<FAssetData> Layers;
@@ -332,28 +245,7 @@ void UAedirBloodSubsystem::Tick(float DeltaTime)
 	AEDIR_HITCH_SCOPE("BloodTick");
 	Super::Tick(DeltaTime);
 	const UWorld* World = GetWorld();
-	// Drops made ahead, a few a frame, for the next sprays to take.
-	Ready.RemoveAll([](const TWeakObjectPtr<AAedirBloodDrop>& Drop) { return !Drop.IsValid(); });
-	for (int32 Made = 0; World && BloodCanSpawn(World) && Made < DropsMadePerFrame && Ready.Num() < DropsKeptReady; ++Made)
-	{
-		AAedirBloodDrop* Drop = MakeDrop(FVector::ZeroVector);
-		if (!Drop)
-		{
-			break;
-		}
-		Drop->Park();
-		Ready.Add(Drop);
-	}
-	// After a great deal of blood more are put away than are kept ready: the oldest of those over twice as many go, one a frame.
-	if (Ready.Num() > 2 * DropsKeptReady)
-	{
-		if (AAedirBloodDrop* Spare = Ready[0].Get())
-		{
-			Spare->Destroy();
-		}
-		Ready.RemoveAt(0);
-	}
-	if (Waiting.IsEmpty() || !World)
+	if (!World || !BloodCanSpawn(World))
 	{
 		return;
 	}
@@ -374,70 +266,94 @@ void UAedirBloodSubsystem::Tick(float DeltaTime)
 			From = (Skin && !Drop.Bone.IsNone() ? Skin->GetBoneTransform(Drop.Bone) : Off->GetComponentTransform()).TransformPosition(Drop.Local);
 		}
 		// Out of the wound a little first, so a drop does not start inside the body it came from.
-		SpawnDrop(From + Drop.Velocity.GetSafeNormal() * BloodDropStartOutCm, Drop.Velocity, Drop.Size);
+		Throw(From + Drop.Velocity.GetSafeNormal() * (Drop.bMist ? 1.f : BloodDropStartOutCm), Drop.Velocity, Drop.Size, Drop.bMist, Drop.bMarks);
+	}
+	Fly(DeltaTime);
+}
+
+void UAedirBloodSubsystem::Throw(const FVector& Location, const FVector& Velocity, float Radius, bool bMist, bool bMarks, float Life)
+{
+	while (Flying.Num() >= FMath::Max(MaxDrops, 1))
+	{
+		Flying.RemoveAt(0, EAllowShrinking::No);
+	}
+	FAedirFlyingDrop& Drop = Flying.AddDefaulted_GetRef();
+	Drop.At = Location;
+	Drop.Velocity = Velocity;
+	Drop.Radius = Radius;
+	Drop.bMist = bMist;
+	Drop.bMarks = bMarks && !bMist;
+	Drop.Life = Life > 0.f ? Life : DropLifeSeconds;
+}
+
+void UAedirBloodSubsystem::Fly(float DeltaTime)
+{
+	AEDIR_HITCH_SCOPE("DropFly");
+	UWorld* World = GetWorld();
+	if (Flying.IsEmpty() && !Flight)
+	{
+		return;
+	}
+	const FVector Gravity(0.f, 0.f, World->GetGravityZ());
+	FCollisionObjectQueryParams Solid;
+	Solid.AddObjectTypesToQuery(ECC_WorldStatic);
+	Solid.AddObjectTypesToQuery(ECC_WorldDynamic);
+	const FCollisionQueryParams Query(SCENE_QUERY_STAT(AedirBloodDrop), false);
+	for (int32 Index = Flying.Num() - 1; Index >= 0; --Index)
+	{
+		FAedirFlyingDrop& Drop = Flying[Index];
+		Drop.Age += DeltaTime;
+		if (Drop.Age >= Drop.Life)
+		{
+			Flying.RemoveAtSwap(Index, EAllowShrinking::No);
+			continue;
+		}
+		// Mist hangs in the air, slowed fast; a drop falls with little to slow it.
+		Drop.Velocity = (Drop.Velocity + Gravity * DeltaTime * (Drop.bMist ? 0.3f : 1.f)) * FMath::Max(1.f - (Drop.bMist ? MistDragPerSecond : DropDragPerSecond) * DeltaTime, 0.f);
+		const FVector To = Drop.At + Drop.Velocity * DeltaTime;
+		FHitResult Hit;
+		if (Drop.bMarks && World->LineTraceSingleByObjectType(Hit, Drop.At, To, Solid, Query))
+		{
+			const float Spread = FMath::Lerp(static_cast<float>(StainSpreadMinMax.X), static_cast<float>(StainSpreadMinMax.Y), FMath::Clamp(static_cast<float>(Drop.Velocity.Size()) / StainFastCmPerSec, 0.f, 1.f));
+			UE_CLOG(CVarAedirBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Blood] a drop of %.2f cm lands on %s after %.2f s"), Drop.Radius, *GetNameSafe(Hit.GetComponent()), Drop.Age);
+			// A body or a cut-off piece carries its own blood on its skin: a drop ends on it without a stain.
+			const UPrimitiveComponent* Struck = Hit.GetComponent();
+			if (!Cast<USkeletalMeshComponent>(Struck) && !Cast<UProceduralMeshComponent>(Struck))
+			{
+				SpawnSplat(Hit.ImpactPoint, Hit.ImpactNormal, Drop.Radius * Spread, Drop.Velocity);
+			}
+			Flying.RemoveAtSwap(Index, EAllowShrinking::No);
+			continue;
+		}
+		Drop.At = To;
+	}
+	if (!Flight)
+	{
+		FActorSpawnParameters Parameters;
+		Parameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Parameters.ObjectFlags |= RF_Transient;
+		Flight = World->SpawnActor<AAedirBloodFlight>(AAedirBloodFlight::StaticClass(), FTransform::Identity, Parameters);
+	}
+	if (Flight)
+	{
+		Flight->Draw(Flying, GetDropMaterial(), GetMistMaterial(), DropStretchSeconds, DropTailShare, DropMostStretch);
 	}
 }
 
 void UAedirBloodSubsystem::SpawnDrop(const FVector& Location, const FVector& Velocity, float Size)
 {
-	AEDIR_HITCH_SCOPE("SpawnDrop");
-	UWorld* World = GetWorld();
-	if (!BloodCanSpawn(World))
+	if (!BloodCanSpawn(GetWorld()))
 	{
 		return;
 	}
-
-	PruneDrops();
-	while (Drops.Num() >= MaxDrops)
-	{
-		if (AAedirBloodDrop* Oldest = Drops[0].Get())
-		{
-			ReturnDrop(Oldest);
-		}
-
-		Drops.RemoveAt(0);
-	}
-
-	// One put away if there is one, else a new one.
-	AAedirBloodDrop* Drop = nullptr;
-	while (!Drop && !Ready.IsEmpty())
-	{
-		Drop = Ready.Pop(EAllowShrinking::No).Get();
-	}
-	if (!Drop)
-	{
-		Drop = MakeDrop(Location);
-	}
-	if (!Drop)
-	{
-		return;
-	}
-
-	Drop->Launch(Location, Velocity, GetDropMaterial(), Size);
-	Drops.Add(Drop);
-}
-
-AAedirBloodDrop* UAedirBloodSubsystem::MakeDrop(const FVector& Location)
-{
-	AEDIR_HITCH_SCOPE("MakeDrop");
-	FActorSpawnParameters SpawnParameters;
-	SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	return GetWorld()->SpawnActor<AAedirBloodDrop>(AAedirBloodDrop::StaticClass(), Location, FRotator::ZeroRotator, SpawnParameters);
-}
-
-void UAedirBloodSubsystem::ReturnDrop(AAedirBloodDrop* Drop)
-{
-	if (!Drop || Drop->IsParked())
-	{
-		return;
-	}
-	Drop->Park();
-	Ready.Add(Drop);
+	const float Share = FMath::Clamp(Size, 0.f, 1.f);
+	Throw(Location, Velocity, FMath::Lerp(static_cast<float>(SizedDropRadiusMinMaxCm.X), static_cast<float>(SizedDropRadiusMinMaxCm.Y), Share), false, true);
 }
 
 void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force,
 	USceneComponent* Body, FName BodyBone, USceneComponent* Striker, FName StrikerBone)
 {
+	AEDIR_HITCH_SCOPE("SpraySpawn");
 	if (Type == EAedirWoundType::Bruise || !BloodCanSpawn(GetWorld()))
 	{
 		return;
@@ -448,60 +364,60 @@ void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Di
 	{
 		SprayDirection = FVector::UpVector;
 	}
+	const float Share = FMath::Clamp(Severity, 0.f, 1.f);
+	const float Thrust = FMath::Clamp(Force, 0.f, 1.f);
 
-	// The burst of the moment, on the skin where it opened and off it.
-	FActorSpawnParameters BurstParameters;
-	BurstParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	if (AAedirBloodBurst* Burst = GetWorld()->SpawnActor<AAedirBloodBurst>(AAedirBloodBurst::StaticClass(), Location, FRotator::ZeroRotator, BurstParameters))
+	// The burst of the moment, on the skin where it opened and off it: small drops seen a fraction of a second.
+	const FVector Off = Outward.GetSafeNormal().IsNearlyZero() ? SprayDirection : Outward.GetSafeNormal();
+	const int32 BurstCount = FMath::Max(FMath::RoundToInt(FMath::Lerp(static_cast<float>(BurstDropsMinMax.X), static_cast<float>(BurstDropsMinMax.Y), Share) * Thrust), 0);
+	const double Now = GetWorld()->GetTimeSeconds();
+	for (int32 Index = 0; Index < BurstCount; ++Index)
 	{
-		const FVector Off = Outward.GetSafeNormal();
-		const float Share = FMath::Clamp(Severity, 0.f, 1.f);
-		TArray<FAedirBurstDrop> Thrown;
-		const float Thrust = FMath::Clamp(Force, 0.f, 1.f);
-		Thrown.SetNum(FMath::Max(FMath::RoundToInt(FMath::Lerp(static_cast<float>(BurstDropsMin), static_cast<float>(BurstDropsMax), Share) * Thrust), 0));
-		for (FAedirBurstDrop& Drop : Thrown)
-		{
-			Drop.Velocity = Random.VRandCone(Off.IsNearlyZero() ? SprayDirection : Off, FMath::DegreesToRadians(BurstConeDegrees)) * (Random.FRandRange(BurstSpeedMin, FMath::Max(BurstSpeedMin, BurstSpeedMax) * FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, Share)) * Thrust);
-			Drop.Radius = Random.FRandRange(FMath::Min(BurstDropMinCm, BurstDropMaxCm), BurstDropMaxCm);
-			Drop.Age = -Random.FRandRange(0.f, FMath::Max(SprayOverSeconds, 0.f));
-			Drop.Life = Random.FRandRange(FMath::Min(BurstMinSeconds, BurstMaxSeconds), BurstMaxSeconds);
-		}
-		Burst->Throw(MoveTemp(Thrown), GetDropMaterial());
+		const float Speed = Random.FRandRange(BurstSpeedMinMax.X, FMath::Max(BurstSpeedMinMax.X, BurstSpeedMinMax.Y) * FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, Share)) * Thrust;
+		const float Life = Random.FRandRange(FMath::Min(BurstLifeMinMaxSeconds.X, BurstLifeMinMaxSeconds.Y), BurstLifeMinMaxSeconds.Y);
+		const float Radius = Random.FRandRange(FMath::Min(BurstDropRadiusMinMaxCm.X, BurstDropRadiusMinMaxCm.Y), BurstDropRadiusMinMaxCm.Y);
+		Throw(Location, Random.VRandCone(Off, FMath::DegreesToRadians(BurstConeDegrees)) * Speed, Radius, false, false, Life);
 	}
 
 	const bool bCut = Type == EAedirWoundType::Cut;
 	// A slow blow lets out fewer drops, and does not throw them far.
-	const float Thrust = FMath::Clamp(Force, 0.f, 1.f);
-	const int32 DropCount = FMath::RoundToInt(Thrust * (bCut
-		? Random.RandRange(FMath::Min(CutDropsMin, CutDropsMax), FMath::Max(CutDropsMin, CutDropsMax))
-		: Random.RandRange(FMath::Min(PunctureDropsMin, PunctureDropsMax), FMath::Max(PunctureDropsMin, PunctureDropsMax))));
+	const FIntPoint& Counts = bCut ? CutDropsMinMax : PunctureDropsMinMax;
+	const int32 DropCount = FMath::RoundToInt(Thrust * Random.RandRange(FMath::Min(Counts.X, Counts.Y), FMath::Max(Counts.X, Counts.Y)));
+	const int32 MistCount = FMath::RoundToInt(Thrust * Share * Random.RandRange(FMath::Min(MistSpecksMinMax.X, MistSpecksMinMax.Y), FMath::Max(MistSpecksMinMax.X, MistSpecksMinMax.Y)));
 	const float MinSpeed = bCut ? BloodCutSpeedMin : BloodPunctureSpeedMin;
 	const float MaxSpeed = bCut ? BloodCutSpeedMax : BloodPunctureSpeedMax;
-	const float SeverityScale = FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, FMath::Clamp(Severity, 0.f, 1.f)) * SpraySpeedShare * Thrust;
+	const float SeverityScale = FMath::Lerp(BloodSeverityMinSpeedScale, 1.f, Share) * SpraySpeedShare * Thrust;
 	const float ConeHalfAngleRad = FMath::DegreesToRadians(SprayConeDegrees);
 
-	const double Now = GetWorld()->GetTimeSeconds();
 	int32 OffStriker = 0;
-	for (int32 Index = 0; Index < DropCount; ++Index)
+	int32 Large = 0;
+	for (int32 Index = 0; Index < DropCount + MistCount; ++Index)
 	{
-		const FVector DropDirection = Random.VRandCone(SprayDirection, ConeHalfAngleRad);
-		const float Speed = static_cast<float>(Random.FRandRange(MinSpeed, MaxSpeed)) * SeverityScale;
+		const bool bMist = Index >= DropCount;
+		const bool bLarge = !bMist && Random.FRand() < LargeDropShare;
+		// The mist goes wider and slower than the drops, a fine cloud round them.
+		const FVector DropDirection = Random.VRandCone(SprayDirection, ConeHalfAngleRad * (bMist ? 2.f : 1.f));
+		const float Speed = static_cast<float>(Random.FRandRange(MinSpeed, MaxSpeed)) * SeverityScale * (bLarge ? BloodLargeDropSpeedShare : 1.f);
 		FAedirSprayDrop& Drop = Waiting.AddDefaulted_GetRef();
 		Drop.At = Now + Random.FRandRange(0.f, FMath::Max(SprayOverSeconds, 0.f));
 		Drop.Velocity = DropDirection * Speed;
+		Drop.bMist = bMist;
 		// Many small ones and few large.
-		Drop.Size = FMath::Lerp(FMath::Min(SprayDropSizeMin, SprayDropSizeMax), SprayDropSizeMax, FMath::Square(Random.FRand()));
+		const FVector2D& Sizes = bMist ? MistRadiusMinMaxCm : bLarge ? LargeDropRadiusMinMaxCm : DropRadiusMinMaxCm;
+		Drop.Size = FMath::Lerp(static_cast<float>(FMath::Min(Sizes.X, Sizes.Y)), static_cast<float>(Sizes.Y), FMath::Pow(Random.FRand(), bMist ? 1.f : FMath::Max(DropSizeSkew, 1.f)));
+		Large += bLarge ? 1 : 0;
 		const bool bOffStriker = Striker && Random.FRand() < SprayFromWeaponShare;
 		const FName Bone = bOffStriker ? StrikerBone : BodyBone;
-		USceneComponent* Off = bOffStriker ? Striker : Body;
-		const USkeletalMeshComponent* Skin = Cast<USkeletalMeshComponent>(Off);
-		const FVector From = bOffStriker && !Skin ? Location + Striker->GetForwardVector() * Random.FRandRange(-SprayWeaponSpreadCm, SprayWeaponSpreadCm) : Location;
-		Drop.Off = Off;
+		USceneComponent* From = bOffStriker ? Striker : Body;
+		const USkeletalMeshComponent* Skin = Cast<USkeletalMeshComponent>(From);
+		const FVector Start = bOffStriker && !Skin ? Location + Striker->GetForwardVector() * Random.FRandRange(-SprayWeaponSpreadCm, SprayWeaponSpreadCm) : Location;
+		Drop.Off = From;
 		Drop.Bone = Bone;
-		Drop.Local = !Off ? From : (Skin && !Bone.IsNone() ? Skin->GetBoneTransform(Bone) : Off->GetComponentTransform()).InverseTransformPosition(From);
+		Drop.Local = !From ? Start : (Skin && !Bone.IsNone() ? Skin->GetBoneTransform(Bone) : From->GetComponentTransform()).InverseTransformPosition(Start);
 		OffStriker += bOffStriker ? 1 : 0;
 	}
-	UE_LOG(LogAedir, Log, TEXT("[Blood] spray of %d drops (%d of them off %s) at %s towards %s, severity %.2f, force %.2f, %d drops flying"), DropCount, OffStriker, *GetNameSafe(Striker ? Striker->GetOwner() : nullptr), *Location.ToCompactString(), *SprayDirection.ToCompactString(), Severity, Thrust, Drops.Num());
+	UE_LOG(LogAedir, Log, TEXT("[Blood] spray of %d drops (%d large, %d of them off %s) and %d specks of mist, %d burst drops at %s towards %s, severity %.2f, force %.2f, %d drops flying"),
+		DropCount, Large, OffStriker, *GetNameSafe(Striker ? Striker->GetOwner() : nullptr), MistCount, BurstCount, *Location.ToCompactString(), *SprayDirection.ToCompactString(), Severity, Thrust, Flying.Num());
 }
 
 bool UAedirBloodSubsystem::IsBloodAt(const FVector& Location, float RadiusCm)
@@ -529,7 +445,7 @@ int32 UAedirBloodSubsystem::CountBloodAt(const FVector& Location, float RadiusCm
 	return Count;
 }
 
-void UAedirBloodSubsystem::SpawnSplat(const FVector& Location, const FVector& Normal, float Scale)
+void UAedirBloodSubsystem::SpawnSplat(const FVector& Location, const FVector& Normal, float Radius, const FVector& Velocity)
 {
 	AEDIR_HITCH_SCOPE("SpawnSplat");
 	UWorld* World = GetWorld();
@@ -562,14 +478,28 @@ void UAedirBloodSubsystem::SpawnSplat(const FVector& Location, const FVector& No
 		SurfaceNormal = FVector::UpVector;
 	}
 
-	FRotator Rotation = FRotationMatrix::MakeFromX(-SurfaceNormal).Rotator();
-	Rotation.Roll = static_cast<float>(Random.FRandRange(0.0, 360.0));
-
-	const float SplatScale = FMath::Max(Scale, BloodSplatMinScale);
-	FVector SplatSize(BloodSplatDepth, BloodSplatRadiusPerScale * SplatScale, BloodSplatRadiusPerScale * SplatScale);
+	// Drawn out along the way it came by how flat it came in: the width is the spread drop's, the length that over the sine
+	// of the angle it struck at, with a tail on the far end the flatter it came. The decal's Z side lies the way it went.
+	const float Width = FMath::Max(Radius, BloodSplatMinRadiusCm);
+	const FVector Along = FVector::VectorPlaneProject(Velocity, SurfaceNormal);
+	const float Speed = static_cast<float>(Velocity.Size());
+	const float Sine = Speed > KINDA_SMALL_NUMBER ? FMath::Abs(static_cast<float>(FVector::DotProduct(Velocity, SurfaceNormal))) / Speed : 1.f;
+	const float Stretch = FMath::Clamp(1.f / FMath::Max(Sine, 0.01f), 1.f, FMath::Max(StainMostStretch, 1.f));
+	const bool bDrawnOut = Stretch > 1.05f && !Along.IsNearlyZero();
+	const float BodyHalf = Width * Stretch;
+	const float Tail = bDrawnOut ? Width * StainTailShare * FMath::Sqrt(FMath::Clamp((Stretch - 1.f) / FMath::Max(StainMostStretch - 1.f, 0.01f), 0.f, 1.f)) : 0.f;
+	const float HalfLength = BodyHalf + Tail * 0.5f;
+	FRotator Rotation = bDrawnOut ? FRotationMatrix::MakeFromXZ(-SurfaceNormal, Along.GetSafeNormal()).Rotator() : FRotationMatrix::MakeFromX(-SurfaceNormal).Rotator();
+	if (!bDrawnOut)
+	{
+		Rotation.Roll = static_cast<float>(Random.FRandRange(0.0, 360.0));
+	}
+	FVector SplatSize(BloodSplatDepth, Width, HalfLength);
+	// The body of the stain round where it struck, the tail on past it.
+	FVector Where = Location + (bDrawnOut ? Along.GetSafeNormal() * (Tail * 0.5f) : FVector::ZeroVector);
+	float BodyShare = BodyHalf / FMath::Max(HalfLength, KINDA_SMALL_NUMBER);
 
 	// Landing on blood already lying on the ground it pools: down a slope it runs on downhill, on the level it spreads.
-	FVector Where = Location;
 	if (SurfaceNormal.Z > 0.5)
 	{
 		int32 Under = 0;
@@ -588,58 +518,52 @@ void UAedirBloodSubsystem::SpawnSplat(const FVector& Location, const FVector& No
 			{
 				const float Steep = FMath::Sin(FMath::DegreesToRadians(Slope)) / FMath::Max(FMath::Sin(FMath::DegreesToRadians(PoolRunSlopeDegrees)), 0.01f);
 				const float Run = FMath::Min(PoolRunCmPerDrop * Under * Steep, PoolRunMaxCm) * static_cast<float>(Random.FRandRange(0.6, 1.0));
-				Where += Downhill * Run;
-				// Drawn out along the way it runs: the decal's Z side lies downhill.
+				Where = Location + Downhill * Run;
+				// Drawn out along the way it runs: the decal's Z side lies downhill, a long round run with no tail.
 				Rotation = FRotationMatrix::MakeFromXZ(-SurfaceNormal, Downhill).Rotator();
-				SplatSize.Z *= 1.f + FMath::Min(Run / FMath::Max(SplatSize.Z * 2.f, 1.f), 2.f);
-				SplatSize.Y *= 0.75f;
+				SplatSize = FVector(BloodSplatDepth, Width * 0.75f, Width * (1.f + FMath::Min(Run / FMath::Max(Width * 2.f, 1.f), 2.f)));
+				BodyShare = 1.f;
 			}
 			else
 			{
-				SplatSize.Y *= FMath::Min(1.f + PoolSpreadPerDrop * Under, PoolSpreadMax);
-				SplatSize.Z *= FMath::Min(1.f + PoolSpreadPerDrop * Under, PoolSpreadMax);
+				const float Grown = FMath::Min(1.f + PoolSpreadPerDrop * Under, PoolSpreadMax);
+				SplatSize = FVector(BloodSplatDepth, Width * Grown, Width * Grown);
+				Where = Location;
+				BodyShare = 1.f;
 			}
 		}
 	}
 
-	// Every splat looks the same until it fades, which the decal does itself: they all wear one material.
+	// Every splat wears one material; each tells it when it landed (to dry from), its own number for its ragged edge, how
+	// much of its length is its body rather than its tail and how wide it is against its length, in its decal colour.
 	if (!SplatMaterial)
 	{
 		SplatMaterial = UMaterialInstanceDynamic::Create(Base, this);
 		SplatMaterial->SetScalarParameterValue(FName(TEXT("Fade")), 1.f);
 	}
+	SplatMaterial->SetScalarParameterValue(FName(TEXT("DrySeconds")), FMath::Max(StainDryGameHours, 0.01f) * AAedirWeatherManager::GetDayRealSeconds() / 24.f);
 
 	UDecalComponent* Decal = UGameplayStatics::SpawnDecalAtLocation(World, SplatMaterial, SplatSize, Where, Rotation, 0.f);
 	if (!Decal)
 	{
 		return;
 	}
-
+	Decal->SetDecalColor(FLinearColor(static_cast<float>(World->GetTimeSeconds()), Random.FRand(), FMath::Clamp(BodyShare, 0.05f, 1.f), FMath::Clamp(static_cast<float>(SplatSize.Y / FMath::Max(SplatSize.Z, 0.01)), 0.05f, 1.f)));
 	Decal->SetFadeScreenSize(0.f);
 	Decal->SetFadeOut(SplatLifetime * BloodSplatFadeStartFraction, SplatLifetime * BloodSplatFadeDurationFraction, true);
 	Splats.Add(Decal);
+	UE_CLOG(CVarAedirBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Blood] stain at %s: %.2f cm wide, came in at %.0f degrees and %.0f cm/s, drawn out %.2f times, tail %.2f cm, half length %.2f"),
+		*Location.ToCompactString(), Width * 2.f, FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(Sine, 0.f, 1.f))), Speed, Stretch, Tail, SplatSize.Z);
 }
 
 UMaterialInterface* UAedirBloodSubsystem::GetDropMaterial()
 {
-	if (!DropMaterial)
-	{
-		if (UMaterialInterface* Base = BloodResolveMaterial(BloodDropSlot()))
-		{
-			DropMaterial = UMaterialInstanceDynamic::Create(Base, this);
-			DropMaterial->SetVectorParameterValue(FName(TEXT("Color")), FLinearColor(0.55f, 0.01f, 0.02f, 1.f));
-		}
-	}
-
-	return DropMaterial;
+	return BloodResolveMaterial(BloodDropSlot());
 }
 
-void UAedirBloodSubsystem::PruneDrops()
+UMaterialInterface* UAedirBloodSubsystem::GetMistMaterial()
 {
-	Drops.RemoveAll([](const TWeakObjectPtr<AAedirBloodDrop>& Drop)
-	{
-		return !Drop.IsValid() || Drop->IsParked();
-	});
+	return BloodResolveMaterial(BloodMistSlot());
 }
 
 void UAedirBloodSubsystem::PruneSplats()

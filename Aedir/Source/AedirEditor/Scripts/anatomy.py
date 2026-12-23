@@ -18,7 +18,15 @@
 # - The blood on the skin (M_AedirBloodSkin) is thick and dark, thin over an open cut and its lips, so the muscle shows.
 # On a piece cut off the bind pose (place and facing) is in the second to fourth UV instead, round the point PieceAt, with
 # OnPiece 1.
+import os
+import sys
 import unreal
+
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+except NameError:
+    sys.path.insert(0, os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "Source", "AedirEditor", "Scripts"))
+import blood_palette
 
 FOLDER = "/Game/Aedir/Characters/Anatomy"
 SKINS = ["/Game/Aedir/Characters/MetaHuman/Build/MHC_AedirMan/Body/Materials/MI_Body_Baked_VT",
@@ -61,8 +69,8 @@ SKIN_INSIDE = unreal.LinearColor(0.16, 0.03, 0.024, 1.0)
 MUSCLE_TINT = unreal.LinearColor(0.40, 0.20, 0.18, 1.0)
 MUSCLE_BLOOD = unreal.LinearColor(0.075, 0.003, 0.002, 1.0)
 MUSCLE_CLOT = unreal.LinearColor(0.025, 0.002, 0.0015, 1.0)
-MUSCLE_BLOOD_MIN = 0.72
-MUSCLE_BLOOD_MAX = 0.97
+MUSCLE_BLOOD_MIN = 0.3
+MUSCLE_BLOOD_MAX = 0.65
 MUSCLE_ROUND_CM = 3.0
 # The inside of the muscle on the body's far side is drawn only behind a cut: this far out from it across the skin (cm,
 # beyond its half length) and this deep under it. Drawn everywhere, it showed wherever the muscle came out through the skin.
@@ -71,9 +79,9 @@ MUSCLE_BACK_DEEP_CM = 30.0
 # The muscle's own lips round a deep cut: how wide they are (cm), how much blood lies on them and how bright they are. And how
 # bright the inside of the muscle is, seen through the cut.
 MUSCLE_LIP_CM = 0.3
-MUSCLE_LIP_BLOOD = 1.0
+MUSCLE_LIP_BLOOD = 0.75
 MUSCLE_LIP_SHADE = 0.55
-MUSCLE_INSIDE_SHADE = 0.45
+MUSCLE_INSIDE_SHADE = 0.8
 # How wet the muscle is (roughness, dry to soaked).
 # A cut into the muscle short of the bone: a groove in it, at the shallowest this share of the length and of the width of an
 # opening to the bone (growing to all of them as it goes deeper); dark and wet in it, darkest (this bright) down its middle,
@@ -92,18 +100,18 @@ BONE_DEEP_CM = 14.0
 # in patches).
 BONE_TINT = unreal.LinearColor(0.75, 0.55, 0.48, 1.0)
 BONE_BLOOD = unreal.LinearColor(0.07, 0.004, 0.003, 1.0)
-BONE_BLOOD_MIN = 0.6
-BONE_BLOOD_MAX = 0.97
+BONE_BLOOD_MIN = 0.15
+BONE_BLOOD_MAX = 0.5
 # The blood on the skin: thick enough to hide it. Its colour fresh and dried, its sheen, how thick it lies however light the
 # wound (the least share of full) and down its runs, how much of it is left inside an open cut, how far in from the edge
 # (cm) it brims full over the lips and fills the cut before it thins over this far (cm), and how far off the skin it is
 # drawn (cm): laid exactly on it, it took the skin's own shadow in fine stripes, and looked thin. Round a cut it wells out
 # all along it, as far from it as this share of its blood's radius, and its runs start from all along its lips.
-BLOOD_FRESH = unreal.LinearColor(0.11, 0.0035, 0.0028, 1.0)
-BLOOD_DRIED = unreal.LinearColor(0.028, 0.006, 0.0045, 1.0)
-BLOOD_FRESH_ROUGHNESS = 0.22
-BLOOD_SPECULAR = 0.3
-BLOOD_DRIED_ROUGHNESS = 0.6
+BLOOD_FRESH = blood_palette.FRESH
+BLOOD_DRIED = blood_palette.DRIED
+BLOOD_FRESH_ROUGHNESS = blood_palette.FRESH_ROUGHNESS
+BLOOD_SPECULAR = blood_palette.SPECULAR
+BLOOD_DRIED_ROUGHNESS = blood_palette.DRIED_ROUGHNESS
 BLOOD_OPACITY = 1.0
 BLOOD_LEAST_SHARE = 1.0
 BLOOD_RUN_SHARE = 1.0
@@ -113,9 +121,9 @@ BLOOD_THIN_CM = 0.35
 BLOOD_BRIM_SHARE = 0.55
 # Runs down from a cut's lower lip, each leaving from its own point along the cut: this many per way the blood ran, more
 # for a longer cut (one more per BLOOD_RUNS_PER_CM of its half length), at most BLOOD_RUNS_MAX.
-BLOOD_RUNS_MIN = 2
-BLOOD_RUNS_MAX = 4
-BLOOD_RUNS_PER_CM = 0.35
+BLOOD_RUNS_MIN = 1
+BLOOD_RUNS_MAX = 3
+BLOOD_RUNS_PER_CM = 0.25
 # The first run is the main one, as long as the blood has run and BLOOD_RUN_MAIN_CM half wide; the others are shorter
 # (a share of it from Min to Max) and thinner (BLOOD_RUN_THIN_CM half wide, Min to Max).
 BLOOD_RUN_MAIN_CM = 0.32
@@ -128,17 +136,26 @@ BLOOD_RUN_LENGTH_MAX = 0.75
 BLOOD_RUN_LIP_WIDE = 1.2
 BLOOD_RUN_LIP_CM = 0.8
 BLOOD_RUN_TIP_SHARE = 0.55
-BLOOD_RUN_WANDER_CM = 0.35
+BLOOD_RUN_WANDER_CM = 0.04
 # However long the blood has run, a run goes no further than this from the cut (it is spread thin and dries on the way).
 BLOOD_RUN_LONGEST_CM = 16.0
 BLOOD_LIFT_CM = 0.15
 # Cross-sections of a severed limb: how much of the cut flesh is under blood (least and most, in patches).
-FLESH_BLOOD_MIN = 0.55
-FLESH_BLOOD_MAX = 0.95
+FLESH_BLOOD_MIN = 0.3
+FLESH_BLOOD_MAX = 0.7
+# The rim of a limb's cut face: the skin cut through (its outer share of the rim) and the fat under it, their colours, how
+# bloody the fat is, how rough it and the flesh are, and how far the bundles of muscle stand up between their seams (cm).
+CUT_SKIN_SHARE = 0.75
+CUT_DERMIS = unreal.LinearColor(0.30, 0.12, 0.08, 1.0)
+CUT_FAT = unreal.LinearColor(0.42, 0.30, 0.11, 1.0)
+CUT_FAT_BLOOD = 0.6
+CUT_FAT_ROUGH = 0.35
+CUT_BULGE_CM = 0.12
+CUT_FLESH_ROUGH = 0.3
 # A bone's cut end: the bone, the blood and marrow in it, and how much blood is on it at least.
 BONE_END = unreal.LinearColor(0.42, 0.26, 0.18, 1.0)
 BONE_END_BLOOD = unreal.LinearColor(0.10, 0.006, 0.004, 1.0)
-BONE_END_BLOOD_LEAST = 0.35
+BONE_END_BLOOD_LEAST = 0.15
 
 lib = unreal.MaterialEditingLibrary
 assets = unreal.EditorAssetLibrary
@@ -518,8 +535,10 @@ lib.set_material_usage(muscle, unreal.MaterialUsage.MATUSAGE_SKELETAL_MESH)
 lib.recompile_material(muscle)
 save(muscle)
 
-# ---- flesh cut across: bundles of muscle, the pale skin between them, and the grain of the fibres, wet
-BUNDLES = """
+# ---- flesh cut across: bundles of muscle, the pale skin between them, and the grain of the fibres, wet; round its edge (the
+# vertex colour's red, 1 at the skin's cut edge, 0 inside the rim) the skin cut through and the yellow fat under it. The
+# surface is uneven: the bundles bulge between their seams.
+BUNDLES_CORE = """
 float3 Best = float3(9.0, 9.0, 0.0);
 float3 Bent = P + 0.45 * sin(P.yzx * 1.9 + 1.3) + 0.2 * sin(P.zxy * 4.3) + 0.08 * sin(P.yzx * 11.0);
 float3 C = Bent * 0.8; float3 I = floor(C); float3 F = frac(C);
@@ -532,20 +551,50 @@ float3 C = Bent * 0.8; float3 I = floor(C); float3 F = frac(C);
 }
 float Grain = frac(sin(dot(floor(Bent * 22.0), float3(12.9898, 78.233, 37.719))) * 43758.5453);
 float Between = 1.0 - smoothstep(0.0, 0.14, Best.y - Best.x);
-float3 Meat = lerp(float3(0.08, 0.005, 0.005), float3(0.17, 0.016, 0.013), Best.z) * (0.8 + 0.35 * Grain);
 float Blood = saturate(0.5 + 0.35 * sin(Bent.x * 1.1 + 0.7) + 0.35 * sin(Bent.y * 1.3 + Bent.z * 0.9));
+float Fat = smoothstep(0.12, 0.3, Rim);
+"""
+BUNDLES = BUNDLES_CORE + """
+float3 Meat = lerp(float3(0.08, 0.005, 0.005), float3(0.17, 0.016, 0.013), Best.z) * (0.8 + 0.35 * Grain);
 float3 Seen = lerp(Meat, float3(0.22, 0.07, 0.055), Between * 0.25 * (1.0 - Blood));
 // Blood over all of it, pooled in the seams between the bundles, darker where it has clotted.
 float3 Shed = lerp(float3(0.07, 0.0025, 0.002), float3(0.025, 0.002, 0.0015), saturate(Between * 0.8 + Grain * 0.3));
-return lerp(Seen, Shed, lerp(@LEAST@, @MOST@, saturate(Blood + Between * 0.5)));
-""".replace("@LEAST@", "%.3f" % FLESH_BLOOD_MIN).replace("@MOST@", "%.3f" % FLESH_BLOOD_MAX)
+float3 Flesh = lerp(Seen, Shed, lerp(@LEAST@, @MOST@, saturate(Blood + Between * 0.5)));
+// The rim: the skin cut through outermost, the fat under it, flecked with blood.
+float3 Edge = Rim > @SKIN@ ? @DERMIS@ : lerp(@FAT@, @FAT@ * 0.7, Grain);
+Edge = lerp(Edge, float3(0.07, 0.0025, 0.002), saturate(Blood * 0.6 + Grain * 0.4 - 0.35) * @FATBLOOD@);
+return lerp(Flesh, Edge, Fat);
+"""
+BUNDLES = (BUNDLES.replace("@LEAST@", "%.3f" % FLESH_BLOOD_MIN).replace("@MOST@", "%.3f" % FLESH_BLOOD_MAX).replace("@SKIN@", "%.3f" % CUT_SKIN_SHARE)
+           .replace("@DERMIS@", "float3(%.3f, %.3f, %.3f)" % (CUT_DERMIS.r, CUT_DERMIS.g, CUT_DERMIS.b)).replace("@FAT@", "float3(%.3f, %.3f, %.3f)" % (CUT_FAT.r, CUT_FAT.g, CUT_FAT.b))
+           .replace("@FATBLOOD@", "%.3f" % CUT_FAT_BLOOD))
+# Its unevenness: the bundles stand up between their seams, the fat lies flat; the rise (cm) turned into the way the
+# surface faces from how it changes across the screen.
+BUNDLES_NORMAL = BUNDLES_CORE + """
+float Rise = @BULGE@ * ((1.0 - Between) * 0.7 + Grain * 0.3) * (1.0 - Fat);
+float3 Px = ddx(WP); float3 Py = ddy(WP);
+float Hx = ddx(Rise); float Hy = ddy(Rise);
+float3 R1 = cross(Py, VN); float3 R2 = cross(VN, Px);
+float Det = dot(Px, R1);
+float3 G = sign(Det) * (Hx * R1 + Hy * R2);
+return normalize(abs(Det) * VN - G);
+""".replace("@BULGE@", "%.3f" % CUT_BULGE_CM)
 fresh(FOLDER + "/M_AedirMuscleCut")
 flesh = tools.create_asset("M_AedirMuscleCut", FOLDER, unreal.Material, unreal.MaterialFactoryNew())
 flesh.set_editor_property("two_sided", True)
-meat = shape(flesh, -400, 0, BUNDLES, P=node(flesh, unreal.MaterialExpressionLocalPosition, -700, 0))
+flesh.set_editor_property("tangent_space_normal", False)
+flesh_at = node(flesh, unreal.MaterialExpressionLocalPosition, -700, 0)
+rim = node(flesh, unreal.MaterialExpressionComponentMask, -700, 150, r=True, g=False, b=False, a=False)
+link(node(flesh, unreal.MaterialExpressionVertexColor, -900, 150), rim, "")
+meat = shape(flesh, -400, 0, BUNDLES, P=flesh_at, Rim=rim)
 meat.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
 lib.connect_material_property(meat, "", unreal.MaterialProperty.MP_BASE_COLOR)
-lib.connect_material_property(number(flesh, -400, 250, MUSCLE_ROUGH_WET), "", unreal.MaterialProperty.MP_ROUGHNESS)
+flesh_wp = node(flesh, unreal.MaterialExpressionWorldPosition, -700, 400)
+flesh_wp.set_editor_property("world_position_shader_offset", unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE)
+uneven = shape(flesh, -400, 400, BUNDLES_NORMAL, P=flesh_at, Rim=rim, WP=flesh_wp, VN=node(flesh, unreal.MaterialExpressionVertexNormalWS, -700, 500))
+uneven.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+lib.connect_material_property(uneven, "", unreal.MaterialProperty.MP_NORMAL)
+lib.connect_material_property(shape(flesh, -400, 250, "return lerp(%.3f, %.3f, smoothstep(0.12, 0.3, Rim));" % (CUT_FLESH_ROUGH, CUT_FAT_ROUGH), Rim=rim), "", unreal.MaterialProperty.MP_ROUGHNESS)
 lib.recompile_material(flesh)
 save(flesh)
 

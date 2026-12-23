@@ -28,6 +28,7 @@
 #include "UObject/SoftObjectPath.h"
 #include "Wounds/AedirBloodSubsystem.h"
 #include "Wounds/AedirHitchLog.h"
+#include "Weather/AedirWeatherManager.h"
 #include "Items/AedirItemActor.h"
 #include "GameFramework/CharacterMovementComponent.h"
 
@@ -130,6 +131,7 @@ namespace
 	// The skin material's data texture is this wide: one texel for each wound it can draw.
 	constexpr int32 WoundSkinBloodSlots = 256;
 	TAutoConsoleVariable<int32> CVarAedirSkinBloodLog(TEXT("aedir.SkinBloodLog"), 0, TEXT("Log where each wound's blood is drawn on the skin (1)."));
+	TAutoConsoleVariable<float> CVarAedirBruiseAgeHours(TEXT("aedir.BruiseAgeHours"), 0.f, TEXT("Show every bruise this many game hours older than it is, to see how it turns (0: as old as it is)."));
 
 	FWoundMaterialSlot& WoundCutSlot()
 	{
@@ -156,13 +158,13 @@ namespace
 		}
 	}
 
-	float WoundDecalRadius(EAedirWoundType Type, float Severity, float BruiseMinCm, float BruiseMaxCm, const FVector2D& CutMinMaxCm, float PunctureCm)
+	float WoundDecalRadius(EAedirWoundType Type, float Severity, uint8 BruiseMm, const FVector2D& CutMinMaxCm, float PunctureCm)
 	{
 		const float Alpha = FMath::Clamp(Severity, 0.f, 1.f);
 		switch (Type)
 		{
 		case EAedirWoundType::Bruise:
-			return FMath::Lerp(BruiseMinCm, BruiseMaxCm, Alpha);
+			return FMath::Max(static_cast<float>(BruiseMm), 3.f) * 0.1f;
 		case EAedirWoundType::Cut:
 			return FMath::Lerp(static_cast<float>(CutMinMaxCm.X), static_cast<float>(CutMinMaxCm.Y), Alpha);
 		case EAedirWoundType::Puncture:
@@ -524,6 +526,27 @@ float UAedirWoundComponent::ComputeAge01(EAedirWoundType Type, float Severity, f
 	return FMath::Clamp(FMath::Max(AgeSeconds, 0.f) / HealSeconds, 0.f, 1.f);
 }
 
+float UAedirWoundComponent::GetBruiseLifeSeconds() const
+{
+	return (FMath::Max(BruiseDarkenGameHours, 0.01f) + FMath::Max(BruiseFadeGameDays, 0.01f) * 24.f) * AAedirWeatherManager::GetDayRealSeconds() / 24.f;
+}
+
+float UAedirWoundComponent::GetBruiseStage(float AgeSeconds, float& Left) const
+{
+	const float Hours = FMath::Max(AgeSeconds, 0.f) / (AAedirWeatherManager::GetDayRealSeconds() / 24.f) + FMath::Max(CVarAedirBruiseAgeHours.GetValueOnGameThread(), 0.f);
+	const float Darken = FMath::Max(BruiseDarkenGameHours, 0.01f);
+	const float Fade = FMath::Max(BruiseFadeGameDays, 0.01f) * 24.f;
+	if (Hours <= Darken)
+	{
+		Left = 1.f;
+		return Hours / Darken;
+	}
+	// Past its darkest it turns yellow over the first half of its fading and fades out over all of it.
+	const float Past = FMath::Clamp((Hours - Darken) / Fade, 0.f, 1.f);
+	Left = 1.f - FMath::SmoothStep(0.2f, 1.f, Past);
+	return 1.f + FMath::Clamp(Past * 2.f, 0.f, 1.f);
+}
+
 bool UAedirWoundComponent::AddWound(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirDamageType DamageType, float EnergyJoules, float ArmorProtection, const FVector& SprayDirection, float SpeedCmPerSec)
 {
 	AEDIR_HITCH_SCOPE("AddWound");
@@ -570,7 +593,8 @@ bool UAedirWoundComponent::AddWound(FName Bone, const FVector& WorldLocation, co
 	{
 		return false;
 	}
-	OpenWound(ResolvedBone, WorldLocation, WorldNormal, EAedirWoundType::Bruise, FMath::Clamp(Wear.Joules / FMath::Max(BluntDarkestJoules, 1.f), 0.f, 1.f), false, SprayDirection);
+	// Each blow darkens the bruise where it landed by its own share; blows on the same place darken it together.
+	OpenWound(ResolvedBone, WorldLocation, WorldNormal, EAedirWoundType::Bruise, FMath::Clamp(Added / FMath::Max(BluntDarkestJoules, 1.f), 0.f, 1.f), true, SprayDirection);
 	return true;
 }
 
@@ -709,14 +733,36 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 	const uint8 AddedSeverity255 = static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Severity, 0.f, 1.f) * 255.f));
 	const float ServerTime = static_cast<float>(GetWoundServerTime());
 
-	const float Merge = MergeCm > 0.f ? MergeCm : WoundMergeDistance;
+	// A bruise is as wide as what struck touched the skin, and another blow lands on it only within its own width.
+	uint8 BruiseMm = 0;
+	if (Type == EAedirWoundType::Bruise)
+	{
+		float Contact = BruiseBodyRadiusCm;
+		if (USceneComponent* Striker = SprayStriker.Get())
+		{
+			UPrimitiveComponent* Weapon = Cast<UPrimitiveComponent>(Striker);
+			if (Striker->IsA<USkeletalMeshComponent>() && !SprayStrikerBone.IsNone())
+			{
+				Contact = BruiseFistRadiusCm;
+			}
+			else if (Weapon)
+			{
+				const float Heavy = FMath::GetRangePct(static_cast<float>(BruiseWeaponMassMinMaxKg.X), FMath::Max(static_cast<float>(BruiseWeaponMassMinMaxKg.Y), static_cast<float>(BruiseWeaponMassMinMaxKg.X) + 0.01f), Weapon->CalculateMass());
+				Contact = FMath::Lerp(static_cast<float>(BruiseWeaponRadiusMinMaxCm.X), static_cast<float>(BruiseWeaponRadiusMinMaxCm.Y), FMath::Clamp(Heavy, 0.f, 1.f));
+			}
+		}
+		BruiseMm = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Contact * 10.f), 3, 255));
+		UE_CLOG(CVarAedirSkinBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Wounds] bruise on %s from %s: %.1f cm across"), *ResolvedBone.ToString(), *GetNameSafe(SprayStriker.Get()), Contact * 2.f);
+	}
+	const float Scale = FMath::Max(static_cast<float>(Mesh->GetComponentScale().X), 0.01f);
+	const float Merge = Type == EAedirWoundType::Bruise ? BruiseSameSpotShare * static_cast<float>(BruiseMm) * 0.1f / Scale : MergeCm > 0.f ? MergeCm : WoundMergeDistance;
 	// On the face, a wound at one eye merges only with one at the same eye, and one at neither with one at neither: the
 	// eyes lie nearer each other than wounds merge.
 	const bool bFace = WoundIsFace(ResolvedBone);
 	const int32 Eye = bFace ? UAedirEyeComponent::FindEyeAt(GetOwner(), WorldLocation) : INDEX_NONE;
 	FAedirWound* Existing = ActiveWounds.FindByPredicate([&](const FAedirWound& Wound)
 	{
-		return Wound.Bone == ResolvedBone && Wound.Type == Type && FVector::Dist(Wound.Offset, LocalOffset) <= Merge
+		return Wound.Bone == ResolvedBone && Wound.Type == Type && FVector::Dist(Wound.Offset, LocalOffset) <= (Type == EAedirWoundType::Bruise ? FMath::Max(Merge, BruiseSameSpotShare * Wound.BruiseMm * 0.1f / Scale) : Merge)
 			&& (!bFace || UAedirEyeComponent::FindEyeAt(GetOwner(), Reference.TransformPosition(Wound.Offset)) == Eye);
 	});
 
@@ -731,6 +777,7 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 			Existing->BaredTime = GetWoundServerTime();
 		}
 		Existing->Deep255 = FMath::Max(Existing->Deep255, Deep255);
+		Existing->BruiseMm = FMath::Max(Existing->BruiseMm, BruiseMm);
 	}
 	else
 	{
@@ -751,6 +798,7 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		NewWound.StartServerTime = ServerTime;
 		NewWound.bToBone = bToBone;
 		NewWound.Deep255 = Deep255;
+		NewWound.BruiseMm = BruiseMm;
 		NewWound.BaredTime = GetWoundServerTime();
 	}
 
@@ -1288,7 +1336,7 @@ void UAedirWoundComponent::SoakClothes(float DeltaTime)
 			continue;
 		}
 		const FVector Where = WoundBindPoint(Mesh, Wound);
-		const float Radius = WoundDecalRadius(Wound.Type, Severity, BruiseRadiusMinCm, BruiseRadiusMaxCm, CutBloodRadiusMinMaxCm, PunctureBloodRadiusCm) * ClothStainRadiusShare;
+		const float Radius = WoundDecalRadius(Wound.Type, Severity, Wound.BruiseMm, CutBloodRadiusMinMaxCm, PunctureBloodRadiusCm) * ClothStainRadiusShare;
 		for (AAedirItemActor* Item : Worn)
 		{
 			if (Item && Item->TakesBlood() && WoundCovered(Mesh, Item, WoundResolveBone(Mesh, Wound.Bone)))
@@ -1336,7 +1384,7 @@ void UAedirWoundComponent::UpdateBleeding(float DeltaTime)
 		// A bruise fades away; the blood of a cut or a hole dries on the skin and stays.
 		const FAedirWound& Wound = ActiveWounds[Index];
 		const float Age = static_cast<float>(FMath::Max(0.0, Now - Wound.StartServerTime));
-		if (Wound.Type == EAedirWoundType::Bruise && Age >= GetHealSeconds(Wound.Type, Wound.GetSeverity()))
+		if (Wound.Type == EAedirWoundType::Bruise && Age >= GetBruiseLifeSeconds())
 		{
 			ActiveWounds.RemoveAt(Index);
 		}
@@ -1388,7 +1436,7 @@ void UAedirWoundComponent::EnsureWoundVisuals()
 			Visual = &NewVisual;
 		}
 
-		const float Radius = WoundDecalRadius(Wound.Type, Wound.GetSeverity(), BruiseRadiusMinCm, BruiseRadiusMaxCm, CutBloodRadiusMinMaxCm, PunctureBloodRadiusCm);
+		const float Radius = WoundDecalRadius(Wound.Type, Wound.GetSeverity(), Wound.BruiseMm, CutBloodRadiusMinMaxCm, PunctureBloodRadiusCm);
 		// Wounds and bruises are drawn on the skin itself.
 		if (UsesSkinBlood())
 		{
@@ -1652,14 +1700,14 @@ void UAedirWoundComponent::UpdateSkinBlood()
 				RunCm = FMath::Max(RunCm, Flow.W * FullRunCm);
 				Texels[(WoundSkinBloodStreamRow + 1 + Stream) * WoundSkinBloodSlots + Slot] = FLinearColor(Flow.X, Flow.Y, Flow.Z, Flow.W * FullRunCm);
 			}
-			// A bruise shrinks slowly to nothing over its week as it turns from purple to yellow.
-			const float Healed = Wound.Type == EAedirWoundType::Bruise ? FMath::SmoothStep(0.f, 1.f, ComputeAge01(Wound.Type, Severity, Age)) : 0.f;
-			Where = FLinearColor(Point.X, Point.Y, Point.Z, WoundDecalRadius(Wound.Type, Severity, BruiseRadiusMinCm, BruiseRadiusMaxCm, CutBloodRadiusMinMaxCm, PunctureBloodRadiusCm) * (1.f - Healed));
-			UE_CLOG(CVarAedirSkinBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Wounds] skin blood %d on %s at %s, radius %.1f, run %.1f cm"), Slot, *Wound.Bone.ToString(), *Point.ToCompactString(), Where.A, RunCm);
+			// A bruise keeps its size and turns from reddish purple to purple-blue and on to yellow, fading as it goes.
+			float Left = 1.f;
+			const float Stage = Wound.Type == EAedirWoundType::Bruise ? GetBruiseStage(Age, Left) : 0.f;
+			Where = FLinearColor(Point.X, Point.Y, Point.Z, WoundDecalRadius(Wound.Type, Severity, Wound.BruiseMm, CutBloodRadiusMinMaxCm, PunctureBloodRadiusCm));
 			// A bruise has no run: the material knows it by a run length below zero.
 			const bool bBruise = Wound.Type == EAedirWoundType::Bruise;
-			// A bruise turns by its healing; shed blood by how long it has had to dry, fresh while it still runs.
-			float Look = ComputeAge01(Wound.Type, Severity, Age);
+			// A bruise turns by its age; shed blood by how long it has had to dry, fresh while it still runs.
+			float Look = Stage;
 			if (!bBruise)
 			{
 				const float DrySeconds = FMath::Max(BloodDryGameHours, 0.01f) * AedirGameDaySeconds / 24.f;
@@ -1670,8 +1718,10 @@ void UAedirWoundComponent::UpdateSkinBlood()
 				}
 			}
 			// Washed off, the blood round it is gone, as much as was washed.
-			const float Left = bBruise ? 1.f : 1.f - static_cast<float>(Wound.Washed255) / 255.f;
-			How = FLinearColor(FMath::Max(Severity, 0.2f) * (bBruise ? BruiseOpacityScale : Left), Look, bBruise ? -1.f : RunCm, static_cast<float>(Wound.Id % 17));
+			Left = bBruise ? Left : 1.f - static_cast<float>(Wound.Washed255) / 255.f;
+			const float Strength = bBruise ? FMath::Lerp(static_cast<float>(BruiseStrengthMinMax.X), static_cast<float>(BruiseStrengthMinMax.Y), FMath::Clamp(Severity, 0.f, 1.f)) * BruiseOpacityScale * Left : FMath::Max(Severity, 0.2f) * Left;
+			How = FLinearColor(Strength, Look, bBruise ? -1.f : RunCm, static_cast<float>(Wound.Id % 17));
+			UE_CLOG(CVarAedirSkinBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Wounds] skin blood %d on %s at %s, radius %.1f, run %.1f cm, strength %.2f, look %.2f"), Slot, *Wound.Bone.ToString(), *Point.ToCompactString(), Where.A, RunCm, Strength, Look);
 		}
 		Texels[Slot] = Where;
 		Texels[WoundSkinBloodSlots + Slot] = How;
@@ -1923,7 +1973,8 @@ void UAedirWoundComponent::UpdateOpenCuts()
 		const float Gape = FMath::Max(0.f, 1.f - FMath::FloorToFloat(Healed * 100.f) / 100.f);
 		const bool bStab = Wound.Type == EAedirWoundType::Puncture;
 		const FVector2D& Widths = bStab ? StabHalfWidthMinMaxCm : CutHalfWidthMinMaxCm;
-		const float Wide = FMath::Lerp(static_cast<float>(Widths.X), static_cast<float>(Widths.Y), Severity) * Gape;
+		const float Depth = Wound.bToBone ? 1.f : Wound.GetDeepShare();
+		const float Wide = FMath::Lerp(static_cast<float>(Widths.X), static_cast<float>(Widths.Y), Severity) * Gape * (bStab ? 1.f : FMath::Lerp(1.f, DeepCutWideScale, FMath::Clamp(Depth, 0.f, 1.f)));
 		const float Long = bStab ? Wide * 1.6f : FMath::Lerp(static_cast<float>(CutHalfLengthMinMaxCm.X), static_cast<float>(CutHalfLengthMinMaxCm.Y), Severity);
 		if (Wide < 0.03f)
 		{
@@ -1939,7 +1990,6 @@ void UAedirWoundComponent::UpdateOpenCuts()
 		// How deep it goes in hundredths (0 the skin alone, 100 to the bone) as w's whole part, and how wide the muscle gapes
 		// (a share of the skin's half width, below 1) as its fraction: the materials open the muscle to the bone, cut a groove
 		// into it, or leave it whole.
-		const float Depth = Wound.bToBone ? 1.f : Wound.GetDeepShare();
 		const float MuscleGape = FMath::Clamp(MuscleGapeShare * Gape, 0.f, 0.99f);
 		const float DeepAndGape = Depth > 0.f && MuscleGape > 0.f ? FMath::Clamp(FMath::RoundToFloat(Depth * 100.f), 1.f, 100.f) + MuscleGape : 0.f;
 		Texels[WoundCutSlots * 2 + Count] = FLinearColor(Normal.X, Normal.Y, Normal.Z, DeepAndGape);
