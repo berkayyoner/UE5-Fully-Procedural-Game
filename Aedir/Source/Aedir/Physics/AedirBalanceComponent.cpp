@@ -148,6 +148,9 @@ namespace
 	// The blow moves the part it lands on, not the whole body through the air.
 	TAutoConsoleVariable<float> CVarAedirGrippedArmShare(TEXT("aedir.GrippedArmShare"), 0.3f, TEXT("How much of its own will the arm of a hand held onto a weapon's grip keeps."));
 	TAutoConsoleVariable<int32> CVarAedirBalanceLog(TEXT("aedir.BalanceLog"), 0, TEXT("Logs every frame where the weight is over the ground against the support of the feet, how far outside it, what holds the hips and trunk, the catching steps and the fall (1: the player, 2: everyone)."));
+	// How long after a blow the log follows the trunk and the head.
+	constexpr float AedirPainLeanWatchSeconds = 0.5f;
+	TAutoConsoleVariable<int32> CVarAedirPainLeanLog(TEXT("aedir.PainLeanLog"), 0, TEXT("Logs every blow that may bend the trunk toward the hurt side: the bone struck, how high it landed against the shoulders, the bend given, and how far the chest and the head went along the blow over the half second after it (1)."));
 	TAutoConsoleVariable<int32> CVarAedirDownLegLog(TEXT("aedir.DownLegLog"), 0, TEXT("Logs, ten times a second while down, how fast the hips go up and how bent and how strong each leg is (1)."));
 	TAutoConsoleVariable<int32> CVarAedirJointGuard(TEXT("aedir.JointGuard"), 1, TEXT("Elbows and knees bent the wrong way or far off to the side are turned back and their muscles pulled harder (1), logged too (2), or left (0)."));
 	TAutoConsoleVariable<int32> CVarAedirArmTrapRelease(TEXT("aedir.ArmTrapRelease"), 1, TEXT("An arm caught far off its pose against its joint limits is put back on it (1) or left (0)."));
@@ -193,9 +196,15 @@ namespace
 	// How much of its strength a living body keeps while it is down.
 	constexpr float AedirLivingFallMotorShare = 0.15f;
 	constexpr float AedirStepCatchGain = 0.16f;
-	// Going over is not judged for this long after a body is let into its physics, and a frame counts for no more than this.
+	// After a teleport or the body put back in its pose, the weight is not judged for this long (counted in
+	// frames of at most AedirToppleLongestFrameSeconds) and this many samples; a frame counts for no more than that.
+	constexpr float AedirComDistrustSeconds = 1.f;
+	// Going over is not judged for this long after a body is let into its physics.
 	constexpr float AedirToppleSpawnSettleSeconds = 1.f;
+	constexpr int32 AedirComDistrustSamples = 3;
 	constexpr float AedirToppleLongestFrameSeconds = 1.f / 30.f;
+	// Further than this beyond its own speed in one frame, the body was moved there, not walked.
+	constexpr float AedirComTeleportCm = 100.f;
 	constexpr float AedirStepCatchTiredShare = 0.4f;
 	constexpr float ComBalanceSampleIntervalSeconds = 0.1f;
 	constexpr float ComBalanceGroundToleranceCm = 12.f;
@@ -494,6 +503,17 @@ void UAedirBalanceComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		SetupMotors();
 	}
 
+	// Moved further in a frame than it could go, by a teleport or a respawn, the weight read off the body until it has
+	// caught up is not where it stands.
+	const FVector ActorNow = CharacterOwner->GetActorLocation();
+	if (bComActorSeen && FVector::DistSquared(ActorNow, ComActorLast) > FMath::Square(AedirComTeleportCm + static_cast<float>(CharacterOwner->GetVelocity().Size()) * DeltaTime))
+	{
+		DistrustCenterOfMass();
+	}
+	ComActorLast = ActorNow;
+	bComActorSeen = true;
+	ComDistrustSeconds = FMath::Max(ComDistrustSeconds - FMath::Min(DeltaTime, AedirToppleLongestFrameSeconds), 0.f);
+
 	ComSampleTimer -= DeltaTime;
 	if (ComSampleTimer <= 0.f)
 	{
@@ -547,6 +567,7 @@ void UAedirBalanceComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	LogBalanceFrame(DeltaTime);
 	UpdatePendingPushes(DeltaTime);
 	UpdateHitSway(DeltaTime);
+	UpdateBlowTiltWatches(DeltaTime);
 	UpdateMotors(DeltaTime, false);
 	SpawnAge += DeltaTime;
 	if (SpawnPosedLeft > 0.f)
@@ -1103,6 +1124,7 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 	if (!bGettingUp && (FVector::DistSquared(Now, Target) > FMath::Square(BodyTeleportCm) || DeltaTime > AedirBodyHitchSeconds))
 	{
 		BodyTeleportGrace = AedirBodyTeleportGraceSeconds;
+		DistrustCenterOfMass();
 		UE_LOG(LogAedir, Verbose, TEXT("[Fall] %s's body put back in its pose: hips %.0f cm off, frame %.3f s."), *GetNameSafe(GetOwner()), FVector::Dist(Now, Target), DeltaTime);
 		BodyControl->Teleported(Target - Now);
 		return;
@@ -1902,8 +1924,21 @@ void UAedirBalanceComponent::AddLeanDirection(const FVector& WorldDirection, flo
 	LeanDirection = (LeanDirection + PlanarDirection * Magnitude).GetClampedToMaxSize(1.f);
 }
 
+void UAedirBalanceComponent::DistrustCenterOfMass()
+{
+	ComDistrustSeconds = FMath::Max(ComDistrustSeconds, AedirComDistrustSeconds);
+	ComDistrustSamples = AedirComDistrustSamples;
+	ComSampleTimer = 0.f;
+}
+
+bool UAedirBalanceComponent::IsCenterOfMassTrusted() const
+{
+	return ComDistrustSeconds <= 0.f && ComDistrustSamples <= 0;
+}
+
 void UAedirBalanceComponent::SampleCenterOfMass()
 {
+	ComDistrustSamples = ComDistrustSeconds <= 0.f ? FMath::Max(ComDistrustSamples - 1, 0) : ComDistrustSamples;
 	bSupportGrounded = false;
 	SupportMargin = 0.f;
 	ComOffsetDirection = FVector::ZeroVector;
@@ -2217,7 +2252,7 @@ void UAedirBalanceComponent::ApplyCenterOfMassLoss(float DeltaTime)
 {
 	// Getting up, the hands, knees and seat carry the body, not the feet alone.
 	LastComLoss = 0.f;
-	if (!bSupportGrounded || bIsRagdoll || IsGettingUp())
+	if (!bSupportGrounded || bIsRagdoll || IsGettingUp() || !IsCenterOfMassTrusted())
 	{
 		return;
 	}
@@ -2835,6 +2870,21 @@ void UAedirBalanceComponent::MulticastBoneImpulse_Implementation(FName Bone, FVe
 				RecentBlows.RemoveAt(0);
 			}
 			RecentBlows.Add({ Bone, BodyMesh->GetBoneTransform(Bone).InverseTransformPosition(Location), Location, Now, static_cast<float>(Push.Size()) });
+			// Watched for the log: where the chest, the upper chest and the head stood against the hips as it landed.
+			if (CVarAedirPainLeanLog.GetValueOnGameThread() != 0 && !Push.IsNearlyZero())
+			{
+				FBlowTiltWatch& Watch = BlowTiltWatches.AddDefaulted_GetRef();
+				Watch.Bone = Bone;
+				Watch.Push = static_cast<float>(Push.Size());
+				Watch.Way = Push.GetSafeNormal2D();
+				Watch.Side = FVector::CrossProduct(FVector::UpVector, Watch.Way);
+				const FVector Hips = BodyMesh->GetBoneLocation(TEXT("pelvis"));
+				const FName Watched[3] = { TEXT("spine_03"), TEXT("spine_05"), TEXT("head") };
+				for (int32 Index = 0; Index < 3; ++Index)
+				{
+					Watch.Start[Index] = BodyMesh->GetBoneLocation(Watched[Index]) - Hips;
+				}
+			}
 		}
 		// The share of a blow on a shoulder sent on into the trunk is still that blow.
 		else if (Bone.ToString().StartsWith(TEXT("spine")) && (Same->Bone.ToString().StartsWith(TEXT("clavicle")) || Same->Bone.ToString().StartsWith(TEXT("upperarm"))))
@@ -2968,6 +3018,36 @@ void UAedirBalanceComponent::UpdateHitSway(float DeltaTime)
 	HeadSway = HeadSway.BoundToCube(HeadSwayMaxDegrees);
 }
 
+void UAedirBalanceComponent::UpdateBlowTiltWatches(float DeltaTime)
+{
+	// How far each watched part has gone along the blow's way and across it, against the hips; told once the watch is over.
+	const FName Watched[3] = { TEXT("spine_03"), TEXT("spine_05"), TEXT("head") };
+	for (int32 Index = BlowTiltWatches.Num() - 1; Index >= 0; --Index)
+	{
+		FBlowTiltWatch& Watch = BlowTiltWatches[Index];
+		Watch.Age += DeltaTime;
+		if (BodyMesh)
+		{
+			const FVector Hips = BodyMesh->GetBoneLocation(TEXT("pelvis"));
+			for (int32 Part = 0; Part < 3; ++Part)
+			{
+				const FVector Moved = BodyMesh->GetBoneLocation(Watched[Part]) - Hips - Watch.Start[Part];
+				const float Along = static_cast<float>(FVector::DotProduct(Moved, Watch.Way));
+				const float Across = static_cast<float>(FVector::DotProduct(Moved, Watch.Side));
+				Watch.Most[Part] = FMath::Max(Watch.Most[Part], Along);
+				Watch.Least[Part] = FMath::Min(Watch.Least[Part], Along);
+				Watch.MostSide[Part] = FMath::Abs(Across) > FMath::Abs(Watch.MostSide[Part]) ? Across : Watch.MostSide[Part];
+			}
+		}
+		if (Watch.Age >= AedirPainLeanWatchSeconds)
+		{
+			UE_LOG(LogAedir, Log, TEXT("[PainTilt] %s struck on %s (push %.0f), over %.1f s against the hips, along the blow (+ away from the striker) most/least, then across most: chest %.1f/%.1f %.1f, upper chest %.1f/%.1f %.1f, head %.1f/%.1f %.1f cm"),
+				*GetNameSafe(GetOwner()), *Watch.Bone.ToString(), Watch.Push, Watch.Age, Watch.Most[0], Watch.Least[0], Watch.MostSide[0], Watch.Most[1], Watch.Least[1], Watch.MostSide[1], Watch.Most[2], Watch.Least[2], Watch.MostSide[2]);
+			BlowTiltWatches.RemoveAt(Index);
+		}
+	}
+}
+
 void UAedirBalanceComponent::UpdatePelvisLean(float DeltaTime)
 {
 	// Even a little lost balance shows in the hips: the lean grows quickly at first.
@@ -3058,14 +3138,15 @@ float UAedirBalanceComponent::GetToppleCatchSeconds() const
 
 void UAedirBalanceComponent::UpdateTopple(float DeltaTime)
 {
-	// Down, getting up or not yet let into its physics, there is nothing to go over; nor in the first moments after, whose
-	// frames run long and whose weight is read off a body still coming out of the pose it was made in.
+	// Down, getting up or not yet let into its physics, there is nothing to go over; nor in the first moments after, the
+	// weight read off a body still coming out of the pose it was made in, nor while it is read off a body that has not
+	// caught up with a teleport or a frame longer than the physics could step through.
 	if (SpawnPosedLeft > 0.f)
 	{
 		ToppleSpawnSettleLeft = AedirToppleSpawnSettleSeconds;
 	}
 	ToppleSpawnSettleLeft = FMath::Max(ToppleSpawnSettleLeft - FMath::Min(DeltaTime, AedirToppleLongestFrameSeconds), 0.f);
-	if (bIsRagdoll || IsGettingUp() || SpawnPosedLeft > 0.f || ToppleSpawnSettleLeft > 0.f || DeltaTime <= 0.f)
+	if (bIsRagdoll || IsGettingUp() || SpawnPosedLeft > 0.f || ToppleSpawnSettleLeft > 0.f || !IsCenterOfMassTrusted() || DeltaTime <= 0.f)
 	{
 		ToppleOutCm = 0.f;
 		ToppleTipDegrees = 0.f;
@@ -3151,11 +3232,11 @@ void UAedirBalanceComponent::LogBalanceFrame(float DeltaTime)
 	const FVector Velocity = CharacterOwner->GetVelocity();
 	const UCharacterMovementComponent* Movement = CharacterOwner->GetCharacterMovement();
 	const float Slope = Movement && Movement->CurrentFloor.bBlockingHit ? FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(Movement->CurrentFloor.HitResult.ImpactNormal.Z), -1.f, 1.f))) : 0.f;
-	UE_LOG(LogAedir, Log, TEXT("[BalanceLog] %s t %.3f com %.1f %.1f bodies %.1f %.1f area %.0f edge %.1f bodiesedge %.1f margin %.1f counts %d out %.2f s | bal %.3f loss %.2f/s rec %.2f/s lean %.1f %.1f sink %.1f at %.0f | hips %.0f Hz off %.1f cm trunk %.0f Hz tilt %.1f pose %.1f | step %d urg %.2f way %.2f %.2f stumble %d stagger %.2f | speed %.0f slope %.0f down %d | topple %.1f for %.2f tip %.1f sink %.1f"),
+	UE_LOG(LogAedir, Log, TEXT("[BalanceLog] %s t %.3f com %.1f %.1f bodies %.1f %.1f area %.0f edge %.1f bodiesedge %.1f margin %.1f counts %d out %.2f s | bal %.3f loss %.2f/s rec %.2f/s lean %.1f %.1f sink %.1f at %.0f | hips %.0f Hz off %.1f cm trunk %.0f Hz tilt %.1f pose %.1f | step %d urg %.2f way %.2f %.2f stumble %d stagger %.2f | speed %.0f slope %.0f down %d | topple %.1f for %.2f tip %.1f sink %.1f | distrust %.2f s %d frame %.3f"),
 		*GetNameSafe(GetOwner()), World ? World->GetTimeSeconds() : 0.0, CenterOfMassWorld.X, CenterOfMassWorld.Y, BodiesCom.X, BodiesCom.Y, SupportAreaCm2, ComEdgeCm, BodiesEdge, SupportMargin, bComEdgeCounts ? 1 : 0, OutsideSeconds,
 		Balance, LastComLoss, LastRecovery, CurrentLean.Pitch, CurrentLean.Roll, SinkCm, SinkSpeed,
 		Control ? Control->HipLinearStrength * Upright : 0.f, FVector::Dist(Hips, PoseHips), Control ? Control->PostureStrength * Upright : 0.f, TrunkTilt, PoseTilt,
-		bStep ? 1 : 0, Urgency, StepWay.X, StepWay.Y, bStumbling ? 1 : 0, StaggerSeconds, Velocity.Size2D(), Slope, bIsRagdoll ? 1 : 0, ToppleOutCm, ToppleOutSeconds, ToppleTipDegrees, ToppleSinkCm);
+		bStep ? 1 : 0, Urgency, StepWay.X, StepWay.Y, bStumbling ? 1 : 0, StaggerSeconds, Velocity.Size2D(), Slope, bIsRagdoll ? 1 : 0, ToppleOutCm, ToppleOutSeconds, ToppleTipDegrees, ToppleSinkCm, ComDistrustSeconds, ComDistrustSamples, DeltaTime);
 }
 
 void UAedirBalanceComponent::UpdateStumbleWalk(float DeltaTime)

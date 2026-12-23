@@ -1871,6 +1871,22 @@ private:
 	};
 	TArray<FPendingPush> PendingPushes;
 	TArray<FAedirBlowLanded, TInlineAllocator<4>> RecentBlows;
+	// For aedir.PainLeanLog: each blow followed for PainLeanWatchSeconds, how far the chest, the upper chest and the head
+	// went along the blow's way (+, away from the striker) and against it, from where they were against the hips at the blow.
+	struct FBlowTiltWatch
+	{
+		FName Bone;
+		float Push = 0.f;
+		FVector Way = FVector::ZeroVector;
+		FVector Side = FVector::ZeroVector;
+		FVector Start[3];
+		float Most[3] = { 0.f, 0.f, 0.f };
+		float Least[3] = { 0.f, 0.f, 0.f };
+		float MostSide[3] = { 0.f, 0.f, 0.f };
+		float Age = 0.f;
+	};
+	TArray<FBlowTiltWatch, TInlineAllocator<4>> BlowTiltWatches;
+	void UpdateBlowTiltWatches(float DeltaTime);
 	// One part of a blow's push landing: on the physical body, the trunk's and head's sway and the hips.
 	// SwayShare: how much of the push sways the trunk in the pose (a blow to the head sways it less than its push).
 	void LandPush(FName Bone, const FVector& Impulse, const FVector& Location, float SwayShare = 1.f);
@@ -2195,8 +2211,17 @@ private:
 	float ToppleSinkCm = 0.f;
 	float ToppleOutSeconds = 0.f;
 	float ToppleFarSeconds = 0.f;
-	// How long yet, in frames no longer than a thirtieth of a second, the body just let into its physics is not judged.
+	// After a teleport or the body put back in its pose, how long yet and how many samples yet the weight is
+	// not judged against the feet.
+	void DistrustCenterOfMass();
+	bool IsCenterOfMassTrusted() const;
+	float ComDistrustSeconds = 0.f;
+	int32 ComDistrustSamples = 0;
+	// How long yet, in frames no longer than a thirtieth of a second, the body just let into its physics is not judged
+	// for going over.
 	float ToppleSpawnSettleLeft = 1.f;
+	FVector ComActorLast = FVector::ZeroVector;
+	bool bComActorSeen = false;
 	float OutsideSeconds = 0.f;
 	float LastComLoss = 0.f;
 	float LastRecovery = 0.f;
