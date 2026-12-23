@@ -1,0 +1,79 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Items/AedirClothCut.h"
+#include "AedirClothCutComponent.generated.h"
+
+class UTexture2D;
+
+// Clothes are cut where a blade cuts the body under them. Every new or lengthened cut or stab wound (read from the wound
+// list) leaves a slit or a hole of the same length at the same place in each soft piece worn over it, and in the braies
+// when they show there; the piece keeps it wherever it goes, and the clothing materials draw it open, its edges frayed,
+// the wound and its blood seen through it (cloth_marks.py).
+UCLASS(ClassGroup=(Aedir), meta=(BlueprintSpawnableComponent))
+class AEDIR_API UAedirClothCutComponent : public UActorComponent
+{
+	GENERATED_BODY()
+
+public:
+	UAedirClothCutComponent();
+
+	virtual void BeginPlay() override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+	// A slit is as long as the wound under it times this.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0.1))
+	float CutLengthShare = 1.f;
+
+	// How far a slit gapes: the cloth falls open wider than the skin, CutWidthShare times the wound's gape, and never less
+	// than CutGapeOfLength of its own half length or CutHalfWidthMinCm.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0))
+	float CutWidthShare = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0, ClampMax=0.5))
+	float CutGapeOfLength = 0.15f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0.05))
+	float CutHalfWidthMinCm = 0.4f;
+
+	// A point's hole is round, this many times as wide as the hole it leaves in the skin is long.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0.1))
+	float StabHoleShare = 1.f;
+
+	// The braies soak the blood of a cut through them in a stain this many times the slit's half length round it, as much
+	// as the wound is bad times BraiesSoakShare.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0))
+	float BraiesStainShare = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0, ClampMax=1))
+	float BraiesSoakShare = 0.9f;
+
+	// The cuts and the blood of the braies, which stay on the body.
+	UPROPERTY(ReplicatedUsing=OnRep_Braies)
+	TArray<FAedirClothCut> BraiesCuts;
+
+	UPROPERTY(ReplicatedUsing=OnRep_Braies)
+	TArray<FAedirBloodStain> BraiesStains;
+
+	// The braies' look is drawn again with them (after their material is made anew, too).
+	void DrawBraies();
+
+private:
+	UFUNCTION()
+	void HandleWounded(EAedirWoundType Type, FName Bone, float Severity);
+
+	UFUNCTION()
+	void OnRep_Braies();
+
+	// The cut a wound leaves in what is over it, in the body's bind pose; false when it leaves none.
+	bool MakeCut(const FAedirWound& Wound, FAedirClothCut& Cut) const;
+	bool Covers(const TArray<FName>& Bones, FName Bone) const;
+
+	// Each wound's severity and opening time when its cut was last made, so only new or lengthened wounds cut.
+	TMap<uint8, TPair<uint8, float>> Seen;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> BraiesMarks;
+	FTimerHandle BraiesDryTimer;
+};

@@ -16,6 +16,7 @@
 #include "Creature/AedirCreature.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Items/AedirClothCut.h"
 #include "Items/AedirInteractionComponent.h"
 #include "Items/AedirItemCatalog.h"
 #include "Items/AedirItemBodyComponent.h"
@@ -759,8 +760,15 @@ bool AAedirCatalogItem::BuildLaidArmour(const FAedirItemDef& Def)
 		const TArray<FSkeletalMaterial>& Slots = Model->GetMaterials();
 		for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
 		{
-			if (UMaterialInterface* Material = AedirScannedMaterial::Make(Piece, Def.WornLookFolder.IsEmpty() ? Slots[Slot].MaterialSlotName.ToString() : Def.WornLookFolder, !Model->GetMeshClothingAssets().IsEmpty()))
+			// Soft garments lie in their clothing material, so the cuts in them show on the ground too.
+			const bool bSoft = Def.ArmorMaterial == EAedirArmorMaterial::Soft;
+			if (UMaterialInterface* Material = AedirScannedMaterial::Make(Piece, Def.WornLookFolder.IsEmpty() ? Slots[Slot].MaterialSlotName.ToString() : Def.WornLookFolder, !Model->GetMeshClothingAssets().IsEmpty(), bSoft ? CatalogClothWornMaster() : nullptr))
 			{
+				if (UMaterialInstanceDynamic* Look = Cast<UMaterialInstanceDynamic>(Material); Look && bSoft)
+				{
+					Look->SetScalarParameterValue(TEXT("Soak"), Def.WornSoak);
+					Look->SetScalarParameterValue(TEXT("ClothFuzz"), Def.WornFuzz);
+				}
 				Piece->SetMaterial(Slot, Material);
 			}
 		}
@@ -851,9 +859,34 @@ void AAedirCatalogItem::RefreshStains()
 			Shown.Add(Piece);
 		}
 	}
+	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetTimeSeconds()) : 0.f;
+	const float DrySeconds = FMath::Max(StainDryGameHours, 0.01f) * ItemStainGameHourSeconds;
+	// The clothing materials draw the blood and the cuts themselves; anything else wears the blood over it.
+	TArray<UMeshComponent*> Overlaid;
+	for (UMeshComponent* Part : Shown)
+	{
+		bool bDrawn = false;
+		for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+		{
+			UMaterialInstanceDynamic* Look = Cast<UMaterialInstanceDynamic>(Part->GetMaterial(Slot));
+			if (Look && AedirClothMarks::Draws(Look) && GetNetMode() != NM_DedicatedServer)
+			{
+				AedirClothMarks::Draw(MarksData, Look, Stains, ClothCuts, Now, DrySeconds, ItemStainRunCm);
+				bDrawn = true;
+			}
+		}
+		if (!bDrawn)
+		{
+			Overlaid.Add(Part);
+		}
+		else if (StainMaterial && Part->GetOverlayMaterial() == StainMaterial)
+		{
+			Part->SetOverlayMaterial(nullptr);
+		}
+	}
 	if (Stains.IsEmpty())
 	{
-		for (UMeshComponent* Part : Shown)
+		for (UMeshComponent* Part : Overlaid)
 		{
 			if (Part->GetOverlayMaterial() == StainMaterial && StainMaterial)
 			{
@@ -863,7 +896,12 @@ void AAedirCatalogItem::RefreshStains()
 		GetWorldTimerManager().ClearTimer(StainDryTimer);
 		return;
 	}
-	if (Shown.IsEmpty() || GetNetMode() == NM_DedicatedServer)
+	// While there is blood on it, it is drawn again every little while as it dries.
+	if (!GetWorldTimerManager().IsTimerActive(StainDryTimer))
+	{
+		GetWorldTimerManager().SetTimer(StainDryTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { RefreshStains(); }), 2.f, true);
+	}
+	if (Overlaid.IsEmpty() || GetNetMode() == NM_DedicatedServer)
 	{
 		return;
 	}
@@ -883,8 +921,6 @@ void AAedirCatalogItem::RefreshStains()
 		StainMaterial = UMaterialInstanceDynamic::Create(Parent, this);
 		StainMaterial->SetTextureParameterValue(TEXT("Data"), StainData);
 	}
-	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetTimeSeconds()) : 0.f;
-	const float DrySeconds = FMath::Max(StainDryGameHours, 0.01f) * ItemStainGameHourSeconds;
 	FLinearColor* Texels = new FLinearColor[ItemStainSlots * 2];
 	const int32 Count = FMath::Min(Stains.Num(), ItemStainSlots);
 	for (int32 Slot = 0; Slot < ItemStainSlots; ++Slot)
@@ -908,14 +944,9 @@ void AAedirCatalogItem::RefreshStains()
 			delete Regions;
 		});
 	StainMaterial->SetScalarParameterValue(TEXT("Count"), static_cast<float>(Count));
-	for (UMeshComponent* Part : Shown)
+	for (UMeshComponent* Part : Overlaid)
 	{
 		Part->SetOverlayMaterial(StainMaterial);
-	}
-	// While there is blood on it, it is drawn again every little while as it dries.
-	if (!GetWorldTimerManager().IsTimerActive(StainDryTimer))
-	{
-		GetWorldTimerManager().SetTimer(StainDryTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { RefreshStains(); }), 2.f, true);
 	}
 }
 

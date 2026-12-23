@@ -11,6 +11,7 @@ import os
 import sys
 import unreal
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cloth_marks
 import cloth_soil
 
 SRC = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "keep" else ""
@@ -237,6 +238,8 @@ link(look4, cloth, "Look")
 link(scalar("WornFuzz", 0.5), cloth, "WornFuzz")
 # The wet and the dirt of the day over all of it (cloth_soil.py).
 col, rough, fuzz, cloth = cloth_soil.add_soil(mat, node, custom, link, scalar, colour, col, rough, fuzz, cloth)
+# The blood soaked into it and the cuts blades left (cloth_marks.py).
+col, rough, whole = cloth_marks.add_marks(mat, node, custom, link, scalar, colour, col, rough)
 attrs_pin(col, ("BaseColor",))
 attrs_pin(rough, ("Roughness",))
 attrs_pin(fuzz, ("SubsurfaceColor",))
@@ -256,7 +259,11 @@ link(look4, fray, "Look")
 link(uv1, fray, "Seam")
 for name, value in (("FrayThreadCm", 0.07), ("FrayAmount", 0.8), ("FrayThreadFill", 0.35), ("FrayWhole", 0.15), ("FraySparse", 0.6)):
     link(scalar(name, value), fray, name)
-attrs_pin(fray, ("OpacityMask",))
+# Whole where both the hem's threads and the cuts leave it.
+kept = custom(-250, 700, unreal.CustomMaterialOutputType.CMOT_FLOAT1, "return min(A, B);", ["A", "B"])
+link(fray, kept, "A")
+link(whole, kept, "B")
+attrs_pin(kept, ("OpacityMask",))
 
 lib.recompile_material(mat)
 assets.save_loaded_asset(mat)

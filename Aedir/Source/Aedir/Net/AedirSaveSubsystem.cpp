@@ -282,6 +282,11 @@ bool UAedirSaveSubsystem::SaveWorld(const FString& Slot)
 			Stain.WoundId = 0;
 			ItemSave.Stains.Add(Stain);
 		}
+		for (FAedirClothCut Cut : Item->ClothCuts)
+		{
+			Cut.WoundId = 0;
+			ItemSave.Cuts.Add(Cut);
+		}
 		Save->LooseItems.Add(ItemSave);
 	}
 
@@ -504,9 +509,10 @@ bool UAedirSaveSubsystem::LoadWorld(const FString& Slot)
 
 	for (const FAedirItemSave& ItemSave : Save->LooseItems)
 	{
-		if (AAedirItemActor* Item = SaveSubsystemSpawnItem(World, ItemSave.ItemClass, ItemSave.Transform, ItemSave.CatalogId); Item && !ItemSave.Stains.IsEmpty())
+		if (AAedirItemActor* Item = SaveSubsystemSpawnItem(World, ItemSave.ItemClass, ItemSave.Transform, ItemSave.CatalogId); Item && (!ItemSave.Stains.IsEmpty() || !ItemSave.Cuts.IsEmpty()))
 		{
 			const float LoadNow = static_cast<float>(World->GetTimeSeconds());
+			Item->ClothCuts = ItemSave.Cuts;
 			Item->Stains = ItemSave.Stains;
 			for (FAedirBloodStain& Stain : Item->Stains)
 			{

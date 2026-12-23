@@ -220,6 +220,7 @@ void AAedirItemActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
 	DOREPLIFETIME(AAedirItemActor, bWorn);
 	DOREPLIFETIME(AAedirItemActor, bStowed);
 	DOREPLIFETIME(AAedirItemActor, Stains);
+	DOREPLIFETIME(AAedirItemActor, ClothCuts);
 }
 
 namespace
@@ -228,6 +229,8 @@ namespace
 	constexpr float ItemStainGoneAmount = 0.03f;
 	constexpr float ItemStainMergeShare = 0.6f;
 	constexpr int32 ItemStainMax = 64;
+	// As many cuts as the clothing materials draw; the oldest goes first.
+	constexpr int32 ItemCutMax = 32;
 }
 
 bool AAedirItemActor::TakesBlood() const
@@ -260,6 +263,29 @@ void AAedirItemActor::SoakBlood(const FVector& Where, float Radius, float Amount
 	Stain->Radius = FMath::Max(Stain->Radius, Radius);
 	Stain->Amount = FMath::Clamp(FMath::Max(Stain->Amount, Amount), 0.f, 1.f);
 	Stain->ShedTime = Now;
+	RefreshStains();
+}
+
+void AAedirItemActor::CutCloth(const FAedirClothCut& Cut)
+{
+	if (!HasAuthority() || !TakesBlood() || Cut.HalfLengthCm <= 0.f)
+	{
+		return;
+	}
+	FAedirClothCut* Same = ClothCuts.FindByPredicate([&Cut](const FAedirClothCut& C) { return C.WoundId == Cut.WoundId && C.WoundId != 0 && C.bStab == Cut.bStab; });
+	if (Same)
+	{
+		Same->HalfLengthCm = FMath::Max(Same->HalfLengthCm, Cut.HalfLengthCm);
+		Same->HalfWidthCm = FMath::Max(Same->HalfWidthCm, Cut.HalfWidthCm);
+	}
+	else
+	{
+		if (ClothCuts.Num() >= ItemCutMax)
+		{
+			ClothCuts.RemoveAt(0);
+		}
+		ClothCuts.Add(Cut);
+	}
 	RefreshStains();
 }
 
@@ -1205,6 +1231,11 @@ void AAedirItemActor::TakeOff()
 		return;
 	}
 	bWorn = false;
+	// Its cuts no longer belong to the wounds of the one who wore it.
+	for (FAedirClothCut& Cut : ClothCuts)
+	{
+		Cut.WoundId = 0;
+	}
 	ClearWornLook();
 }
 

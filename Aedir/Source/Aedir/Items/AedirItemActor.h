@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Combat/AedirCombatTypes.h"
+#include "Items/AedirClothCut.h"
 #include "Items/AedirItemTypes.h"
 #include "Wounds/AedirWoundTypes.h"
 #include "AedirItemActor.generated.h"
@@ -226,6 +227,13 @@ public:
 
 	// Whether it takes blood: cloth does, armour of metal or a weapon does not.
 	bool TakesBlood() const;
+
+	// Where blades went through it, kept with it wherever it goes (clothes only).
+	UPROPERTY(ReplicatedUsing=OnRep_Stains)
+	TArray<FAedirClothCut> ClothCuts;
+
+	// Server only. A blade went through it: the cut of the same wound grows to the new one's length, any other is added.
+	void CutCloth(const FAedirClothCut& Cut);
 
 	// The stains are drawn anew (they changed, or they dry).
 	virtual void RefreshStains() {}

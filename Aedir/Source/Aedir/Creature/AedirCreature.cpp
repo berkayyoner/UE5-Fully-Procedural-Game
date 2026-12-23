@@ -21,6 +21,7 @@
 #include "ClothingAsset.h"
 #include "Graphics/AedirScannedMaterial.h"
 #include "Items/AedirCatalogItem.h"
+#include "Items/AedirClothCutComponent.h"
 #include "Items/AedirClothSoilComponent.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
@@ -102,6 +103,7 @@ AAedirCreature::AAedirCreature(const FObjectInitializer& ObjectInitializer)
 	Interaction = CreateDefaultSubobject<UAedirInteractionComponent>(TEXT("Interaction"));
 	Combat = CreateDefaultSubobject<UAedirCombatComponent>(TEXT("Combat"));
 	ClothSoil = CreateDefaultSubobject<UAedirClothSoilComponent>(TEXT("ClothSoil"));
+	ClothCut = CreateDefaultSubobject<UAedirClothCutComponent>(TEXT("ClothCut"));
 	Footsteps = CreateDefaultSubobject<UAedirFootstepComponent>(TEXT("Footsteps"));
 	Wounds = CreateDefaultSubobject<UAedirWoundComponent>(TEXT("Wounds"));
 	Gesture = CreateDefaultSubobject<UAedirGestureComponent>(TEXT("Gesture"));
@@ -332,6 +334,10 @@ void AAedirCreature::ApplyBraiesLook()
 	for (int32 Slot = 0; Slot < FMath::Max(Braies->GetNumMaterials(), 1); ++Slot)
 	{
 		Braies->SetMaterial(Slot, Look);
+	}
+	if (ClothCut)
+	{
+		ClothCut->DrawBraies();
 	}
 }
 

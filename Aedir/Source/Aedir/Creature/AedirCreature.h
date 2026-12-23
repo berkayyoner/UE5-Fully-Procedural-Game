@@ -12,6 +12,7 @@ class UAedirGaitComponent;
 class UAedirGestureComponent;
 class UAedirInteractionComponent;
 class UAedirClothSoilComponent;
+class UAedirClothCutComponent;
 class UAedirStatsComponent;
 class UAedirWoundComponent;
 
@@ -41,6 +42,10 @@ public:
 	// The wet and the dirt of what it wears.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Creature")
 	TObjectPtr<UAedirClothSoilComponent> ClothSoil;
+
+	// The cuts blades leave in what it wears.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Creature")
+	TObjectPtr<UAedirClothCutComponent> ClothCut;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Creature")
 	TObjectPtr<UAedirCombatComponent> Combat;

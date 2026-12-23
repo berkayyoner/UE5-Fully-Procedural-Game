@@ -165,9 +165,11 @@ private:
 	virtual void ApplyWornLook() override;
 	virtual void ClearWornLook() override;
 
-	// The blood soaked into it, drawn over the worn model or the pieces laid out on the ground with the same look as blood
-	// on the skin, drying over StainDryGameHours.
+	// The blood soaked into it and the cuts in it: the clothing materials draw both in the cloth (AedirClothMarks); any
+	// other look has the blood drawn over it as on the skin. Blood dries over StainDryGameHours.
 	virtual void RefreshStains() override;
+	UPROPERTY(Transient)
+	TObjectPtr<class UTexture2D> MarksData;
 	UPROPERTY(Transient)
 	TObjectPtr<class UMaterialInstanceDynamic> StainMaterial;
 	UPROPERTY(Transient)

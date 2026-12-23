@@ -2,11 +2,13 @@
 # Builds /Game/Aedir/Cloth/M_AedirClothWorn, the material of the catalog's worn garments: the scanned model's own maps
 # (BaseColor, Normal, Masks: red roughness, green metal times MetalScale, sampled as M_AedirScanned samples them, so a
 # clean dry garment looks as it did there), the Cloth shading model with a fuzz of the cloth's own colour (ClothFuzz, none
-# by default, none for metal), two-sided, and the wet and the dirt of the day over it (cloth_soil.py).
+# by default, none for metal), two-sided, the wet and the dirt of the day over it (cloth_soil.py), and the blood and the
+# cuts of a fight (cloth_marks.py).
 import os
 import sys
 import unreal
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cloth_marks
 import cloth_soil
 
 FOLDER = "/Game/Aedir/Cloth"
@@ -28,6 +30,7 @@ if mat:
 else:
     mat = tools.create_asset(NAME, FOLDER, unreal.Material, unreal.MaterialFactoryNew())
 mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_CLOTH)
+mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
 mat.set_editor_property("two_sided", True)
 mat.set_editor_property("used_with_skeletal_mesh", True)
 mat.set_editor_property("used_with_clothing", True)
@@ -116,6 +119,9 @@ link(scalar("ClothFuzz", 0.0), cloth_in, "ClothFuzz")
 link(mask_rgb, cloth_in, "M")
 
 col, rough, fuzz, cloth = cloth_soil.add_soil(mat, node, custom, link, scalar, colour, colour_in, rough_in, fuzz_in, cloth_in)
+# The blood soaked into it and the cuts blades left (cloth_marks.py).
+col, rough, whole = cloth_marks.add_marks(mat, node, custom, link, scalar, colour, col, rough)
+attrs_pin(whole, ("OpacityMask",))
 # A garment worn over another (a shirt over trousers) is drawn LayerOutCm further out from the body below LayerTopCm (on
 # the body as made, fading in over LayerFadeCm above it), so the waist and the ties under it do not show through.
 layer = custom(-700, 200, unreal.CustomMaterialOutputType.CMOT_FLOAT3,

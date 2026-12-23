@@ -99,6 +99,10 @@ struct AEDIR_API FAedirItemSave
 	// The blood soaked into it; each stain's time as seconds before the save.
 	UPROPERTY()
 	TArray<FAedirBloodStain> Stains;
+
+	// Where blades went through it.
+	UPROPERTY()
+	TArray<FAedirClothCut> Cuts;
 };
 
 // A person of the world, as far as the story needs to remember them.
