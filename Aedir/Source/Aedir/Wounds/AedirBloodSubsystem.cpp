@@ -2,10 +2,14 @@
 
 
 #include "Aedir.h"
+#include "Wounds/AedirHitchLog.h"
 #include "Components/DecalComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/AssetManager.h"
 #include "Engine/HitResult.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
@@ -95,7 +99,6 @@ namespace
 AAedirBloodDrop::AAedirBloodDrop()
 {
 	PrimaryActorTick.bCanEverTick = false;
-	InitialLifeSpan = BloodDropLifeSpan;
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereMesh(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 
@@ -125,24 +128,50 @@ AAedirBloodDrop::AAedirBloodDrop()
 	Mesh->OnComponentHit.AddDynamic(this, &AAedirBloodDrop::OnDropHit);
 }
 
-void AAedirBloodDrop::Launch(const FVector& Velocity, UMaterialInterface* Material, float Size)
+void AAedirBloodDrop::Launch(const FVector& Location, const FVector& Velocity, UMaterialInterface* Material, float Size)
 {
 	SizeShare = FMath::Clamp(Size, 0.05f, 1.f);
-	if (SizeShare < 1.f)
-	{
-		Mesh->SetRelativeScale3D(FVector(BloodDropScale * SizeShare));
-	}
-	if (Material)
+	bSplatted = false;
+	bParked = false;
+	SetActorLocationAndRotation(Location, FRotator::ZeroRotator, false, nullptr, ETeleportType::ResetPhysics);
+	Mesh->SetRelativeScale3D(FVector(BloodDropScale * SizeShare));
+	if (Material && Mesh->GetMaterial(0) != Material)
 	{
 		Mesh->SetMaterial(0, Material);
 	}
-
+	SetActorHiddenInGame(false);
+	Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Mesh->SetSimulatePhysics(true);
+	Mesh->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
 	Mesh->SetPhysicsLinearVelocity(Velocity);
+	SetLifeSpan(BloodDropLifeSpan);
 	LaunchedFrom = GetActorLocation();
+}
+
+void AAedirBloodDrop::Park()
+{
+	bParked = true;
+	bSplatted = true;
+	Mesh->SetSimulatePhysics(false);
+	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SetActorHiddenInGame(true);
+	SetLifeSpan(0.f);
+}
+
+void AAedirBloodDrop::LifeSpanExpired()
+{
+	// Its time up before it landed: put away, as one that landed is.
+	if (UAedirBloodSubsystem* Blood = GetWorld() ? GetWorld()->GetSubsystem<UAedirBloodSubsystem>() : nullptr)
+	{
+		Blood->ReturnDrop(this);
+		return;
+	}
+	Super::LifeSpanExpired();
 }
 
 void AAedirBloodDrop::OnDropHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComponent, FVector NormalImpulse, const FHitResult& Hit)
 {
+	AEDIR_HITCH_SCOPE("DropHit");
 	if (bSplatted)
 	{
 		return;
@@ -151,15 +180,14 @@ void AAedirBloodDrop::OnDropHit(UPrimitiveComponent* HitComponent, AActor* Other
 	bSplatted = true;
 	UE_LOG(LogAedir, Verbose, TEXT("[Blood] drop hit %s after %.2f s at %s, %.0f cm out along the ground from %s"), *GetNameSafe(OtherActor), GetGameTimeSinceCreation(), *Hit.ImpactPoint.ToCompactString(), FVector::Dist2D(LaunchedFrom, Hit.ImpactPoint), *LaunchedFrom.ToCompactString());
 
-	if (UWorld* World = GetWorld())
+	UAedirBloodSubsystem* Blood = GetWorld() ? GetWorld()->GetSubsystem<UAedirBloodSubsystem>() : nullptr;
+	if (!Blood)
 	{
-		if (UAedirBloodSubsystem* Blood = World->GetSubsystem<UAedirBloodSubsystem>())
-		{
-			Blood->SpawnSplat(Hit.ImpactPoint, Hit.ImpactNormal, BloodDropHitSplatScale * SizeShare);
-		}
+		Destroy();
+		return;
 	}
-
-	Destroy();
+	Blood->SpawnSplat(Hit.ImpactPoint, Hit.ImpactNormal, BloodDropHitSplatScale * SizeShare);
+	Blood->ReturnDrop(this);
 }
 
 AAedirBloodBurst::AAedirBloodBurst()
@@ -173,6 +201,7 @@ AAedirBloodBurst::AAedirBloodBurst()
 
 void AAedirBloodBurst::Throw(TArray<FAedirBurstDrop>&& Thrown, UMaterialInterface* Material)
 {
+	AEDIR_HITCH_SCOPE("BurstThrow");
 	Drops = MoveTemp(Thrown);
 	Build(true);
 	if (Material)
@@ -183,6 +212,7 @@ void AAedirBloodBurst::Throw(TArray<FAedirBurstDrop>&& Thrown, UMaterialInterfac
 
 void AAedirBloodBurst::Tick(float DeltaSeconds)
 {
+	AEDIR_HITCH_SCOPE("BurstTick");
 	Super::Tick(DeltaSeconds);
 	const FVector Gravity(0.f, 0.f, GetWorld() ? GetWorld()->GetGravityZ() : -980.f);
 	bool bAny = false;
@@ -259,6 +289,39 @@ bool UAedirBloodSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 	return World && World->IsGameWorld();
 }
 
+void UAedirBloodSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (!BloodCanSpawn(&InWorld) || WoundAssets.IsValid() || !UAssetManager::IsInitialized())
+	{
+		return;
+	}
+	// The wounds' own materials, and all of the layers under the skin with the open skins that show them.
+	TArray<FSoftObjectPath> Paths = {
+		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_AedirBloodSkin.M_AedirBloodSkin")),
+		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_BloodRun.M_BloodRun")),
+		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_Wound_Cut.M_Wound_Cut")),
+		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_Wound_Bruise.M_Wound_Bruise")),
+		FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_Blood_Splat.M_Blood_Splat")),
+	};
+	// The registry may not have gone through that folder yet as the world begins: it is gone through now, it is small.
+	TArray<FAssetData> Layers;
+	IAssetRegistry& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+	Registry.ScanPathsSynchronous({ TEXT("/Game/Aedir/Characters/Anatomy") });
+	Registry.GetAssetsByPath(FName(TEXT("/Game/Aedir/Characters/Anatomy")), Layers, false);
+	for (const FAssetData& Layer : Layers)
+	{
+		Paths.AddUnique(Layer.GetSoftObjectPath());
+	}
+	const double Began = FPlatformTime::Seconds();
+	const int32 Count = Paths.Num();
+	WoundAssets = UAssetManager::GetStreamableManager().RequestAsyncLoad(Paths, FStreamableDelegate::CreateWeakLambda(this, [Began, Count]()
+	{
+		UE_LOG(LogAedir, Log, TEXT("[Blood] %d wound assets loaded in the background in %.1f s"), Count, FPlatformTime::Seconds() - Began);
+	}), FStreamableManager::AsyncLoadHighPriority, true);
+	UE_LOG(LogAedir, Log, TEXT("[Blood] loading %d wound assets in the background"), Count);
+}
+
 TStatId UAedirBloodSubsystem::GetStatId() const
 {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UAedirBloodSubsystem, STATGROUP_Tickables);
@@ -266,8 +329,30 @@ TStatId UAedirBloodSubsystem::GetStatId() const
 
 void UAedirBloodSubsystem::Tick(float DeltaTime)
 {
+	AEDIR_HITCH_SCOPE("BloodTick");
 	Super::Tick(DeltaTime);
 	const UWorld* World = GetWorld();
+	// Drops made ahead, a few a frame, for the next sprays to take.
+	Ready.RemoveAll([](const TWeakObjectPtr<AAedirBloodDrop>& Drop) { return !Drop.IsValid(); });
+	for (int32 Made = 0; World && BloodCanSpawn(World) && Made < DropsMadePerFrame && Ready.Num() < DropsKeptReady; ++Made)
+	{
+		AAedirBloodDrop* Drop = MakeDrop(FVector::ZeroVector);
+		if (!Drop)
+		{
+			break;
+		}
+		Drop->Park();
+		Ready.Add(Drop);
+	}
+	// After a great deal of blood more are put away than are kept ready: the oldest of those over twice as many go, one a frame.
+	if (Ready.Num() > 2 * DropsKeptReady)
+	{
+		if (AAedirBloodDrop* Spare = Ready[0].Get())
+		{
+			Spare->Destroy();
+		}
+		Ready.RemoveAt(0);
+	}
 	if (Waiting.IsEmpty() || !World)
 	{
 		return;
@@ -295,6 +380,7 @@ void UAedirBloodSubsystem::Tick(float DeltaTime)
 
 void UAedirBloodSubsystem::SpawnDrop(const FVector& Location, const FVector& Velocity, float Size)
 {
+	AEDIR_HITCH_SCOPE("SpawnDrop");
 	UWorld* World = GetWorld();
 	if (!BloodCanSpawn(World))
 	{
@@ -306,23 +392,47 @@ void UAedirBloodSubsystem::SpawnDrop(const FVector& Location, const FVector& Vel
 	{
 		if (AAedirBloodDrop* Oldest = Drops[0].Get())
 		{
-			Oldest->Destroy();
+			ReturnDrop(Oldest);
 		}
 
 		Drops.RemoveAt(0);
 	}
 
-	FActorSpawnParameters SpawnParameters;
-	SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-
-	AAedirBloodDrop* Drop = World->SpawnActor<AAedirBloodDrop>(AAedirBloodDrop::StaticClass(), Location, FRotator::ZeroRotator, SpawnParameters);
+	// One put away if there is one, else a new one.
+	AAedirBloodDrop* Drop = nullptr;
+	while (!Drop && !Ready.IsEmpty())
+	{
+		Drop = Ready.Pop(EAllowShrinking::No).Get();
+	}
+	if (!Drop)
+	{
+		Drop = MakeDrop(Location);
+	}
 	if (!Drop)
 	{
 		return;
 	}
 
-	Drop->Launch(Velocity, GetDropMaterial(), Size);
+	Drop->Launch(Location, Velocity, GetDropMaterial(), Size);
 	Drops.Add(Drop);
+}
+
+AAedirBloodDrop* UAedirBloodSubsystem::MakeDrop(const FVector& Location)
+{
+	AEDIR_HITCH_SCOPE("MakeDrop");
+	FActorSpawnParameters SpawnParameters;
+	SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	return GetWorld()->SpawnActor<AAedirBloodDrop>(AAedirBloodDrop::StaticClass(), Location, FRotator::ZeroRotator, SpawnParameters);
+}
+
+void UAedirBloodSubsystem::ReturnDrop(AAedirBloodDrop* Drop)
+{
+	if (!Drop || Drop->IsParked())
+	{
+		return;
+	}
+	Drop->Park();
+	Ready.Add(Drop);
 }
 
 void UAedirBloodSubsystem::SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force,
@@ -421,6 +531,7 @@ int32 UAedirBloodSubsystem::CountBloodAt(const FVector& Location, float RadiusCm
 
 void UAedirBloodSubsystem::SpawnSplat(const FVector& Location, const FVector& Normal, float Scale)
 {
+	AEDIR_HITCH_SCOPE("SpawnSplat");
 	UWorld* World = GetWorld();
 	if (!BloodCanSpawn(World))
 	{
@@ -436,12 +547,10 @@ void UAedirBloodSubsystem::SpawnSplat(const FVector& Location, const FVector& No
 	PruneSplats();
 	while (Splats.Num() >= MaxSplats)
 	{
+		// A splat's component hangs on the world's settings, which are never destroyed: the component itself goes.
 		if (UDecalComponent* Oldest = Splats[0].Get())
 		{
-			if (AActor* OldestOwner = Oldest->GetOwner())
-			{
-				OldestOwner->Destroy();
-			}
+			Oldest->DestroyComponent();
 		}
 
 		Splats.RemoveAt(0);
@@ -493,10 +602,14 @@ void UAedirBloodSubsystem::SpawnSplat(const FVector& Location, const FVector& No
 		}
 	}
 
-	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
-	Material->SetScalarParameterValue(FName(TEXT("Fade")), 1.f);
+	// Every splat looks the same until it fades, which the decal does itself: they all wear one material.
+	if (!SplatMaterial)
+	{
+		SplatMaterial = UMaterialInstanceDynamic::Create(Base, this);
+		SplatMaterial->SetScalarParameterValue(FName(TEXT("Fade")), 1.f);
+	}
 
-	UDecalComponent* Decal = UGameplayStatics::SpawnDecalAtLocation(World, Material, SplatSize, Where, Rotation, 0.f);
+	UDecalComponent* Decal = UGameplayStatics::SpawnDecalAtLocation(World, SplatMaterial, SplatSize, Where, Rotation, 0.f);
 	if (!Decal)
 	{
 		return;
@@ -525,7 +638,7 @@ void UAedirBloodSubsystem::PruneDrops()
 {
 	Drops.RemoveAll([](const TWeakObjectPtr<AAedirBloodDrop>& Drop)
 	{
-		return !Drop.IsValid();
+		return !Drop.IsValid() || Drop->IsParked();
 	});
 }
 

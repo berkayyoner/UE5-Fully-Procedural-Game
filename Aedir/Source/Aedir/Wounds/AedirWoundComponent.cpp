@@ -26,6 +26,7 @@
 #include "Net/UnrealNetwork.h"
 #include "UObject/SoftObjectPath.h"
 #include "Wounds/AedirBloodSubsystem.h"
+#include "Wounds/AedirHitchLog.h"
 #include "Items/AedirItemActor.h"
 #include "GameFramework/CharacterMovementComponent.h"
 
@@ -206,24 +207,81 @@ namespace
 	constexpr double WoundCutWayLeast = 0.3;
 	const TCHAR* const WoundAnatomyPath = TEXT("/Game/Aedir/Characters/Anatomy/");
 
-	// A mesh's surface in the bind pose as points this close together (cm), read once.
+	// A mesh's surface in the bind pose as points this close together (cm), read once, and sorted into boxes this wide
+	// (cm) so the nearest of them is looked for only round the place asked about.
 	constexpr double WoundSurfaceStepCm = 1.0;
-	const TArray<FVector3f>& WoundSurface(const USkeletalMesh* Mesh)
+	constexpr float WoundSurfaceBoxCm = 4.f;
+
+	struct FWoundSurface
 	{
-		static TMap<FName, TArray<FVector3f>> Known;
+		TArray<FVector3f> Points;
+		FVector3f Low = FVector3f::ZeroVector;
+		FIntVector Boxes = FIntVector::ZeroValue;
+		// For each box, where its points start in Sorted (one more at the end); Sorted holds the points' indices box by box,
+		// each box's in the order of the points.
+		TArray<int32> BoxStart;
+		TArray<int32> Sorted;
+
+		FIntVector BoxOf(const FVector3f& Point) const
+		{
+			const FVector3f In = (Point - Low) / WoundSurfaceBoxCm;
+			return FIntVector(FMath::Clamp(FMath::FloorToInt(In.X), 0, Boxes.X - 1), FMath::Clamp(FMath::FloorToInt(In.Y), 0, Boxes.Y - 1), FMath::Clamp(FMath::FloorToInt(In.Z), 0, Boxes.Z - 1));
+		}
+
+		int32 IndexOf(const FIntVector& Box) const
+		{
+			return (Box.Z * Boxes.Y + Box.Y) * Boxes.X + Box.X;
+		}
+
+		void Sort()
+		{
+			if (Points.IsEmpty())
+			{
+				return;
+			}
+			FBox3f Bounds(Points);
+			Low = Bounds.Min;
+			const FVector3f Size = Bounds.GetSize() / WoundSurfaceBoxCm;
+			Boxes = FIntVector(FMath::Max(FMath::CeilToInt(Size.X), 1), FMath::Max(FMath::CeilToInt(Size.Y), 1), FMath::Max(FMath::CeilToInt(Size.Z), 1));
+			BoxStart.SetNumZeroed(Boxes.X * Boxes.Y * Boxes.Z + 1);
+			TArray<int32> Of;
+			Of.SetNumUninitialized(Points.Num());
+			for (int32 Index = 0; Index < Points.Num(); ++Index)
+			{
+				Of[Index] = IndexOf(BoxOf(Points[Index]));
+				++BoxStart[Of[Index] + 1];
+			}
+			for (int32 Box = 1; Box < BoxStart.Num(); ++Box)
+			{
+				BoxStart[Box] += BoxStart[Box - 1];
+			}
+			TArray<int32> Next(BoxStart);
+			Sorted.SetNumUninitialized(Points.Num());
+			for (int32 Index = 0; Index < Points.Num(); ++Index)
+			{
+				Sorted[Next[Of[Index]]++] = Index;
+			}
+		}
+	};
+
+	const FWoundSurface& WoundSurface(const USkeletalMesh* Mesh)
+	{
+		static TMap<FName, FWoundSurface> Known;
 		const FName Name = Mesh ? FName(*Mesh->GetPathName()) : NAME_None;
-		if (const TArray<FVector3f>* Have = Known.Find(Name))
+		if (const FWoundSurface* Have = Known.Find(Name))
 		{
 			return *Have;
 		}
-		TArray<FVector3f>& Points = Known.Add(Name);
+		FWoundSurface& Surface = Known.Add(Name);
+		TArray<FVector3f>& Points = Surface.Points;
+		AEDIR_HITCH_SCOPE("SurfaceBuild");
 		const FSkeletalMeshRenderData* Render = Mesh ? Mesh->GetResourceForRendering() : nullptr;
 		const FSkeletalMeshLODRenderData* Lod = Render && !Render->LODRenderData.IsEmpty() ? &Render->LODRenderData[0] : nullptr;
 		const FPositionVertexBuffer* At = Lod ? &Lod->StaticVertexBuffers.PositionVertexBuffer : nullptr;
 		const FRawStaticIndexBuffer16or32Interface* Indices = Lod ? Lod->MultiSizeIndexContainer.GetIndexBuffer() : nullptr;
 		if (!At || !At->GetVertexData() || !Indices)
 		{
-			return Points;
+			return Surface;
 		}
 		for (const FSkelMeshRenderSection& Section : Lod->RenderSections)
 		{
@@ -248,23 +306,59 @@ namespace
 				}
 			}
 		}
-		return Points;
+		Surface.Sort();
+		return Surface;
 	}
 
-	const FVector3f* WoundNearest(const TArray<FVector3f>& Points, const FVector& To)
+	// The point of the surface nearest a place, the first of them in their order where two are as near. The boxes are gone
+	// through shell by shell outwards from the place's own, until every point not yet seen lies further than the nearest.
+	const FVector3f* WoundNearest(const FWoundSurface& Surface, const FVector& To)
 	{
-		const FVector3f Where(To);
-		const FVector3f* Best = nullptr;
-		float BestSquared = TNumericLimits<float>::Max();
-		for (const FVector3f& Point : Points)
+		AEDIR_HITCH_SCOPE("Nearest");
+		if (Surface.Points.IsEmpty())
 		{
-			if (const float Squared = FVector3f::DistSquared(Point, Where); Squared < BestSquared)
+			return nullptr;
+		}
+		const FVector3f Where(To);
+		const FIntVector From = Surface.BoxOf(Where);
+		int32 Best = INDEX_NONE;
+		float BestSquared = TNumericLimits<float>::Max();
+		const int32 Widest = FMath::Max3(Surface.Boxes.X, Surface.Boxes.Y, Surface.Boxes.Z);
+		for (int32 Shell = 0; Shell <= Widest; ++Shell)
+		{
+			for (int32 Z = FMath::Max(From.Z - Shell, 0); Z <= FMath::Min(From.Z + Shell, Surface.Boxes.Z - 1); ++Z)
 			{
-				BestSquared = Squared;
-				Best = &Point;
+				for (int32 Y = FMath::Max(From.Y - Shell, 0); Y <= FMath::Min(From.Y + Shell, Surface.Boxes.Y - 1); ++Y)
+				{
+					const bool bSide = FMath::Abs(Z - From.Z) == Shell || FMath::Abs(Y - From.Y) == Shell;
+					for (int32 X = FMath::Max(From.X - Shell, 0); X <= FMath::Min(From.X + Shell, Surface.Boxes.X - 1); ++X)
+					{
+						// Only the boxes on this shell's skin: those inside it were gone through before.
+						if (!bSide && FMath::Abs(X - From.X) != Shell)
+						{
+							continue;
+						}
+						const int32 Box = Surface.IndexOf(FIntVector(X, Y, Z));
+						for (int32 At = Surface.BoxStart[Box]; At < Surface.BoxStart[Box + 1]; ++At)
+						{
+							const int32 Index = Surface.Sorted[At];
+							const float Squared = FVector3f::DistSquared(Surface.Points[Index], Where);
+							if (Squared < BestSquared || (Squared == BestSquared && Index < Best))
+							{
+								BestSquared = Squared;
+								Best = Index;
+							}
+						}
+					}
+				}
+			}
+			// What lies beyond this shell is at least this far off.
+			if (Best != INDEX_NONE && BestSquared < FMath::Square(Shell * WoundSurfaceBoxCm))
+			{
+				break;
 			}
 		}
-		return Best;
+		return Best == INDEX_NONE ? nullptr : &Surface.Points[Best];
 	}
 
 	UTexture2D* WoundMakeCutData(const TArray<FLinearColor>& Texels)
@@ -297,6 +391,7 @@ UAedirWoundComponent::UAedirWoundComponent()
 
 void UAedirWoundComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
+	AEDIR_HITCH_SCOPE("WoundTick");
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	if (IsAuthoritative())
@@ -423,6 +518,7 @@ float UAedirWoundComponent::ComputeAge01(EAedirWoundType Type, float Severity, f
 
 bool UAedirWoundComponent::AddWound(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirDamageType DamageType, float EnergyJoules, float ArmorProtection, const FVector& SprayDirection, float SpeedCmPerSec)
 {
+	AEDIR_HITCH_SCOPE("AddWound");
 	// An edge laid on slower than EdgeCutLeastSpeed does not open the skin: it presses on it as a blunt thing would.
 	if (DamageType == EAedirDamageType::Slash && SpeedCmPerSec >= 0.f && SpeedCmPerSec < EdgeCutLeastSpeed)
 	{
@@ -472,6 +568,7 @@ bool UAedirWoundComponent::AddWound(FName Bone, const FVector& WorldLocation, co
 
 EAedirCrush UAedirWoundComponent::AddCrush(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, float EnergyJoules, float ArmorProtection)
 {
+	AEDIR_HITCH_SCOPE("AddCrush");
 	USkeletalMeshComponent* Mesh = GetBodyMesh();
 	const float Added = EnergyJoules * (1.f - FMath::Clamp(ArmorProtection, 0.f, 1.f));
 	if (!IsAuthoritative() || !Mesh || Added < CrushLeastBlowJoules)
@@ -540,6 +637,7 @@ float UAedirWoundComponent::GetBluntWear(FName Bone) const
 
 bool UAedirWoundComponent::AddSlice(FName Bone, const FVector& WorldLocation, const FVector& WorldNormal, float Severity, const FVector& SprayDirection, float SpeedCmPerSec)
 {
+	AEDIR_HITCH_SCOPE("AddSlice");
 	USkeletalMeshComponent* Mesh = GetBodyMesh();
 	if (!IsAuthoritative() || !Mesh || Severity <= 0.f || (SpeedCmPerSec >= 0.f && SpeedCmPerSec < EdgeCutLeastSpeed))
 	{
@@ -554,6 +652,8 @@ bool UAedirWoundComponent::AddSlice(FName Bone, const FVector& WorldLocation, co
 
 void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLocation, const FVector& WorldNormal, EAedirWoundType Type, float Severity, bool bAdd, const FVector& SprayDirection, float MergeCm)
 {
+	AEDIR_HITCH_SCOPE("OpenWound");
+	AedirHitch::Mark(Type == EAedirWoundType::Bruise ? TEXT("bruise") : Type == EAedirWoundType::Cut ? TEXT("cut") : TEXT("stab"));
 	USkeletalMeshComponent* Mesh = GetBodyMesh();
 	if (!Mesh)
 	{
@@ -809,6 +909,8 @@ bool UAedirWoundComponent::BreakLimb(EAedirLimb Limb, int32 Level)
 
 void UAedirWoundComponent::MulticastSever_Implementation(FName Bone, FVector PlanePoint, FVector PlaneNormal, FVector Push)
 {
+	AEDIR_HITCH_SCOPE("Sever");
+	AedirHitch::Mark(TEXT("sever"));
 	SeveredBones.Add(Bone);
 	SetComponentTickInterval(FMath::Min(PrimaryComponentTick.TickInterval, StumpTickSeconds));
 	const ACharacter* Character = Cast<ACharacter>(GetOwner());
@@ -893,6 +995,7 @@ void UAedirWoundComponent::MulticastRestoreSevered_Implementation(const TArray<F
 
 void UAedirWoundComponent::UpdateArterialBleeding(float DeltaTime)
 {
+	AEDIR_HITCH_SCOPE("ArterialBleeding");
 	const AActor* Owner = GetOwner();
 	UAedirStatsComponent* Stats = Owner ? Owner->FindComponentByClass<UAedirStatsComponent>() : nullptr;
 	const bool bDead = Stats && Stats->IsDead();
@@ -1231,6 +1334,7 @@ void UAedirWoundComponent::UpdateBleeding(float DeltaTime)
 
 void UAedirWoundComponent::EnsureWoundVisuals()
 {
+	AEDIR_HITCH_SCOPE("EnsureVisuals");
 	for (int32 Index = Visuals.Num() - 1; Index >= 0; --Index)
 	{
 		const uint8 VisualId = Visuals[Index].Id;
@@ -1305,6 +1409,7 @@ void UAedirWoundComponent::EnsureWoundVisuals()
 
 void UAedirWoundComponent::UpdateWoundVisuals(float DeltaTime)
 {
+	AEDIR_HITCH_SCOPE("UpdateVisuals");
 	const AActor* Owner = GetOwner();
 	USkeletalMeshComponent* Mesh = GetBodyMesh();
 	UWorld* World = GetWorld();
@@ -1439,6 +1544,7 @@ bool UAedirWoundComponent::UsesSkinBlood()
 {
 	if (!bSkinBloodTried)
 	{
+		AEDIR_HITCH_SCOPE("SkinBloodSetup");
 		bSkinBloodTried = true;
 		USkeletalMeshComponent* Mesh = GetBodyMesh();
 		UMaterialInterface* Parent = Mesh ? LoadObject<UMaterialInterface>(nullptr, WoundSkinBloodPath, nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
@@ -1459,6 +1565,7 @@ bool UAedirWoundComponent::UsesSkinBlood()
 
 void UAedirWoundComponent::UpdateSkinBlood()
 {
+	AEDIR_HITCH_SCOPE("SkinBlood");
 	USkeletalMeshComponent* Mesh = GetBodyMesh();
 	if (!Mesh || !UsesSkinBlood() || !Mesh->GetSkinnedAsset())
 	{
@@ -1579,6 +1686,7 @@ float UAedirWoundComponent::GetCutDeepShare(int32 Level, float Speed) const
 
 float UAedirWoundComponent::GetCutDepthCm(int32 Level, FName Bone, const FVector& WorldLocation, float Speed) const
 {
+	AEDIR_HITCH_SCOPE("CutDepth");
 	const USkeletalMeshComponent* Mesh = GetBodyMesh();
 	const float Scale = Mesh ? static_cast<float>(Mesh->GetComponentScale().X) : 1.f;
 	if (Level < 1)
@@ -1614,6 +1722,7 @@ float UAedirWoundComponent::LiftToSkin(const FAedirWound& Wound, const FVector& 
 	TPair<FVector, float>& Lift = CutLift.FindOrAdd(Wound.Id, TPair<FVector, float>(FVector(TNumericLimits<float>::Max()), 0.f));
 	if (!Lift.Key.Equals(Wound.Offset, 0.01))
 	{
+		AEDIR_HITCH_SCOPE("LiftToSkin");
 		const FVector3f* Nearest = WoundNearest(WoundSurface(Mesh->GetSkeletalMeshAsset()), Point);
 		const AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
 		const FVector3f* OnFace = Creature && Creature->Face ? WoundNearest(WoundSurface(Creature->Face->GetSkeletalMeshAsset()), Point) : nullptr;
@@ -1638,6 +1747,7 @@ void UAedirWoundComponent::TellCuts(UMaterialInstanceDynamic* Look, UTexture2D* 
 
 void UAedirWoundComponent::OpenSkin(bool bOpen)
 {
+	AEDIR_HITCH_SCOPE("OpenSkin");
 	USkeletalMeshComponent* Mesh = GetBodyMesh();
 	AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
 	if (!bOpen)
@@ -1670,6 +1780,7 @@ void UAedirWoundComponent::OpenSkin(bool bOpen)
 		const auto Add = [&](const TCHAR* Name, const TCHAR* Asset) -> USkeletalMeshComponent*
 		{
 			const FString Path = FString(WoundAnatomyPath) + Asset + TEXT(".") + Asset;
+			AEDIR_HITCH_SCOPE("OpenSkin.Layer");
 			USkeletalMesh* Model = LoadObject<USkeletalMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
 			// Only the body it was made for: the same bones, standing the same way.
 			if (!Model || !Mesh->GetSkeletalMeshAsset() || Model->GetSkeleton() != Mesh->GetSkeletalMeshAsset()->GetSkeleton())
@@ -1693,6 +1804,7 @@ void UAedirWoundComponent::OpenSkin(bool bOpen)
 		Muscle = Add(TEXT("Muscle"), TEXT("SK_AnatomyMuscle"));
 		BoneLayer = Add(TEXT("Bones"), TEXT("SK_AnatomyBones"));
 		// The face has teeth of its own, which move with its mouth.
+		AEDIR_HITCH_SCOPE("OpenSkin.Bare");
 		for (int32 Slot = 0; BoneLayer && Slot < BoneLayer->GetNumMaterials(); ++Slot)
 		{
 			const FName Name = BoneLayer->GetMaterialSlotNames()[Slot];
@@ -1730,9 +1842,17 @@ void UAedirWoundComponent::OpenSkin(bool bOpen)
 			{
 				continue;
 			}
+			AEDIR_HITCH_SCOPE("OpenSkin.Swap");
 			const FString Name = Base->GetName() + TEXT("_Open");
 			const FString Package = WoundAnatomyPath + Name;
-			UMaterialInterface* Opening = FPackageName::DoesPackageExist(Package) ? LoadObject<UMaterialInterface>(nullptr, *(Package + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
+			// Whether there is an open skin for it is looked up on disk once for each.
+			static TMap<FString, bool> Exists;
+			const bool* Has = Exists.Find(Package);
+			if (!Has)
+			{
+				Has = &Exists.Add(Package, FPackageName::DoesPackageExist(Package));
+			}
+			UMaterialInterface* Opening = *Has ? LoadObject<UMaterialInterface>(nullptr, *(Package + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
 			if (!Opening)
 			{
 				continue;
@@ -1757,6 +1877,7 @@ void UAedirWoundComponent::OpenSkin(bool bOpen)
 
 void UAedirWoundComponent::UpdateOpenCuts()
 {
+	AEDIR_HITCH_SCOPE("OpenCuts");
 	USkeletalMeshComponent* Mesh = GetBodyMesh();
 	if (!Mesh || !Mesh->GetSkinnedAsset())
 	{
@@ -1987,6 +2108,7 @@ FVector UAedirWoundComponent::FindWoundOutward(FName Bone, const FVector& Normal
 
 void UAedirWoundComponent::MulticastWoundSpray_Implementation(FVector Location, FVector Direction, float Severity, EAedirWoundType Type, FVector Outward, float Force, FName Bone, USceneComponent* Striker, FName StrikerBone)
 {
+	AEDIR_HITCH_SCOPE("Spray");
 	if (IsDedicatedServer())
 	{
 		return;

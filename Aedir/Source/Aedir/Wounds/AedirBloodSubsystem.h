@@ -16,7 +16,8 @@ class USceneComponent;
 class UProceduralMeshComponent;
 struct FHitResult;
 
-// Small falling blood droplet. Splats on the first hit with the world and destroys itself.
+// Small falling blood droplet. Splats on the first hit with the world, or runs out of time, and is put away hidden to be
+// thrown again: making a drop's body anew for each of the hundreds a cut throws cost frames.
 UCLASS()
 class AAedirBloodDrop : public AActor
 {
@@ -25,8 +26,15 @@ class AAedirBloodDrop : public AActor
 public:
 	AAedirBloodDrop();
 
-	// Size: how large it is against the largest drop (0 to 1), and the spot it leaves with it.
-	void Launch(const FVector& Velocity, UMaterialInterface* Material, float Size = 1.f);
+	// Size: how large it is against the largest drop (0 to 1), and the spot it leaves with it. Brings a drop put away back
+	// out at Location.
+	void Launch(const FVector& Location, const FVector& Velocity, UMaterialInterface* Material, float Size = 1.f);
+	// Hidden, still and touching nothing until it is launched again.
+	void Park();
+	bool IsParked() const { return bParked; }
+
+protected:
+	virtual void LifeSpanExpired() override;
 
 private:
 	UFUNCTION()
@@ -36,6 +44,7 @@ private:
 	TObjectPtr<UStaticMeshComponent> Mesh;
 
 	bool bSplatted = false;
+	bool bParked = false;
 	float SizeShare = 1.f;
 	// Where it left the wound, for how far it flew.
 	FVector LaunchedFrom = FVector::ZeroVector;
@@ -92,6 +101,14 @@ public:
 	// The most drops in the air at once; the oldest goes when a new one needs room.
 	UPROPERTY(EditAnywhere, Category="Aedir|Blood")
 	int32 MaxDrops = 1000;
+
+	// Drops are made ahead and kept put away for the sprays: this many are kept ready, made at most DropsMadePerFrame a
+	// frame, so a cut takes them instead of making its own all in one frame.
+	UPROPERTY(EditAnywhere, Category="Aedir|Blood", meta=(ClampMin="0"))
+	int32 DropsKeptReady = 240;
+
+	UPROPERTY(EditAnywhere, Category="Aedir|Blood", meta=(ClampMin="1"))
+	int32 DropsMadePerFrame = 2;
 
 	// How many drops a cut throws out, back the way the blow came: a number between these two, both counted in.
 	UPROPERTY(EditAnywhere, Category="Aedir|Blood")
@@ -196,6 +213,7 @@ public:
 	static constexpr float SplatLifetime = 3.f * 72.f * 60.f;
 
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
@@ -208,20 +226,31 @@ public:
 	void SpawnSpray(const FVector& Location, const FVector& Direction, float Severity, EAedirWoundType Type, const FVector& Outward, float Force = 1.f,
 		USceneComponent* Body = nullptr, FName BodyBone = NAME_None, USceneComponent* Striker = nullptr, FName StrikerBone = NAME_None);
 	void SpawnSplat(const FVector& Location, const FVector& Normal, float Scale);
+	// A drop done with: put away for the next spray.
+	void ReturnDrop(AAedirBloodDrop* Drop);
 	bool IsBloodAt(const FVector& Location, float RadiusCm);
 	// How many splats lie within RadiusCm of the place (each counted by its own size too): one drop is one, a pool many.
 	int32 CountBloodAt(const FVector& Location, float RadiusCm) const;
 
 private:
 	UMaterialInterface* GetDropMaterial();
+	AAedirBloodDrop* MakeDrop(const FVector& Location);
 	void PruneDrops();
 	void PruneSplats();
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> DropMaterial;
 
+	// The one look every splat on the ground wears.
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> SplatMaterial;
+
 	TArray<FAedirSprayDrop> Waiting;
 	TArray<TWeakObjectPtr<AAedirBloodDrop>> Drops;
+	TArray<TWeakObjectPtr<AAedirBloodDrop>> Ready;
+	// What wounds draw with (the blood and wound materials, the muscle and bones under the skin and their looks), loaded in
+	// the background as the world begins and kept, so the first cut on a body does not wait for them to load.
+	TSharedPtr<struct FStreamableHandle> WoundAssets;
 	TArray<TWeakObjectPtr<UDecalComponent>> Splats;
 	FRandomStream Random;
 };
