@@ -533,8 +533,43 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Sink")
 	float SinkRiseSpeed = 60.f;
 
-	// How far the hips have sunk under a lost balance, in the world's cm.
-	float GetBalanceSinkCm() const { return SinkCm + SettleSinkNow; }
+	// How far the hips have sunk under a lost balance or a weight gone past the feet, in the world's cm.
+	float GetBalanceSinkCm() const { return SinkCm + SettleSinkNow + ToppleSinkCm; }
+
+	// The weight past the edge of the feet is the body going over, and the further past the faster (judged with both feet
+	// down: while one steps, as it was when it went up): beyond ToppleFreeCm,
+	// for every cm further out the hips tip that way by ToppleTipDegreesPerSecondPerCmMinMax and sink by
+	// ToppleSinkCmPerSecondPerCmMinMax (X just past the edge, Y at ToppleFallOutsideCm, in between by the distance), and from
+	// ToppleStepFromCm out a foot steps after it. Brought back over the feet, the hips straighten at
+	// ToppleTipReturnDegreesPerSecond and come up again at SinkRiseSpeed. Not brought back within ToppleCatchSecondsMinMax
+	// (Y just past the edge, X at ToppleFallOutsideCm), ToppleFallOutsideCm or more past the edge for ToppleFallConfirmSeconds,
+	// or sunk FallSinkCm, the body falls. All distances for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", Units="cm"))
+	float ToppleFreeCm = 2.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple")
+	FVector2D ToppleTipDegreesPerSecondPerCmMinMax = FVector2D(2.0, 5.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", ClampMax="45"))
+	float ToppleTipMaxDegrees = 25.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0"))
+	float ToppleTipReturnDegreesPerSecond = 40.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple")
+	FVector2D ToppleSinkCmPerSecondPerCmMinMax = FVector2D(1.5, 4.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", Units="cm"))
+	float ToppleStepFromCm = 3.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="1", Units="cm"))
+	float ToppleFallOutsideCm = 22.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple")
+	FVector2D ToppleCatchSecondsMinMax = FVector2D(0.35, 1.2);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", Units="s"))
+	float ToppleFallConfirmSeconds = 0.08f;
 
 	// Where the weight settles over the feet as the body stands is learnt over ComSettleSeconds while it is steady. The hips
 	// tip after the weight gone off from there however it got there: more than ComLeanFromCm off, ComLeanDegreesPerCm for
@@ -2146,6 +2181,26 @@ private:
 	float SinkLastBalance = 1.f;
 	double NextSinkLogTime = 0.0;
 	void UpdateBalanceSink(float DeltaTime);
+	// For aedir.BalanceLog: one line a frame of the weight against the feet, what holds the body and how it falls; how long
+	// the weight has been past the edge of the feet, and the balance the weight and the recovery took and gave this frame.
+	void LogBalanceFrame(float DeltaTime);
+	// The weight past the feet: how far beyond ToppleFreeCm (for a body of size 1) and which way in the world, sampled with
+	// the centre of mass; how far the hips have tipped and sunk for it, and for how long it has been out, and far out.
+	void UpdateTopple(float DeltaTime);
+	float GetToppleCatchSeconds() const;
+	float ToppleOutCm = 0.f;
+	FVector ToppleWay = FVector::ZeroVector;
+	float ToppleTipDegrees = 0.f;
+	FVector2D ToppleTipWayLocal = FVector2D::ZeroVector;
+	float ToppleSinkCm = 0.f;
+	float ToppleOutSeconds = 0.f;
+	float ToppleFarSeconds = 0.f;
+	// How long yet, in frames no longer than a thirtieth of a second, the body just let into its physics is not judged.
+	float ToppleSpawnSettleLeft = 1.f;
+	float OutsideSeconds = 0.f;
+	float LastComLoss = 0.f;
+	float LastRecovery = 0.f;
+	float SupportAreaCm2 = 0.f;
 
 	// Where the slow drift of a standing body is, and what sets one body's drift apart from another's.
 	float SwayClock = 0.f;
