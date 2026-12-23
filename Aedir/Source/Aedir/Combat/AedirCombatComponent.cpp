@@ -4661,6 +4661,7 @@ bool UAedirCombatComponent::GetStrikingSegment(EAedirHand Hand, FVector& OutFrom
 	}
 	OutFrom = Body->GetBoneLocation(HandBone);
 	OutTo = Body->GetBoneLocation(Knuckle);
+	OutTo += (OutTo - OutFrom).GetSafeNormal() * (FistFrontCm * static_cast<float>(Creature->GetActorScale3D().X));
 	OutRadiusCm = FistRadius * static_cast<float>(Creature->GetActorScale3D().X);
 	return true;
 }

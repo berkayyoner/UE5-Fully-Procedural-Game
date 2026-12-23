@@ -473,6 +473,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeLowerWristDownDegrees = 42.f;
 
+	// Held down low, the blade's lowest point is kept this far (cm) above the soles: for each cm it is under that, the wrist
+	// bends it up by this many degrees a second more, up to the most, and lets it down again the same way once clear.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float BladeGroundClearCm = 2.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0"))
+	float BladeGroundLiftRate = 15.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="90", Units="deg"))
+	float BladeGroundLiftMaxDegrees = 40.f;
+
 	// Drawn across from the middle to a side the wrist bends a blade down, most halfway (this far) and none at either end,
 	// so the blade is carried out clear of the head as it goes by it; less of it the more the blade is raised.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
@@ -609,21 +618,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
 	float ElbowHingeFreeDegrees = 60.f;
 
-	// A swung blade is turned in the hand about its own length so an edge goes first along the way its middle really goes,
-	// the wrist turning it at most this far, from no turn at the lower speed (cm/s) to all of it at the upper one, closing
-	// this share a second of what the real blade's nearer edge is still off its going (and coming back to no turn as fast
-	// when slow). Only a real swing is that fast: below it the blade held up or moved slowly
-	// would be turned back and forth by its own small motions and the wrist would seem to shake. Left at 0 (off): the fist's
-	// own turn and wrist bend turn the blade about its length faster than this follows, and with it on a cut went flatter
-	// first, not less.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="90"))
-	float BladeEdgeLeadMaxDegrees = 0.f;
+	// A swung blade is turned in the hand about its own length so an edge goes first along the way its middle goes in the
+	// pose, the wrist turning it at most this far (degrees), from no turn at the lower speed of the middle (cm/s) to all of it
+	// at the upper one, following that turn at this rate a second. Only a real swing is that fast: below it the blade held up
+	// or moved slowly would be turned back and forth by its own small motions and the wrist would seem to shake.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="180"))
+	float BladeEdgeLeadMaxDegrees = 150.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	FVector2D BladeEdgeLeadSpeedMinMax = FVector2D(150.f, 400.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.1"))
-	float BladeEdgeLeadRate = 12.f;
+	float BladeEdgeLeadRate = 60.f;
+
+	// And never faster than this (degrees a second), so where the way the middle goes turns over at once the blade is turned
+	// round over a moment and not in a frame.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="1", Units="deg"))
+	float BladeEdgeLeadMaxDegreesPerSecond = 1200.f;
 
 	// Drawn across this fast (shares of the mouse's travel a second) the blade starts to cut in one turn, edge on along the
 	// way it goes, instead of first turning in and then out; from the second speed on it is all one turn.
@@ -872,8 +883,6 @@ public:
 	FVector GetBladeAimWay(EAedirHand Hand) const { return BladeAimWay[Index(Hand)]; }
 	// How the held blade's middle goes across it, against the body's own going (world, cm/s).
 	FVector GetBladeGoing(EAedirHand Hand) const { return BladeGoing[Index(Hand)]; }
-	// How far the wrist turns the held blade about its length so an edge goes first (degrees about the blade, from the pose).
-	float GetBladeEdgeRoll(EAedirHand Hand) const { return BladeEdgeRoll[Index(Hand)]; }
 
 	// Where the pose puts each arm this frame: the fist and the elbow in the world, and how far the arm is in the guard (0..1).
 	bool GetArm(EAedirHand Hand, FVector& OutFistWorld, FVector& OutElbowWorld, float& OutAlpha) const;
@@ -967,7 +976,8 @@ private:
 	FVector EdgeMiddleWas[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	TWeakObjectPtr<const AAedirItemActor> EdgeItemWas[2];
 	FVector BladeGoing[2] = { FVector::ZeroVector, FVector::ZeroVector };
-	float BladeEdgeRoll[2] = { 0.f, 0.f };
+	// How far the wrist is bent up to keep the held blade off the ground (degrees).
+	float BladeGroundLift[2] = { 0.f, 0.f };
 	FVector EdgeAxisWas[2] = { FVector::ForwardVector, FVector::ForwardVector };
 	// For aedir.SwingLog: where each held blade's point was last frame, against the body.
 	FVector SwingTipWas[2] = { FVector::ZeroVector, FVector::ZeroVector };

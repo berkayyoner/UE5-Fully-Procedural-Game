@@ -360,6 +360,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat")
 	float FistRadius = 5.f;
 
+	// How far past the knuckle bones the closed fist's front is, in cm: the curled fingers stand that far out, and the hand's
+	// own body stops against what it meets there, so a blow is felt out to it and not only round the bones.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0", Units="cm"))
+	float FistFrontCm = 4.f;
+
 	// Something fixed is felt by a fist this much wider and this much further out than a body is (cm).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact", meta=(ClampMin="0"))
 	float FistFixedMarginCm = 2.f;

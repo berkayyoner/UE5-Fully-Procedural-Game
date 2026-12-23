@@ -1441,13 +1441,52 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 				HandRotation = FQuat(PalmAxis, FMath::DegreesToRadians(WristUpDegrees)) * HandRotation;
 			}
 		}
-		// A swung two-edged blade is turned about its own length so an edge goes first along the way its middle really goes:
-		// by the turn UAedirFistArms works out on the real blade, closing what its nearer edge is still off that way.
+		// A swung two-edged blade is turned about its own length so an edge goes first along the way its middle goes in this
+		// pose: the middle's going is read off the pose before this turn (which leaves the blade's line where it is), so the
+		// turn never chases what it did itself, and goes to the nearer face of the two, as far as the wrist turns it.
 		const int32 Slot = Suffix == TEXT("_l") ? 0 : 1;
-		if (bArmed && !GaitData.FistArmItemFlat[Slot].IsNearlyZero() && GaitData.FistArmEdgeRoll[Slot] != 0.f)
+		const FVector Flat = GaitData.FistArmItemFlat[Slot];
+		if (bArmed && !Flat.IsNearlyZero() && GaitData.FistArmEdgeLeadMaxDegrees > 0.f && PoseDeltaSeconds > KINDA_SMALL_NUMBER)
 		{
-			const FVector Blade = (HandRotation * ItemInHand).GetAxisX();
-			HandRotation = FQuat(Blade, FMath::DegreesToRadians(GaitData.FistArmEdgeRoll[Slot])) * HandRotation;
+			const FQuat ItemRotation = HandRotation * ItemInHand;
+			const FVector Blade = ItemRotation.GetAxisX();
+			const FVector BladeMiddle = SolvedHand.GetLocation() + HandRotation.RotateVector(GaitData.FistArmBladeMiddleInHand[Slot]);
+			const FVector Going = bEdgeMiddleKnown[Slot] ? FVector::VectorPlaneProject((BladeMiddle - EdgeMiddleWas[Slot]) / PoseDeltaSeconds, Blade) : FVector::ZeroVector;
+			EdgeMiddleWas[Slot] = BladeMiddle;
+			bEdgeMiddleKnown[Slot] = true;
+			const FVector2D Speeds = GaitData.FistArmEdgeLeadSpeedMinMax;
+			const float Weight = FMath::SmoothStep(static_cast<float>(Speeds.X), static_cast<float>(FMath::Max(Speeds.Y, Speeds.X + 1.0)), static_cast<float>(Going.Size()));
+			float Wanted = 0.f;
+			const FVector FaceNow = FVector::VectorPlaneProject(ItemRotation.RotateVector(Flat), Blade).GetSafeNormal();
+			const FVector FaceWanted = FVector::CrossProduct(Blade, Going).GetSafeNormal();
+			const float Most = FMath::Clamp(GaitData.FistArmEdgeLeadMaxDegrees, 0.f, 180.f);
+			if (Weight > 0.f && !FaceNow.IsNearlyZero() && !FaceWanted.IsNearlyZero())
+			{
+				const float Off = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(FVector::DotProduct(FVector::CrossProduct(FaceNow, FaceWanted), Blade)), static_cast<float>(FVector::DotProduct(FaceNow, FaceWanted))));
+				// Either face will do: of the two, the one nearer the turn it has now, within what the wrist turns.
+				const float Faces[3] = { Off, Off - 180.f, Off + 180.f };
+				float Best = Off;
+				for (const float Face : Faces)
+				{
+					if (FMath::Abs(Face) <= 180.f && FMath::Abs(Face - EdgeRollNow[Slot]) < FMath::Abs(Best - EdgeRollNow[Slot]))
+					{
+						Best = Face;
+					}
+				}
+				Wanted = FMath::Clamp(Best, -Most, Most) * Weight;
+			}
+			const float Step = FMath::FInterpTo(EdgeRollNow[Slot], Wanted, PoseDeltaSeconds, GaitData.FistArmEdgeLeadRate) - EdgeRollNow[Slot];
+			const float MostStep = GaitData.FistArmEdgeLeadMaxDegreesPerSecond * PoseDeltaSeconds;
+			EdgeRollNow[Slot] += FMath::Clamp(Step, -MostStep, MostStep);
+			HandRotation = FQuat(Blade, FMath::DegreesToRadians(EdgeRollNow[Slot])) * HandRotation;
+			static const IConsoleVariable* SwingLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.SwingLog"));
+			UE_CLOG(SwingLog && SwingLog->GetInt() != 0 && Weight > 0.f, LogAedir, Display, TEXT("[EdgeLead] slot %d middle %.0f cm/s, wanted %.1f, turned %.1f, flat first after %.2f"), Slot, Going.Size(), Wanted, EdgeRollNow[Slot],
+				FMath::Abs(static_cast<float>(FVector::DotProduct((HandRotation * ItemInHand).RotateVector(Flat), Going.GetSafeNormal()))));
+		}
+		else
+		{
+			bEdgeMiddleKnown[Slot] = false;
+			EdgeRollNow[Slot] = 0.f;
 		}
 		// The hand turns the share of the way to the fist's own turn, from where the arm's turn has carried it.
 		SolvedHand.SetRotation(FQuat::Slerp(SolvedHand.GetRotation(), HandRotation, Share).GetNormalized());

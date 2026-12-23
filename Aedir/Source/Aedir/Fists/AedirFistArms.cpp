@@ -1,9 +1,12 @@
 #include "Fists/AedirFistArms.h"
 #include "Aedir.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "EngineUtils.h"
 #include "Physics/AedirBalanceComponent.h"
 
 #include "Animation/AedirGaitComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
@@ -57,8 +60,16 @@ void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
 		{
 			EdgeItemWas[Slot].Reset();
 			BladeGoing[Slot] = FVector::ZeroVector;
-			BladeEdgeRoll[Slot] = Item ? BladeEdgeRoll[Slot] : 0.f;
+			BladeGroundLift[Slot] = Item ? BladeGroundLift[Slot] : 0.f;
 			continue;
+		}
+		// Held down low, the blade's lowest point is kept off the ground the soles stand on: the wrist bends it up by as
+		// much as it still goes under, and lets that go again as it comes up.
+		if (const ACharacter* Holder = Cast<ACharacter>(GetOwner()); Holder && Holder->GetCapsuleComponent())
+		{
+			const float Feet = static_cast<float>(Holder->GetActorLocation().Z) - Holder->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+			const float Low = static_cast<float>(Item->GetComponentsBoundingBox(true).Min.Z) - Feet;
+			BladeGroundLift[Slot] = FMath::Clamp(BladeGroundLift[Slot] + (BladeGroundClearCm - Low) * BladeGroundLiftRate * DeltaTime, 0.f, BladeGroundLiftMaxDegrees);
 		}
 		const FVector Axis = Item->GetActorForwardVector();
 		const FVector Middle = Item->GetGripWorld() + Axis * (Item->GetWeaponLength() * 0.6f);
@@ -70,10 +81,9 @@ void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
 		BladeGoing[Slot] = FlatNormal.IsNearlyZero() ? FVector::ZeroVector : Going;
 		const float Speed = static_cast<float>(Going.Size());
 		float SweepFlat = -1.f;
-		// The edge roll goes by the real blade: the way it sweeps round (from how its length turned since last frame) asks for
-		// its flat to face along the turn's axis, so every point of it goes edge first; it is turned on by that share a frame
-		// of how far round its length the flat is still off it. A turn about the blade's own length leaves its line where it
-		// is, so the roll is never chasing what it did itself; a turn short or past is seen and taken back next frame.
+		float SweepOff = 0.f;
+		// For the log: how far round its length the real blade's flat is off the way it sweeps round (the turn's axis, from
+		// how its length turned since last frame), and how flat first that leaves it.
 		{
 			const FVector Sweep = bKnown ? FVector::CrossProduct(EdgeAxisWas[Slot], Axis) : FVector::ZeroVector;
 			const float SweepSpeed = static_cast<float>(Sweep.Size()) / DeltaTime * Item->GetWeaponLength() * 0.6f;
@@ -88,10 +98,8 @@ void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
 				// Either face will do: the nearer one.
 				Off = Off > 90.f ? Off - 180.f : Off < -90.f ? Off + 180.f : Off;
 				SweepFlat = FMath::Abs(static_cast<float>(FVector::DotProduct(FlatNormal, FVector::CrossProduct(Want, Axis))));
+				SweepOff = Off;
 			}
-			const float Step = FMath::Min(DeltaTime * BladeEdgeLeadRate, 1.f);
-			const float Most = FMath::Clamp(BladeEdgeLeadMaxDegrees, 0.f, 90.f);
-			BladeEdgeRoll[Slot] = FMath::Clamp(BladeEdgeRoll[Slot] + (Off * Weight - BladeEdgeRoll[Slot] * (1.f - Weight)) * Step, -Most, Most);
 			EdgeAxisWas[Slot] = Axis;
 		}
 		if (CVarAedirEdgeLog.GetValueOnGameThread() != 0 && Speed > 150.f && !FlatNormal.IsNearlyZero())
@@ -117,11 +125,11 @@ void UAedirFistArms::MeasureBladeGoing(float DeltaTime)
 			const FVector HeadWorld = Character && Character->GetMesh() ? Character->GetMesh()->GetBoneLocation(TEXT("head")) : FVector::ZeroVector;
 			const float HeadGap = Character && Character->GetMesh() ? static_cast<float>(FMath::PointDistToSegment(HeadWorld, Item->GetGripWorld(), Item->GetGripWorld() + Axis * Item->GetWeaponLength())) : -1.f;
 			const FVector ElbowAt = Character && Character->GetMesh() ? Body.InverseTransformPositionNoScale(Character->GetMesh()->GetBoneLocation(Slot == 1 ? TEXT("lowerarm_r") : TEXT("lowerarm_l"))) : FVector::ZeroVector;
-			UE_LOG(LogAedir, Display, TEXT("[Swing] t %.3f slot %d mouse %.3f %.3f aim %.3f %.3f speed %.2f %.2f hand %.1f %.1f %.1f tip %.1f %.1f %.1f tipv %.0f %.0f %.0f mid %.0f flat %.2f going %.2f %.2f %.2f wrist %.1f turn %.1f one %.2f waist %.1f two %.2f itemflat %d punch %.2f want %.1f %.1f %.1f sh %.1f %.1f %.1f el %.1f %.1f %.1f head %.1f roll %.1f sweepflat %.2f headgap %.1f"),
+			UE_LOG(LogAedir, Display, TEXT("[Swing] t %.3f slot %d mouse %.3f %.3f aim %.3f %.3f speed %.2f %.2f hand %.1f %.1f %.1f tip %.1f %.1f %.1f tipv %.0f %.0f %.0f mid %.0f flat %.2f going %.2f %.2f %.2f wrist %.1f turn %.1f one %.2f waist %.1f two %.2f itemflat %d punch %.2f want %.1f %.1f %.1f sh %.1f %.1f %.1f el %.1f %.1f %.1f head %.1f sweepflat %.2f headgap %.1f off %.1f"),
 				GetWorld()->GetTimeSeconds(), Slot, MouseAim.X, MouseAim.Y, Aim.X, Aim.Y, AimSpeed.X, AimSpeed.Y, HandAt.X, HandAt.Y, HandAt.Z, Tip.X, Tip.Y, Tip.Z, TipSpeed.X, TipSpeed.Y, TipSpeed.Z, Speed,
 				Speed > KINDA_SMALL_NUMBER && !FlatNormal.IsNearlyZero() ? FMath::Abs(static_cast<float>(FVector::DotProduct(Going / Speed, FlatNormal))) : -1.f,
 				Speed > KINDA_SMALL_NUMBER ? GoingLocal.X / Speed : 0.f, Speed > KINDA_SMALL_NUMBER ? GoingLocal.Y / Speed : 0.f, Speed > KINDA_SMALL_NUMBER ? GoingLocal.Z / Speed : 0.f,
-				BladeWristUp[Slot], FistTurn[Slot], OneTurn, WaistYaw, GripAlpha, Item->GetFlatAxisLocal().IsNearlyZero() ? 0 : 1, Punch, WantLocal.X, WantLocal.Y, WantLocal.Z, ShoulderAt.X, ShoulderAt.Y, ShoulderAt.Z, ElbowAt.X, ElbowAt.Y, ElbowAt.Z, HeadZ, BladeEdgeRoll[Slot], SweepFlat, HeadGap);
+				BladeWristUp[Slot], FistTurn[Slot], OneTurn, WaistYaw, GripAlpha, Item->GetFlatAxisLocal().IsNearlyZero() ? 0 : 1, Punch, WantLocal.X, WantLocal.Y, WantLocal.Z, ShoulderAt.X, ShoulderAt.Y, ShoulderAt.Z, ElbowAt.X, ElbowAt.Y, ElbowAt.Z, HeadZ, SweepFlat, HeadGap, SweepOff);
 		}
 	}
 }
@@ -668,7 +676,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		const float OwnUp = bBlade && bOwnWay ? FMath::SmoothStep(0.f, Split, Share) * Slow * FMath::Lerp(BladeOwnSideWristUpDegrees, BladeTwoHandOwnSideWristUpDegrees, GripAlpha) : 0.f;
 		const float SideBend = FMath::Max(SideShare * FMath::Lerp(BladeSideWristUpDegrees, BladeTwoHandSideWristUpDegrees, bBlade ? GripAlpha : 0.f), OwnUp) * (1.f - Raise);
 		const float RaisedBend = FMath::Lerp(FMath::Max(SideBend, Raise * BladeRaiseWristUpDegrees), SideBend - Raise * BladeRaiseSlowWristDownDegrees, Slow);
-		BladeWristUp[Slot] = bBlade ? RaisedBend - Lower * BladeLowerWristDownDegrees : 0.f;
+		BladeWristUp[Slot] = bBlade ? RaisedBend - Lower * BladeLowerWristDownDegrees + BladeGroundLift[Slot] : 0.f;
 		// Going by the head on the way across, the blade is bent down out of the way and comes up again at the side.
 		if (bBlade)
 		{
@@ -856,4 +864,45 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		WaistYaw += WaistYawRate * WaistStep;
 	}
 	HipDrop = FMath::Max(-UpDown, 0.f) * (bBladeUp ? BladeDownHipDropCm : DownHipDropCm) * Raised;
+	// A bare punch frame by frame: where the fist is sent and where the hand and shoulder are, against the body.
+	if (CVarAedirSwingLog.GetValueOnGameThread() != 0 && !bBladeUp && Punch > 0.05f && Mesh)
+	{
+		const FTransform& Body = Owner->GetActorTransform();
+		const FName HandBone = PunchSlot == 1 ? FName(TEXT("hand_r")) : FName(TEXT("hand_l"));
+		const FVector WantAt = Body.InverseTransformPositionNoScale(FistWorld[PunchSlot]);
+		const FVector HandAt = Body.InverseTransformPositionNoScale(Mesh->GetBoneLocation(HandBone));
+		const FVector ShoulderAt = Body.InverseTransformPositionNoScale(Mesh->GetBoneLocation(PunchSlot == 1 ? TEXT("upperarm_r") : TEXT("upperarm_l")));
+		// The nearest other body: where its hips are against this one, and how near the knuckles come to any part of it.
+		FString Near;
+		{
+			const FVector Knuckles = Mesh->GetBoneLocation(PunchSlot == 1 ? TEXT("middle_01_r") : TEXT("middle_01_l"));
+			const ACharacter* Nearest = nullptr;
+			for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
+			{
+				if (*It != Owner && It->GetMesh() && (!Nearest || FVector::DistSquared(It->GetActorLocation(), Owner->GetActorLocation()) < FVector::DistSquared(Nearest->GetActorLocation(), Owner->GetActorLocation())))
+				{
+					Nearest = *It;
+				}
+			}
+			if (Nearest)
+			{
+				float Best = 1000.f;
+				FName BestBone;
+				for (const FBodyInstance* Part : Nearest->GetMesh()->Bodies)
+				{
+					FVector Closest;
+					const float Gap = Part && Part->BodySetup.IsValid() ? Part->GetDistanceToBody(Knuckles, Closest) : -1.f;
+					if (Gap >= 0.f && Gap < Best)
+					{
+						Best = Gap;
+						BestBone = Part->BodySetup->BoneName;
+					}
+				}
+				const FVector Hips = Body.InverseTransformPositionNoScale(Nearest->GetMesh()->GetBoneLocation(TEXT("pelvis")));
+				Near = FString::Printf(TEXT(" %s hips %.0f %.0f knuckles %.1f off %s"), *Nearest->GetName(), Hips.X, Hips.Y, Best, *BestBone.ToString());
+			}
+		}
+		UE_LOG(LogAedir, Display, TEXT("[Punch] t %.3f slot %d punch %.2f aim %.2f %.2f want %.1f %.1f %.1f hand %.1f %.1f %.1f sh %.1f %.1f %.1f waist %.1f lean %.1f near%s"), GetWorld()->GetTimeSeconds(), PunchSlot, Punch, Aim.X, Aim.Y,
+			WantAt.X, WantAt.Y, WantAt.Z, HandAt.X, HandAt.Y, HandAt.Z, ShoulderAt.X, ShoulderAt.Y, ShoulderAt.Z, WaistYaw, WaistPitch, *Near);
+	}
 }

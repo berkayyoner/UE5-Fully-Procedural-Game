@@ -280,8 +280,13 @@ struct AEDIR_API FAedirGaitState
 	float SpineCurlDegrees = 0.f;
 	// The way across a held two-edged blade its flat faces, in the item's own frame (zero when it is not one).
 	FVector FistArmItemFlat[2] = { FVector::ZeroVector, FVector::ZeroVector };
-	// How far the wrist turns the held blade about its length so an edge goes first (degrees, UAedirFistArms' edge roll).
-	float FistArmEdgeRoll[2] = { 0.f, 0.f };
+	// Where the held blade's middle is in its hand's frame, and UAedirFistArms' edge lead: the most the wrist turns the
+	// blade about its length, the middle's speeds (cm/s) from none to all of it, and how fast it follows (a second).
+	FVector FistArmBladeMiddleInHand[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	float FistArmEdgeLeadMaxDegrees = 0.f;
+	FVector2D FistArmEdgeLeadSpeedMinMax = FVector2D(150.f, 400.f);
+	float FistArmEdgeLeadRate = 60.f;
+	float FistArmEdgeLeadMaxDegreesPerSecond = 1200.f;
 
 	// Fighting stance blend, 0 = relaxed, 1 = fully in stance.
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")

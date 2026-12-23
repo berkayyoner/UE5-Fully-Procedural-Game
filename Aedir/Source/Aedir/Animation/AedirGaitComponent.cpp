@@ -203,10 +203,20 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 			GaitState.FistArmBladeAimWay[Slot] = Fists->GetBladeAimWay(ArmHand);
 			GaitState.FistArmItemInHand[Slot] = GaitState.FistArmArmed[Slot] ? Blade->GetRootComponent()->GetRelativeTransform().GetRotation() : FQuat::Identity;
 			GaitState.FistArmItemPlace[Slot] = GaitState.FistArmArmed[Slot] ? Blade->GetRootComponent()->GetRelativeTransform().GetLocation() : FVector::ZeroVector;
-			GaitState.FistArmEdgeRoll[Slot] = Fists->GetBladeEdgeRoll(ArmHand);
+			{
+				const USkeletalMeshComponent* HandBody = BodyMesh;
+				const FName HandBone = Slot == 0 ? FName(TEXT("hand_l")) : FName(TEXT("hand_r"));
+				GaitState.FistArmBladeMiddleInHand[Slot] = GaitState.FistArmArmed[Slot] && HandBody && HandBody->GetBoneIndex(HandBone) != INDEX_NONE
+					? HandBody->GetBoneTransform(HandBody->GetBoneIndex(HandBone)).InverseTransformPosition(Blade->GetGripWorld() + Blade->GetActorForwardVector() * (Blade->GetWeaponLength() * 0.6f))
+					: FVector::ZeroVector;
+			}
 			GaitState.FistArmItemFlat[Slot] = GaitState.FistArmArmed[Slot] && !Blade->IsHafted() ? Blade->GetFlatAxisLocal() : FVector::ZeroVector;
 		}
 		GaitState.FistArmGripAlpha = GaitState.FistArmArmed[1] ? Fists->GetGripAlpha() : 0.f;
+		GaitState.FistArmEdgeLeadMaxDegrees = Fists->BladeEdgeLeadMaxDegrees;
+		GaitState.FistArmEdgeLeadSpeedMinMax = Fists->BladeEdgeLeadSpeedMinMax;
+		GaitState.FistArmEdgeLeadRate = Fists->BladeEdgeLeadRate;
+		GaitState.FistArmEdgeLeadMaxDegreesPerSecond = Fists->BladeEdgeLeadMaxDegreesPerSecond;
 		const AAedirItemActor* RightBlade = Interaction ? Interaction->GetHeldItem(EAedirHand::Right) : nullptr;
 		GaitState.FistArmGripElbowOutShare = Fists->TwoHandElbowOutShare;
 		GaitState.FistArmGripElbowFrontCm = Fists->TwoHandElbowFrontCm;
