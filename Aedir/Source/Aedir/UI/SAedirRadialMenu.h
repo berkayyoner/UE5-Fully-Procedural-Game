@@ -38,6 +38,7 @@ public:
 private:
 	int32 FindOptionAt(const FVector2f& Local, const FVector2f& Size) const;
 	void Choose(EAedirRadialOption Option);
+	void SelectOption(int32 Option);
 
 	FAedirRadialChosen ChosenDelegate;
 	FSimpleDelegate CloseDelegate;

@@ -1,5 +1,7 @@
 #include "UI/SAedirCharacterCreation.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
+
 #include "Creature/AedirRaceCatalog.h"
 #include "InputCoreTypes.h"
 #include "Input/Events.h"
@@ -158,6 +160,7 @@ FReply SAedirCharacterCreation::OnKeyDown(const FGeometry& MyGeometry, const FKe
 
 	if (Key == EKeys::Escape)
 	{
+		UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MenuBack);
 		CancelDelegate.ExecuteIfBound();
 		return FReply::Handled();
 	}
@@ -166,6 +169,7 @@ FReply SAedirCharacterCreation::OnKeyDown(const FGeometry& MyGeometry, const FKe
 		const TArray<FAedirRaceDef>& Races = UAedirRaceCatalog::GetAll();
 		if (Races.IsValidIndex(SelectedIndex))
 		{
+			UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MenuConfirm);
 			ConfirmDelegate.ExecuteIfBound(Races[SelectedIndex].Id);
 		}
 		return FReply::Handled();
@@ -193,6 +197,7 @@ void SAedirCharacterCreation::MoveSelection(int32 Delta)
 	}
 
 	SelectedIndex = (SelectedIndex + Delta + Count) % Count;
+	UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MenuHover);
 	RebuildDetail();
 }
 

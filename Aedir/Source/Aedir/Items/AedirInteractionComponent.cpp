@@ -2,6 +2,7 @@
 
 #include "Aedir.h"
 #include "Audio/AedirSfxSubsystem.h"
+#include "Audio/AedirUISoundSubsystem.h"
 #include "Combat/AedirCombatComponent.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
@@ -341,6 +342,7 @@ void UAedirInteractionComponent::DropHeld(EAedirHand Hand)
 	ReleaseHeldItem(Item);
 
 	Item->Detach(GetTossVelocity(Item, 1.f));
+	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
 
 	UpdateCarriedWeight();
 }
@@ -1206,6 +1208,11 @@ void UAedirInteractionComponent::GrabItem(EAedirHand Hand, AAedirItemActor* Item
 	}
 
 	const int32 HandIndex = static_cast<int32>(Hand);
+	// Taken up from the world, not passed from the other hand or gripped by a second hand.
+	if (!bReachingToTakeOver[HandIndex] && !bOtherHolds)
+	{
+		UAedirUISoundSubsystem::PlayItem(Creature, Item, true);
+	}
 	if (bReachingToTakeOver[HandIndex])
 	{
 		bReachingToTakeOver[HandIndex] = false;
@@ -1710,6 +1717,7 @@ void UAedirInteractionComponent::StoreHeldToWaist(EAedirHand Hand, AAedirCreatur
 	float PivotCm = 0.f;
 	GetWaistSlot(FreeIndex, Item, SlotOnBone, RotationOnBone, PivotCm);
 	Item->AttachToWaist(Creature, WaistBone, SlotOnBone, RotationOnBone, PivotCm);
+	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
 	UpdateCarriedWeight();
 }
 
@@ -1739,6 +1747,7 @@ void UAedirInteractionComponent::DrawFromWaist(EAedirHand Hand, AAedirCreature* 
 	{
 		UAedirSfxSubsystem::Play(this, EAedirSfx::MetalScrape, Item->GetGripWorld(), FMath::FRandRange(0.55f, 0.8f), FMath::RandRange(1, 6) * 0.1f);
 	}
+	UAedirUISoundSubsystem::PlayItem(Creature, Item, true, UAedirUISoundTable::Get().BeltDrawVolumeShare);
 	HolsterDrawGripLocal[static_cast<int32>(Hand)] = Creature->GetActorTransform().InverseTransformPositionNoScale(Item->GetGripWorld());
 	HolsterDrawPullCm[static_cast<int32>(Hand)] = Item->GetWeaponLength() * static_cast<float>(Creature->GetActorScale3D().X) * HolsterDrawPullLengthShare;
 	// Passing its own body is set once it is in the hand: taken into it, it is made solid as anything held is.
@@ -2059,6 +2068,7 @@ bool UAedirInteractionComponent::WearItem(AAedirItemActor* Item, EAedirHand From
 
 	Item->AttachToWornBone(Creature);
 	WornItems.Add(Item);
+	UAedirUISoundSubsystem::PlayItem(Creature, Item, true);
 	UpdateCarriedWeight();
 	return true;
 }
@@ -2106,6 +2116,7 @@ void UAedirInteractionComponent::AddToBackpack(AAedirItemActor* Item)
 
 	Item->AttachToBackpack(Creature);
 	Backpack.Add(Item);
+	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
 	UpdateCarriedWeight();
 }
 
@@ -2134,6 +2145,7 @@ void UAedirInteractionComponent::TakeFromBackpack(int32 Index, EAedirHand Hand)
 
 	Backpack.RemoveAt(Index);
 	Item->AttachToCreatureHand(Creature, Hand);
+	UAedirUISoundSubsystem::PlayItem(Creature, Item, true);
 
 	Slot.State = EAedirHandState::Holding;
 	Slot.Item = Item;
@@ -2169,6 +2181,7 @@ void UAedirInteractionComponent::DropFromBackpack(int32 Index)
 	const FVector Forward = Creature->GetActorForwardVector();
 	Item->SetActorLocation(Creature->GetActorLocation() + Forward * BackpackDropDistance + FVector(0.f, 0.f, BackpackDropHeight), false, nullptr, ETeleportType::TeleportPhysics);
 	Item->Detach(GetTossVelocity(Item, 0.5f));
+	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
 
 	UpdateCarriedWeight();
 }
@@ -2190,6 +2203,7 @@ void UAedirInteractionComponent::DropFromWaist(int32 SlotIndex)
 
 	WaistItems[SlotIndex] = nullptr;
 	Item->Detach(GetTossVelocity(Item, 1.f));
+	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
 	UpdateCarriedWeight();
 }
 
@@ -2280,5 +2294,6 @@ void UAedirInteractionComponent::TakeOffWorn(int32 WornIndex)
 	{
 		Creature->Combat->SetArmorProtection(Item->ArmorZone, GetWornArmorProtection(Item->ArmorZone));
 	}
+	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
 	StowNewItem(Item);
 }

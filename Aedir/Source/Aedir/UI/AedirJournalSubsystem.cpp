@@ -1,5 +1,6 @@
 #include "UI/AedirJournalSubsystem.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
 #include "Creature/AedirStatsComponent.h"
 #include "Engine/World.h"
 #include "HUD/AedirMarkerSubsystem.h"
@@ -14,10 +15,12 @@ void UAedirJournalSubsystem::AddQuest(const FAedirQuest& Quest)
 	if (FAedirQuest* Existing = FindQuest(Quest.Id))
 	{
 		*Existing = Quest;
+		UAedirUISoundSubsystem::Play(GetWorld(), EAedirUISound::QuestUpdate);
 	}
 	else
 	{
 		Quests.Add(Quest);
+		UAedirUISoundSubsystem::Play(GetWorld(), EAedirUISound::QuestNew);
 	}
 
 	if (const FAedirQuest* Stored = FindQuest(Quest.Id))
@@ -39,6 +42,8 @@ void UAedirJournalSubsystem::CompleteObjective(FName QuestId, int32 ObjectiveInd
 		return;
 	}
 
+	// An objective already ticked off is not heard again.
+	const bool bNewlyDone = !Quest->Objectives[ObjectiveIndex].bDone;
 	Quest->Objectives[ObjectiveIndex].bDone = true;
 
 	bool bAllDone = true;
@@ -51,6 +56,10 @@ void UAedirJournalSubsystem::CompleteObjective(FName QuestId, int32 ObjectiveInd
 		}
 	}
 
+	if (bNewlyDone)
+	{
+		UAedirUISoundSubsystem::Play(GetWorld(), bAllDone ? EAedirUISound::QuestComplete : EAedirUISound::QuestUpdate);
+	}
 	if (bAllDone)
 	{
 		Quest->bCompleted = true;

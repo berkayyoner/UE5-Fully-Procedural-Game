@@ -1,4 +1,5 @@
 #include "UI/SAedirMenu.h"
+#include "Audio/AedirUISoundSubsystem.h"
 
 #include "Combat/AedirCombatTypes.h"
 #include "Creature/AedirCreature.h"
@@ -753,7 +754,12 @@ void SAedirMenu::SetInventoryTab(int32 NewTab)
 	}
 
 	const int32 Count = static_cast<int32>(EAedirInventoryTab::Count);
-	InventoryTab = ((NewTab % Count) + Count) % Count;
+	const int32 WrappedTab = ((NewTab % Count) + Count) % Count;
+	if (WrappedTab != InventoryTab)
+	{
+		UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuTab);
+	}
+	InventoryTab = WrappedTab;
 	SelectedRow = 0;
 	CloseContext();
 	RefreshView(true);
@@ -761,6 +767,10 @@ void SAedirMenu::SetInventoryTab(int32 NewTab)
 
 FReply SAedirMenu::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
+	if (ContextRow != INDEX_NONE)
+	{
+		UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuBack);
+	}
 	CloseContext();
 	// A click anywhere on the menu keeps the keyboard focus here, so Tab can still close it.
 	return FReply::Handled().SetUserFocus(AsShared(), EFocusCause::Mouse);
@@ -860,6 +870,14 @@ void SAedirMenu::Tick(const FGeometry& AllottedGeometry, const double InCurrentT
 
 	RefreshView(false);
 	UpdatePreview(InDeltaTime);
+
+	// The pointer passing onto another row is heard as a move of the highlight.
+	const int32 Hovered = GetHoveredRow();
+	if (Hovered != LastHoveredRow && Hovered != INDEX_NONE && Hovered != SelectedRow)
+	{
+		UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuHover);
+	}
+	LastHoveredRow = Hovered;
 }
 
 void SAedirMenu::UpdatePreview(float DeltaSeconds)
@@ -1140,6 +1158,7 @@ void SAedirMenu::MoveSelection(int32 Delta)
 
 	const int32 Count = Rows.Num();
 	SelectedRow = (SelectedRow + Delta + Count) % Count;
+	UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuHover);
 	RefreshView(false);
 	ScrollToSelection();
 }
@@ -1279,6 +1298,7 @@ void SAedirMenu::HandleRowClick(int32 Index, const FGeometry& RowGeometry, const
 		else
 		{
 			SelectedRow = Index;
+			UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuConfirm, 0.6f);
 			RefreshView(false);
 		}
 	}
@@ -1298,6 +1318,7 @@ void SAedirMenu::OpenContext(int32 Index, const FVector2D& ScreenPosition)
 		FMath::Clamp(Local.X, 0.0, FMath::Max(0.0, Size.X - MenuContextWidth)),
 		FMath::Clamp(Local.Y, 0.0, FMath::Max(0.0, Size.Y - MenuContextHeight)));
 	ContextRow = Index;
+	UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuConfirm);
 }
 
 void SAedirMenu::CloseContext()

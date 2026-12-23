@@ -114,6 +114,7 @@ public:
 
 	void SetCategory(int32 NewCategory);
 	void SetInventoryTab(int32 NewTab);
+	int32 GetCategory() const { return CurrentCategory; }
 
 	virtual bool SupportsKeyboardFocus() const override { return true; }
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
@@ -163,6 +164,7 @@ private:
 	FSimpleDelegate CloseDelegate;
 
 	int32 CurrentCategory = 0;
+	int32 LastHoveredRow = INDEX_NONE;
 	int32 InventoryTab = 0;
 	int32 ContextRow = INDEX_NONE;
 	FVector2D ContextPosition = FVector2D::ZeroVector;

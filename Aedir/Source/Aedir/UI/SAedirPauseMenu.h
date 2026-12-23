@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Audio/AedirUISoundTable.h"
 #include "Net/AedirSaveSubsystem.h"
 #include "UI/SAedirMenu.h"
 #include "Widgets/SCompoundWidget.h"
@@ -44,6 +45,7 @@ public:
 	void Construct(const FArguments& InArgs);
 
 	void SetTab(int32 NewTab);
+	int32 GetTab() const { return CurrentTab; }
 
 	// From the title screen: only the settings, and backing out of them closes the menu.
 	void OpenSettingsOnly();
@@ -78,6 +80,8 @@ private:
 	void Activate(int32 Action);
 	void ActivateSaveRow(const FAedirSaveInfo& Entry);
 	void Notify(const FString& Message) const;
+	void PlaySound(EAedirUISound Sound) const;
+	void PlayTabSound(int32 NewTab) const;
 	void RefreshSaveEntries();
 
 	void QuickSave();

@@ -1,5 +1,7 @@
 #include "UI/SAedirMainMenu.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
+
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -187,7 +189,7 @@ void SAedirMainMenu::BuildRows()
 			SNew(SButton)
 			.ButtonStyle(FCoreStyle::Get(), "NoBorder")
 			.OnClicked_Lambda([this, Index]() { Choose(Index); return FReply::Handled(); })
-			.OnHovered_Lambda([this, Index]() { Selected = Index; RefreshHighlight(); })
+			.OnHovered_Lambda([this, Index]() { if (Selected != Index) { UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MenuHover); } Selected = Index; RefreshHighlight(); })
 			[
 				SAssignNew(Text, STextBlock)
 				.Text(FText::FromString(Rows[Index].Label))
@@ -213,6 +215,11 @@ void SAedirMainMenu::Choose(int32 Index)
 {
 	if (Rows.IsValidIndex(Index))
 	{
+		// A row that leads back is heard as backing out, when it does so.
+		if (Rows[Index].Label != TEXT("Back"))
+		{
+			UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MenuConfirm);
+		}
 		const TFunction<void()> Run = Rows[Index].Run;
 		Run();
 	}
@@ -232,6 +239,7 @@ void SAedirMainMenu::ChooseRowNamed(const FString& Name)
 
 void SAedirMainMenu::GoBack()
 {
+	UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MenuBack);
 	switch (Page)
 	{
 	case EPage::HostPick:
@@ -253,12 +261,14 @@ FReply SAedirMainMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& I
 	if (Key == EKeys::W || Key == EKeys::Up)
 	{
 		Selected = Rows.IsEmpty() ? 0 : (Selected + Rows.Num() - 1) % Rows.Num();
+		UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MenuHover);
 		RefreshHighlight();
 		return FReply::Handled();
 	}
 	if (Key == EKeys::S || Key == EKeys::Down)
 	{
 		Selected = Rows.IsEmpty() ? 0 : (Selected + 1) % Rows.Num();
+		UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MenuHover);
 		RefreshHighlight();
 		return FReply::Handled();
 	}

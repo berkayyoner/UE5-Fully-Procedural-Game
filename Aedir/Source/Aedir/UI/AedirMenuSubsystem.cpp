@@ -1,5 +1,7 @@
 #include "UI/AedirMenuSubsystem.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
+
 #include "Player/AedirPlayerCharacter.h"
 #include "UI/SAedirDialogue.h"
 #include "UI/SAedirMainMenu.h"
@@ -48,6 +50,17 @@ namespace
 	{
 		return LocalPlayer ? LocalPlayer->GetSubsystem<UAedirTravelSubsystem>() : nullptr;
 	}
+
+	// True while one menu is closed only to open another in its place: the old one closes without a sound.
+	bool bMenuSwitching = false;
+
+	void MenuSound(const ULocalPlayer* LocalPlayer, EAedirUISound Sound)
+	{
+		if (!bMenuSwitching)
+		{
+			UAedirUISoundSubsystem::Play(LocalPlayer ? LocalPlayer->GetWorld() : nullptr, Sound);
+		}
+	}
 }
 
 APlayerController* UAedirMenuSubsystem::PrepareToOpen()
@@ -70,7 +83,9 @@ APlayerController* UAedirMenuSubsystem::PrepareToOpen()
 		return nullptr;
 	}
 
+	bMenuSwitching = true;
 	CloseMenu();
+	bMenuSwitching = false;
 	return PlayerController;
 }
 
@@ -93,6 +108,10 @@ void UAedirMenuSubsystem::OpenMenu(int32 StartCategory)
 	}
 	else if (MenuWidget.IsValid())
 	{
+		if (MenuWidget->GetCategory() != StartCategory)
+		{
+			MenuSound(GetLocalPlayer(), EAedirUISound::MenuTab);
+		}
 		MenuWidget->SetCategory(StartCategory);
 	}
 	else
@@ -116,6 +135,7 @@ void UAedirMenuSubsystem::OpenCategoryMenu(int32 StartCategory)
 		.OnClose(FSimpleDelegate::CreateUObject(this, &UAedirMenuSubsystem::CloseMenu));
 	MenuWidget->SetCategory(StartCategory);
 	GEngine->GameViewport->AddViewportWidgetContent(MenuWidget.ToSharedRef(), MenuZOrder);
+	MenuSound(GetLocalPlayer(), StartCategory == MenuInventoryCategory ? EAedirUISound::InventoryOpen : EAedirUISound::MenuOpen);
 
 	BeginUIMode(PlayerController, MenuWidget.ToSharedRef());
 
@@ -137,6 +157,7 @@ void UAedirMenuSubsystem::OpenRadialMenu()
 		.OnChosen(FAedirRadialChosen::CreateUObject(this, &UAedirMenuSubsystem::HandleRadialChosen))
 		.OnClose(FSimpleDelegate::CreateUObject(this, &UAedirMenuSubsystem::CloseMenu));
 	GEngine->GameViewport->AddViewportWidgetContent(RadialWidget.ToSharedRef(), MenuZOrder);
+	MenuSound(GetLocalPlayer(), EAedirUISound::MenuOpen);
 
 	BeginUIMode(PlayerController, RadialWidget.ToSharedRef());
 
@@ -159,6 +180,8 @@ void UAedirMenuSubsystem::OpenPauseMenu(int32 StartTab)
 		.OnClose(FSimpleDelegate::CreateUObject(this, &UAedirMenuSubsystem::CloseMenu));
 	PauseWidget->SetTab(StartTab);
 	GEngine->GameViewport->AddViewportWidgetContent(PauseWidget.ToSharedRef(), MenuZOrder);
+	// The journal opens as a book.
+	MenuSound(GetLocalPlayer(), StartTab == static_cast<int32>(EAedirPauseTab::Journal) ? EAedirUISound::BookOpen : EAedirUISound::MenuOpen);
 
 	BeginUIMode(PlayerController, PauseWidget.ToSharedRef());
 
@@ -184,6 +207,8 @@ void UAedirMenuSubsystem::OpenMap()
 		.OnTravel(FAedirMapTravelConfirmed::CreateUObject(this, &UAedirMenuSubsystem::HandleMapTravel))
 		.OnClose(FSimpleDelegate::CreateUObject(this, &UAedirMenuSubsystem::CloseMenu));
 	GEngine->GameViewport->AddViewportWidgetContent(MapWidget.ToSharedRef(), MenuZOrder);
+	// The map is a sheet of parchment unrolled.
+	MenuSound(GetLocalPlayer(), EAedirUISound::ScrollOpen);
 
 	BeginUIMode(PlayerController, MapWidget.ToSharedRef());
 
@@ -361,6 +386,7 @@ void UAedirMenuSubsystem::CloseMenu()
 	if (MenuWidget.IsValid())
 	{
 		const TSharedRef<SAedirMenu> ClosingWidget = MenuWidget.ToSharedRef();
+		MenuSound(GetLocalPlayer(), ClosingWidget->GetCategory() == MenuInventoryCategory ? EAedirUISound::InventoryClose : EAedirUISound::MenuClose);
 		MenuWidget.Reset();
 		RemoveUIWidget(ClosingWidget);
 	}
@@ -403,6 +429,7 @@ void UAedirMenuSubsystem::CloseRadialMenu()
 	}
 
 	const TSharedRef<SAedirRadialMenu> ClosingWidget = RadialWidget.ToSharedRef();
+	MenuSound(GetLocalPlayer(), EAedirUISound::MenuClose);
 	RadialWidget.Reset();
 	RemoveUIWidget(ClosingWidget);
 }
@@ -415,6 +442,7 @@ void UAedirMenuSubsystem::ClosePauseMenu()
 	}
 
 	const TSharedRef<SAedirPauseMenu> ClosingWidget = PauseWidget.ToSharedRef();
+	MenuSound(GetLocalPlayer(), ClosingWidget->GetTab() == static_cast<int32>(EAedirPauseTab::Journal) ? EAedirUISound::BookClose : EAedirUISound::MenuClose);
 	PauseWidget.Reset();
 	RemoveUIWidget(ClosingWidget);
 }
@@ -427,6 +455,7 @@ void UAedirMenuSubsystem::CloseMap()
 	}
 
 	const TSharedRef<SAedirMap> ClosingWidget = MapWidget.ToSharedRef();
+	MenuSound(GetLocalPlayer(), EAedirUISound::ScrollClose);
 	MapWidget.Reset();
 	RemoveUIWidget(ClosingWidget);
 }

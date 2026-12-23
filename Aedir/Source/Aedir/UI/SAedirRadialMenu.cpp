@@ -1,5 +1,7 @@
 #include "UI/SAedirRadialMenu.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
+
 #include "InputCoreTypes.h"
 #include "Input/Events.h"
 #include "Layout/Geometry.h"
@@ -152,6 +154,15 @@ int32 SAedirRadialMenu::FindOptionAt(const FVector2f& Local, const FVector2f& Si
 	return static_cast<int32>(Normalized.Y < 0.f ? EAedirRadialOption::Skills : EAedirRadialOption::Map);
 }
 
+void SAedirRadialMenu::SelectOption(int32 Option)
+{
+	if (Option != Selected)
+	{
+		UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MenuHover);
+	}
+	Selected = Option;
+}
+
 void SAedirRadialMenu::Choose(EAedirRadialOption Option)
 {
 	ChosenDelegate.ExecuteIfBound(Option);
@@ -168,7 +179,7 @@ FReply SAedirRadialMenu::OnMouseMove(const FGeometry& MyGeometry, const FPointer
 	const int32 Hovered = FindOptionAt(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()), MyGeometry.GetLocalSize());
 	if (Hovered != INDEX_NONE)
 	{
-		Selected = Hovered;
+		SelectOption(Hovered);
 	}
 	return FReply::Handled();
 }
@@ -199,22 +210,22 @@ FReply SAedirRadialMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent&
 	}
 	if (Key == EKeys::W || Key == EKeys::Up)
 	{
-		Selected = static_cast<int32>(EAedirRadialOption::Skills);
+		SelectOption(static_cast<int32>(EAedirRadialOption::Skills));
 		return FReply::Handled();
 	}
 	if (Key == EKeys::S || Key == EKeys::Down)
 	{
-		Selected = static_cast<int32>(EAedirRadialOption::Map);
+		SelectOption(static_cast<int32>(EAedirRadialOption::Map));
 		return FReply::Handled();
 	}
 	if (Key == EKeys::A || Key == EKeys::Left)
 	{
-		Selected = static_cast<int32>(EAedirRadialOption::Magic);
+		SelectOption(static_cast<int32>(EAedirRadialOption::Magic));
 		return FReply::Handled();
 	}
 	if (Key == EKeys::D || Key == EKeys::Right)
 	{
-		Selected = static_cast<int32>(EAedirRadialOption::Inventory);
+		SelectOption(static_cast<int32>(EAedirRadialOption::Inventory));
 		return FReply::Handled();
 	}
 	if (Key == EKeys::Enter || Key == EKeys::E)

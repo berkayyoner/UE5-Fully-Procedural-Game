@@ -1,5 +1,6 @@
 #include "HUD/AedirMarkerSubsystem.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
 #include "Travel/AedirTravelLogic.h"
 
 void UAedirMarkerSubsystem::AddMarker(const FAedirMapMarker& Marker)
@@ -58,6 +59,10 @@ TArray<FText> UAedirMarkerSubsystem::UpdateDiscovery(const FVector& PlayerLocati
 		{
 			Discovered.Add(Marker.Label);
 		}
+	}
+	if (!Discovered.IsEmpty())
+	{
+		UAedirUISoundSubsystem::Play(GetWorld(), EAedirUISound::NewLocation);
 	}
 	return Discovered;
 }

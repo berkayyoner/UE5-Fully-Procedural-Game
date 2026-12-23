@@ -1,5 +1,7 @@
 #include "UI/SAedirMap.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
+
 #include "Creature/AedirCreature.h"
 #include "Engine/World.h"
 #include "HUD/AedirMarkerSubsystem.h"
@@ -427,6 +429,7 @@ void SAedirMap::HandleClick(const FVector2f& Screen, const FVector2f& Size)
 	}
 
 	PendingMarkerId = Marker.Id;
+	UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuConfirm);
 	bPanUp = bPanDown = bPanLeft = bPanRight = false;
 }
 
@@ -444,22 +447,26 @@ void SAedirMap::ToggleCustomMarker(const FVector2f& Screen, const FVector2f& Siz
 	if (Existing && FVector2f::Distance(WorldToScreen(Existing->Location, Size), Screen) <= MapCustomRemoveRadius)
 	{
 		Markers->RemoveMarker(AedirCustomMarkerId);
+		UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuBack);
 		return;
 	}
 
 	Markers->SetCustomMarker(WorldFromScreen(Screen, Size));
+	UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuConfirm);
 }
 
 void SAedirMap::ConfirmTravel()
 {
 	const FName Id = PendingMarkerId;
 	PendingMarkerId = NAME_None;
+	UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuConfirm);
 	TravelDelegate.ExecuteIfBound(Id);
 }
 
 void SAedirMap::CancelTravel()
 {
 	PendingMarkerId = NAME_None;
+	UAedirUISoundSubsystem::Play(Creature.Get(), EAedirUISound::MenuBack);
 }
 
 int32 SAedirMap::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const

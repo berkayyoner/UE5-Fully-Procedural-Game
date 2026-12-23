@@ -1,5 +1,6 @@
 #include "UI/SAedirNotifications.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
 #include "UI/AedirUIStyle.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
@@ -78,6 +79,7 @@ void SAedirNotifications::AddNotification(const FText& Message, float Seconds)
 	Entry.Widget = Widget;
 	Entry.Remaining = Seconds;
 	Entries.Add(Entry);
+	UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MessagePop);
 }
 
 void SAedirNotifications::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
@@ -96,6 +98,12 @@ void SAedirNotifications::Tick(const FGeometry& AllottedGeometry, const double I
 			continue;
 		}
 
+		// The last message to leave sighs out as it starts to fade; several leaving together are heard once.
+		if (!Entry.bFadeHeard && Entry.Remaining <= NotificationFadeOutSeconds)
+		{
+			Entry.bFadeHeard = true;
+			UAedirUISoundSubsystem::Play(nullptr, EAedirUISound::MessageFade);
+		}
 		const float FadeIn = FMath::Clamp(Entry.Age / NotificationFadeInSeconds, 0.f, 1.f);
 		const float FadeOut = FMath::Clamp(Entry.Remaining / NotificationFadeOutSeconds, 0.f, 1.f);
 		Entry.Widget->SetRenderOpacity(FMath::Min(FadeIn, FadeOut));

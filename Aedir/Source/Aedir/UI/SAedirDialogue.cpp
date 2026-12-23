@@ -1,5 +1,7 @@
 ﻿#include "UI/SAedirDialogue.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
+
 #include "Engine/World.h"
 #include "Net/AedirSaveSubsystem.h"
 #include "Player/AedirPlayerCharacter.h"
@@ -205,6 +207,7 @@ void SAedirDialogue::Select(int32 Index)
 	if (Topics.IsValidIndex(Index) && Index != Selected)
 	{
 		Selected = Index;
+		UAedirUISoundSubsystem::Play(Player.Get(), EAedirUISound::MenuHover);
 		RefreshRows();
 	}
 }
@@ -250,6 +253,7 @@ void SAedirDialogue::Choose(int32 Index)
 	}
 
 	const FAedirDialogueTopic Topic = Topics[Index];
+	UAedirUISoundSubsystem::Play(Player.Get(), Topic.bEndsTalk ? EAedirUISound::MenuBack : EAedirUISound::MenuConfirm);
 	DialogueHeardTopics().Add(GetHeardKey(Topic));
 	SpeechText->SetText(Topic.Response);
 	if (AAedirNpc* Speaker = Npc.Get())
@@ -295,6 +299,7 @@ FReply SAedirDialogue::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& I
 	if (Key == EKeys::Escape || Key == EKeys::Tab)
 	{
 		bClosing = true;
+		UAedirUISoundSubsystem::Play(Player.Get(), EAedirUISound::MenuBack);
 		OnClose.ExecuteIfBound();
 		return FReply::Handled();
 	}

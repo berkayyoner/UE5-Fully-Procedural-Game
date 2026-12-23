@@ -27,6 +27,7 @@ private:
 		TSharedPtr<SWidget> Widget;
 		float Remaining = 0.f;
 		float Age = 0.f;
+		bool bFadeHeard = false;
 	};
 
 	FMargin GetStackPadding() const;

@@ -1,6 +1,8 @@
 #include "UI/SAedirPauseMenu.h"
 #include "Aedir.h"
 
+#include "Audio/AedirUISoundSubsystem.h"
+
 #include "Net/AedirSessionSubsystem.h"
 
 #include "Engine/GameInstance.h"
@@ -139,6 +141,10 @@ void SAedirPauseMenu::Construct(const FArguments& InArgs)
 			{
 				if (!IsConfirmOpen())
 				{
+					if (Index != CurrentTab)
+					{
+						PlayTabSound(Index);
+					}
 					SetTab(Index);
 				}
 				return FReply::Handled().SetUserFocus(AsShared(), EFocusCause::Mouse);
@@ -271,9 +277,10 @@ TSharedRef<SWidget> SAedirPauseMenu::MakeConfirmButton(const TCHAR* Label, bool 
 		.Padding(FMargin(0.f))
 		.OnMouseMove_Lambda([this, bYes](const FGeometry&, const FPointerEvent& MouseEvent)
 		{
-			if (!MouseEvent.GetCursorDelta().IsNearlyZero())
+			if (!MouseEvent.GetCursorDelta().IsNearlyZero() && bConfirmYesSelected != bYes)
 			{
 				bConfirmYesSelected = bYes;
+				PlaySound(EAedirUISound::MenuHover);
 			}
 			return FReply::Unhandled();
 		})
@@ -311,6 +318,18 @@ TSharedRef<SWidget> SAedirPauseMenu::MakeConfirmButton(const TCHAR* Label, bool 
 				.ColorAndOpacity_Lambda([this, bYes]() { return FSlateColor(bConfirmYesSelected == bYes ? IvoryBright : TextDim); })
 			]
 		];
+}
+
+void SAedirPauseMenu::PlaySound(EAedirUISound Sound) const
+{
+	UAedirUISoundSubsystem::Play(World.Get(), Sound);
+}
+
+void SAedirPauseMenu::PlayTabSound(int32 NewTab) const
+{
+	// The journal is a book: opening its tab lifts the cover, leaving it lays the cover down.
+	const int32 Journal = static_cast<int32>(EAedirPauseTab::Journal);
+	PlaySound(NewTab == Journal ? EAedirUISound::BookOpen : (CurrentTab == Journal ? EAedirUISound::BookClose : EAedirUISound::MenuTab));
 }
 
 void SAedirPauseMenu::SetTab(int32 NewTab)
@@ -357,6 +376,7 @@ void SAedirPauseMenu::GoBack()
 		return;
 	}
 
+	PlaySound(EAedirUISound::MenuBack);
 	GoToPage(IsOptionPage() ? EAedirPausePage::Settings : EAedirPausePage::Main);
 }
 
@@ -367,6 +387,7 @@ void SAedirPauseMenu::StepSelectedOption(int32 Delta)
 	if (Settings && OptionIndex >= 0)
 	{
 		Settings->StepOption(OptionIndex, Delta);
+		PlaySound(EAedirUISound::MenuPrevNext);
 		RefreshView(true);
 	}
 }
@@ -382,6 +403,7 @@ void SAedirPauseMenu::ToggleDropDown(int32 OptionIndex)
 	const UAedirSettingsSubsystem* Settings = PauseGetSettings(World.Get());
 	const FAedirSettingOption* Option = Settings ? Settings->GetOption(OptionIndex) : nullptr;
 	OpenDropDown = Option && !Option->bNumber && OpenDropDown != OptionIndex ? OptionIndex : INDEX_NONE;
+	PlaySound(OpenDropDown != INDEX_NONE ? EAedirUISound::MenuConfirm : EAedirUISound::MenuBack);
 	DropDownCursor = OpenDropDown != INDEX_NONE ? FMath::Max(Option->Read(), 0) : 0;
 	RefreshView(true);
 }
@@ -392,6 +414,7 @@ void SAedirPauseMenu::PickDropDownValue(int32 ValueIndex)
 	{
 		Settings->SetOptionValue(OpenDropDown, ValueIndex);
 	}
+	PlaySound(EAedirUISound::MenuConfirm);
 	OpenDropDown = INDEX_NONE;
 	RefreshView(true);
 }
@@ -546,9 +569,10 @@ TSharedRef<SWidget> SAedirPauseMenu::MakeOptionDropDown(int32 OptionIndex)
 			.HAlign(HAlign_Right)
 			.OnMouseMove_Lambda([this, ValueIndex](const FGeometry&, const FPointerEvent& MouseEvent)
 			{
-				if (!MouseEvent.GetCursorDelta().IsNearlyZero())
+				if (!MouseEvent.GetCursorDelta().IsNearlyZero() && DropDownCursor != ValueIndex)
 				{
 					DropDownCursor = ValueIndex;
+					PlaySound(EAedirUISound::MenuHover);
 				}
 				return FReply::Unhandled();
 			})
@@ -580,6 +604,7 @@ FReply SAedirPauseMenu::OnMouseButtonDown(const FGeometry& MyGeometry, const FPo
 	if (OpenDropDown != INDEX_NONE)
 	{
 		OpenDropDown = INDEX_NONE;
+		PlaySound(EAedirUISound::MenuBack);
 		RefreshView(true);
 	}
 	return FReply::Handled().SetUserFocus(AsShared(), EFocusCause::Mouse);
@@ -607,6 +632,7 @@ FReply SAedirPauseMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& 
 		else if (Key == EKeys::A || Key == EKeys::D || Key == EKeys::W || Key == EKeys::S || Key == EKeys::Left || Key == EKeys::Right || Key == EKeys::Up || Key == EKeys::Down)
 		{
 			bConfirmYesSelected = !bConfirmYesSelected;
+			PlaySound(EAedirUISound::MenuHover);
 		}
 		return FReply::Handled();
 	}
@@ -619,6 +645,7 @@ FReply SAedirPauseMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& 
 			if (ValueCount > 0)
 			{
 				DropDownCursor = (DropDownCursor + (Key == EKeys::W || Key == EKeys::Up ? -1 : 1) + ValueCount) % ValueCount;
+				PlaySound(EAedirUISound::MenuHover);
 				ListScroll->ScrollDescendantIntoView(DropDownWidgets[DropDownCursor], true);
 			}
 		}
@@ -629,6 +656,7 @@ FReply SAedirPauseMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& 
 		else if (Key == EKeys::Escape || Key == EKeys::Tab)
 		{
 			OpenDropDown = INDEX_NONE;
+			PlaySound(EAedirUISound::MenuBack);
 			RefreshView(true);
 		}
 		return FReply::Handled();
@@ -661,11 +689,13 @@ FReply SAedirPauseMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& 
 	}
 	if ((Key == EKeys::A || Key == EKeys::Left) && Page == EAedirPausePage::Main)
 	{
+		PlayTabSound((CurrentTab - 1 + Count) % Count);
 		SetTab(CurrentTab - 1 + Count);
 		return FReply::Handled();
 	}
 	if ((Key == EKeys::D || Key == EKeys::Right) && Page == EAedirPausePage::Main)
 	{
+		PlayTabSound((CurrentTab + 1) % Count);
 		SetTab(CurrentTab + 1);
 		return FReply::Handled();
 	}
@@ -960,9 +990,10 @@ void SAedirPauseMenu::RebuildList()
 		.OnMouseMove_Lambda([this, Index](const FGeometry&, const FPointerEvent& MouseEvent)
 		{
 			// Slate also sends moves with no motion when widgets change, a resting cursor must not undo W and S.
-			if (!MouseEvent.GetCursorDelta().IsNearlyZero())
+			if (!MouseEvent.GetCursorDelta().IsNearlyZero() && SelectedRow != Index)
 			{
 				SelectedRow = Index;
+				PlaySound(EAedirUISound::MenuHover);
 			}
 			return FReply::Unhandled();
 		})
@@ -993,6 +1024,7 @@ void SAedirPauseMenu::RebuildList()
 			}
 			else
 			{
+				PlaySound(EAedirUISound::MenuHover);
 				RefreshView(true);
 			}
 			return FReply::Handled().SetUserFocus(AsShared(), EFocusCause::Mouse);
@@ -1038,6 +1070,7 @@ void SAedirPauseMenu::MoveSelection(int32 Delta)
 
 	const int32 Count = Rows.Num();
 	SelectedRow = (SelectedRow + Delta + Count) % Count;
+	PlaySound(EAedirUISound::MenuHover);
 	RefreshView(false);
 	if (RowWidgets.IsValidIndex(SelectedRow))
 	{
@@ -1092,6 +1125,7 @@ void SAedirPauseMenu::ActivateSelected()
 		if (Journal)
 		{
 			Journal->SetActiveQuest(Rows[SelectedRow].QuestId);
+			PlaySound(EAedirUISound::PageTurn);
 		}
 		return;
 	}
@@ -1125,8 +1159,15 @@ void SAedirPauseMenu::Activate(int32 Action)
 
 	if (const FAedirSaveInfo* Entry = SaveEntries.IsValidIndex(Action - static_cast<int32>(EPauseAction::FirstSaveRow)) ? &SaveEntries[Action - static_cast<int32>(EPauseAction::FirstSaveRow)] : nullptr)
 	{
+		PlaySound(EAedirUISound::MenuConfirm);
 		ActivateSaveRow(*Entry);
 		return;
+	}
+
+	// Backing out has its own lower hit, and resuming is heard as the menu closing; everything else is a choice taken.
+	if (Action != static_cast<int32>(EPauseAction::Back) && Action != static_cast<int32>(EPauseAction::Resume) && Action != static_cast<int32>(EPauseAction::NoSaves))
+	{
+		PlaySound(EAedirUISound::MenuConfirm);
 	}
 
 	switch (static_cast<EPauseAction>(Action))
@@ -1206,6 +1247,7 @@ void SAedirPauseMenu::AskDeleteSelected()
 
 	if (const FAedirSaveInfo* Entry = GetRowSave(SelectedRow))
 	{
+		PlaySound(EAedirUISound::MenuConfirm);
 		AskConfirm(EConfirm::Delete, Entry->Slot);
 	}
 }
@@ -1216,6 +1258,7 @@ void SAedirPauseMenu::AnswerConfirm(bool bYes)
 	const FString Slot = ConfirmSlot;
 	Confirm = EConfirm::None;
 	ConfirmSlot.Reset();
+	PlaySound(bYes ? EAedirUISound::MenuConfirm : EAedirUISound::MenuBack);
 	if (!bYes)
 	{
 		return;
