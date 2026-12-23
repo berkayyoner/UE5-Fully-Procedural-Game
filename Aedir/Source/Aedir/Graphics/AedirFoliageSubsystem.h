@@ -48,6 +48,13 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Aedir|Wind", meta = (ClampMin = "0.1"))
 	float WindChangeSeconds = 20.f;
 
+	// The wind as the grass and trees feel it now, from dead calm (0) to a full storm (1): it follows the weather at the even
+	// pace above, so whatever else the wind moves builds up and dies down with them.
+	float GetWindShare() const { return FMath::Max(WindNow, 0.f); }
+
+	// The level way the wind blows, the same for everything it moves.
+	static FVector GetWindDirection();
+
 	// Stands trees in a ring around a place, with a trunk that can be walked into. They sway on the wind of the weather.
 	void PlantTrees(const FVector& Around, float InnerCm, float OuterCm, int32 Count, int32 RandomSeed);
 

@@ -45,6 +45,42 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
 	float LightOffBelowCandelas = 30.f;
 
+	// The fire's light as a share of its own brightness at its dimmest flicker and its brightest leap; the wind does not take
+	// it past these.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	FVector2D FlickerMinMax = FVector2D(0.35, 1.2);
+
+	// How far the tongues of flame lean downwind (degrees) in the calmest air and the wildest storm, gusts and all.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	FVector2D WindLeanDegreesMinMax = FVector2D(4.0, 42.0);
+
+	// How far a tongue flaps about its lean, as a share of the lean, and how many flaps a second it makes, at calm and in a storm.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	FVector2D WindFlapShareMinMax = FVector2D(0.15, 0.35);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	FVector2D WindFlapRateMinMax = FVector2D(1.3, 4.5);
+
+	// How much the light flutters with the flames, as a share of its brightness, and how quickly, at calm and in a storm.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	FVector2D FlutterShareMinMax = FVector2D(0.22, 0.4);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	FVector2D FlutterRateMinMax = FVector2D(9.0, 15.0);
+
+	// When the wind gutters the fire its flames sink and its light dims, by this share at most, at calm and in a storm; and
+	// how many times a second the wind may catch it so.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	FVector2D GutterShareMinMax = FVector2D(0.0, 0.35);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	FVector2D GutterRateMinMax = FVector2D(0.4, 1.4);
+
+	// How far the light wanders about the middle of the flames as they flicker (cm), at calm and in a storm. It also follows
+	// the flames as they lean.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fire")
+	FVector2D LightWanderCmMinMax = FVector2D(1.0, 6.0);
+
 protected:
 	virtual void BeginPlay() override;
 
@@ -68,6 +104,17 @@ private:
 	float LightCandelas = 2500.f;
 	bool bSmoke = true;
 	float Phase = 0.f;
+	// How far along the flutter, the flapping in the wind and the guttering are: carried on from frame to frame, so that a
+	// quickening wind does not sweep through many of them at once.
+	float FlutterPhase = 0.f;
+	float FlapPhase = 0.f;
+	float GutterPhase = 0.f;
+	// The light's least and greatest brightness and wander since the last log line.
+	float LoggedCandelasMin = 0.f;
+	float LoggedCandelasMax = 0.f;
+	float LoggedWanderMaxCm = 0.f;
+	float LoggedTipMaxCm = 0.f;
+	float LogLeft = 0.f;
 };
 
 // A waterfall: a sheet of water falling from a ledge into a pool, throwing up spray where it lands, roaring.

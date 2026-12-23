@@ -572,6 +572,11 @@ void UAedirFoliageSubsystem::UpdateBending()
 	}
 }
 
+FVector UAedirFoliageSubsystem::GetWindDirection()
+{
+	return FRotator(0.f, AAedirWeatherManager::WeatherWindYawDegrees, 0.f).Vector();
+}
+
 void UAedirFoliageSubsystem::UpdateWind(float DeltaTime)
 {
 	UWorld* World = GetWorld();
@@ -587,7 +592,7 @@ void UAedirFoliageSubsystem::UpdateWind(float DeltaTime)
 		FDynamicWindParameters Parameters;
 		Parameters.SimulationCenter = Viewer && Viewer->GetPawn() ? Viewer->GetPawn()->GetActorLocation() : FVector::ZeroVector;
 		Parameters.SimulationExtents = FoliageWindExtentsCm;
-		Parameters.WindDirection = FRotator(0.f, AAedirWeatherManager::WeatherWindYawDegrees, 0.f).Vector();
+		Parameters.WindDirection = GetWindDirection();
 		// The engine sways the branches by the time since the game began times this speed, so it never changes with the
 		// weather (that would sweep the sway through many swings at once): the weather moves only how far they bend. Even a
 		// storm only sways a spruce and bends its crown a little; a gale that lays trees over is beyond any weather here.
