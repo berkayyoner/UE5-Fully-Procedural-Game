@@ -368,6 +368,10 @@ void AAedirCatalogItem::ApplyWornLook()
 	WornMesh->RegisterComponent();
 	WornMesh->SetLeaderPoseComponent(Body);
 	WornMesh->bDisableClothSimulation = !IsClothOn();
+	if (Def->ArmorMaterial == EAedirArmorMaterial::Soft && !bWornClothInRayTracing)
+	{
+		WornMesh->SetVisibleInRayTracing(false);
+	}
 	// Each section wears the scanned material with the textures named after it; soft garments wear the clothing material
 	// that gets wet and dirty with them.
 	const bool bSoft = Def->ArmorMaterial == EAedirArmorMaterial::Soft;

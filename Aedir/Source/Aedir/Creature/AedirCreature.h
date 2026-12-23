@@ -72,6 +72,11 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Body")
 	TObjectPtr<USkeletalMeshComponent> Braies;
 
+	// Whether the braies are seen by the ray traced bounced light: seen, the body seen through a cut in them is black
+	// rather than in shade (as for worn garments, AAedirCatalogItem::bWornClothInRayTracing).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies")
+	bool bBraiesInRayTracing = false;
+
 	// The braies' worn undyed linen (M_AedirLinen): its faded off-white, the weave's size (cm of cloth one scanned tile
 	// covers) and how strongly its light and dark show, how pale it is worn at the seat and the hems, how stained, how
 	// much fuzz catches the light, and how far the hems' loose threads hang (share of the frayed strip).

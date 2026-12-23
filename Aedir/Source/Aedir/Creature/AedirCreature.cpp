@@ -272,6 +272,7 @@ void AAedirCreature::BeginPlay()
 		Braies->RegisterComponent();
 		Braies->SetLeaderPoseComponent(GetMesh());
 		Braies->bUseAttachParentBound = true;
+		Braies->SetVisibleInRayTracing(bBraiesInRayTracing);
 		// The bow's cord is cloth, simulated with the clothes' cloth.
 		Braies->bDisableClothSimulation = !AAedirCatalogItem::IsClothOn();
 		ApplyBraiesLook();

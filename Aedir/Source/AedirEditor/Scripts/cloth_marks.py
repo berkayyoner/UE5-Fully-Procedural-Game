@@ -5,7 +5,8 @@
 #   row 2: a cut's middle and half length (below 0 for the round hole of a point, its radius);
 #   row 3: the way it runs along the cloth and half how far it gapes; row 4: the way out of the body there and its seed.
 # A cut is open where the blade went through, tapering to its two ends, its edges torn into strands of fibre of uneven
-# length and a few loose threads left across it, its rim darker and wet with the blood of the wound under it.
+# length and lighter than the weave, a few loose threads left across it, its rim darker and wet with the blood of the
+# wound under it.
 import unreal
 
 MARKS = """
@@ -71,8 +72,9 @@ R.z = BloodSum > 0.0 ? DrySum / BloodSum : 1.0;
     // Loose threads left across a slit here and there.
     if (Open && C.w > 0.0 && Loose < ThreadShare && abs(a) < L * 0.8) Open = false;
     if (Open) R.x = 1.0;
-    // The rim: soaked and darkened in a soft band round the opening, less on the loose strands and threads, which keep
-    // more of the cloth's own colour.
+    // The loose strands and threads left in the opening: torn fibre, lighter than the woven cloth (told by x of 0.25).
+    else if (Off <= 0.0) R.x = max(R.x, 0.25);
+    // The rim: soaked and darkened in a soft band round the opening, less on the strands.
     float Rim = Off > 0.0 ? saturate(1.0 - Off / max(RimCm, 0.05)) : 0.35;
     R.w = max(R.w, Open ? 0.0 : Rim * (0.7 + 0.3 * Strand));
 }
@@ -84,7 +86,8 @@ return R;
 COLOUR = """
 float3 Blood = lerp(BloodWet, BloodDry, M.z) * saturate(dot(Base, float3(0.3, 0.59, 0.11)) * 3.0 + 0.2);
 float Soak = saturate(max(M.y, M.w * CutRimBlood));
-return lerp(Base, Blood, Soak * BloodCover) * (1.0 - CutRimDark * M.w);
+float Fibre = M.x > 0.1 && M.x < 0.5 ? 1.0 : 0.0;
+return lerp(Base, Blood, Soak * BloodCover) * (1.0 - CutRimDark * M.w * (1.0 - Fibre)) * (1.0 + FibreLift * Fibre);
 """
 
 ROUGH = """
@@ -114,12 +117,12 @@ def add_marks(mat, node, custom, link, scalar, colour, col, rough, x=-150, y=900
                         ("OutBackCm", 3.0), ("FacingMin", -0.2), ("FrayCm", 0.35), ("RimCm", 0.8), ("StrandsPerCm", 6.0), ("ThreadShare", 0.07)):
         link(scalar(name, value), marks, name)
     col_out = custom(x, y - 150, unreal.CustomMaterialOutputType.CMOT_FLOAT3, COLOUR,
-                     ["Base", "M", "BloodWet", "BloodDry", "BloodCover", "CutRimBlood", "CutRimDark"])
+                     ["Base", "M", "BloodWet", "BloodDry", "BloodCover", "CutRimBlood", "CutRimDark", "FibreLift"])
     link(col, col_out, "Base")
     link(marks, col_out, "M")
     link(colour("BloodWet", 0.16, 0.008, 0.006), col_out, "BloodWet")
     link(colour("BloodDry", 0.06, 0.018, 0.012), col_out, "BloodDry")
-    for name, value in (("BloodCover", 0.9), ("CutRimBlood", 0.5), ("CutRimDark", 0.2)):
+    for name, value in (("BloodCover", 0.9), ("CutRimBlood", 0.5), ("CutRimDark", 0.2), ("FibreLift", 1.2)):
         link(scalar(name, value), col_out, name)
     rough_out = custom(x, y + 150, unreal.CustomMaterialOutputType.CMOT_FLOAT1, ROUGH, ["Base", "M", "CutRimBlood", "BloodWetRoughness"])
     link(rough, rough_out, "Base")
@@ -127,11 +130,11 @@ def add_marks(mat, node, custom, link, scalar, colour, col, rough, x=-150, y=900
     link(scalar("CutRimBlood", 0.5), rough_out, "CutRimBlood")
     link(scalar("BloodWetRoughness", 0.35), rough_out, "BloodWetRoughness")
     # For measuring (aedir.ClothCutView 1): the cloth stays whole and the openings are drawn green instead.
-    shown = custom(x + 250, y - 150, unreal.CustomMaterialOutputType.CMOT_FLOAT3, "return lerp(C, float3(0.0, 1.0, 0.0), M.x * CutDebug);", ["C", "M", "CutDebug"])
+    shown = custom(x + 250, y - 150, unreal.CustomMaterialOutputType.CMOT_FLOAT3, "return lerp(C, float3(0.0, 1.0, 0.0), step(0.5, M.x) * CutDebug);", ["C", "M", "CutDebug"])
     link(col_out, shown, "C")
     link(marks, shown, "M")
     link(scalar("CutDebug", 0.0), shown, "CutDebug")
-    whole = custom(x, y + 300, unreal.CustomMaterialOutputType.CMOT_FLOAT1, "return 1.0 - M.x * (1.0 - CutDebug);", ["M", "CutDebug"])
+    whole = custom(x, y + 300, unreal.CustomMaterialOutputType.CMOT_FLOAT1, "return 1.0 - step(0.5, M.x) * (1.0 - CutDebug);", ["M", "CutDebug"])
     link(marks, whole, "M")
     link(scalar("CutDebug", 0.0), whole, "CutDebug")
     return shown, rough_out, whole

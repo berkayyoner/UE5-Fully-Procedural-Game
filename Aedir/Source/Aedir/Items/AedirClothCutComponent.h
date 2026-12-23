@@ -41,6 +41,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0.1))
 	float StabHoleShare = 1.f;
 
+	// A piece is cut only where its cloth lies over the wound: some of it no further than OverSideCm aside from the line
+	// out of the body from the wound, no further out along it than OverReachCm (the cloth's own hang) and no deeper
+	// into the body than OverBackCm (cloth drawn tight over flesh that gives).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0.5))
+	float OverSideCm = 2.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0))
+	float OverBackCm = 2.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=1))
+	float OverReachCm = 12.f;
+
 	// The braies soak the blood of a cut through them in a stain this many times the slit's half length round it, as much
 	// as the wound is bad times BraiesSoakShare.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0))
@@ -69,6 +81,8 @@ private:
 	// The cut a wound leaves in what is over it, in the body's bind pose; false when it leaves none.
 	bool MakeCut(const FAedirWound& Wound, FAedirClothCut& Cut) const;
 	bool Covers(const TArray<FName>& Bones, FName Bone) const;
+	// Whether the cloth of a worn piece lies over the cut's place (its model as made, in the body's bind pose).
+	bool LiesOver(const USkinnedMeshComponent* Cloth, const FAedirClothCut& Cut) const;
 
 	// Each wound's severity and opening time when its cut was last made, so only new or lengthened wounds cut.
 	TMap<uint8, TPair<uint8, float>> Seen;

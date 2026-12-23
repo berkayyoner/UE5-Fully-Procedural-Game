@@ -34,6 +34,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item", meta=(ClampMin="0"))
 	float WeaponLeastSolidThicknessCm = 2.f;
 
+	// Whether a soft garment worn on the body is seen by the ray traced bounced light. Seen, the light bounced in from
+	// under it comes back black off its inside (a worn model has no lit surface of its own for the bounce), so the body
+	// seen through a slit or hole in it is black, not in the dim shade it is in; unseen, the body under it is lit as in
+	// shade, the garment keeping its shadow. Hard armour stays seen.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item")
+	bool bWornClothInRayTracing = false;
+
 	// A thing shown by a model collides as the model is shaped, in convex pieces: cut along its length into slices at most
 	// ShapeHullSliceCm long (at most ShapeHullMaxSlices), each slice parted again into the model's own separate pieces, so a
 	// guard, a hook, a spike or a rim is solid where it is drawn and catches what meets it. A slice is also cut wherever the

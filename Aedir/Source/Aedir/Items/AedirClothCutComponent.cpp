@@ -14,6 +14,7 @@
 #include "Items/AedirItemActor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 #include "TimerManager.h"
 #include "Wounds/AedirWoundComponent.h"
 
@@ -54,6 +55,42 @@ static FAutoConsoleCommandWithWorldAndArgs CAedirClothCutView(TEXT("aedir.ClothC
 			}
 		}
 		UE_LOG(LogAedir, Display, TEXT("[ClothCut] view %d"), Mode);
+	}));
+
+// For finding what is drawn through an opening: aedir.ClothCutProbe shadow <0|1> lets the worn clothes cast shadows or
+// not; rt <0|1> keeps them in the ray traced scene or not; hide <item id> <0|1> hides one kind of worn piece.
+static FAutoConsoleCommandWithWorldAndArgs CAedirClothCutProbe(TEXT("aedir.ClothCutProbe"), TEXT("shadow <0|1> | rt <0|1> | hide <item id> <0|1>"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		const FString What = Args.IsValidIndex(0) ? Args[0] : FString();
+		for (TActorIterator<AAedirCreature> It(World); It; ++It)
+		{
+			for (const AAedirItemActor* Item : It->Interaction ? It->Interaction->GetWornItemsCopy() : TArray<AAedirItemActor*>())
+			{
+				const AAedirCatalogItem* Catalog = Cast<AAedirCatalogItem>(Item);
+				TArray<USkeletalMeshComponent*> Meshes;
+				if (Catalog && Catalog->TakesBlood())
+				{
+					Catalog->GetComponents<USkeletalMeshComponent>(Meshes);
+				}
+				for (USkeletalMeshComponent* Cloth : Meshes)
+				{
+					if (What == TEXT("shadow"))
+					{
+						Cloth->SetCastShadow(Args.IsValidIndex(1) && FCString::Atoi(*Args[1]) != 0);
+					}
+					else if (What == TEXT("rt"))
+					{
+						Cloth->SetVisibleInRayTracing(Args.IsValidIndex(1) && FCString::Atoi(*Args[1]) != 0);
+					}
+					else if (What == TEXT("hide") && Args.IsValidIndex(1) && Catalog->CatalogId == FName(*Args[1]))
+					{
+						Cloth->SetHiddenInGame(Args.IsValidIndex(2) && FCString::Atoi(*Args[2]) != 0);
+					}
+				}
+			}
+		}
+		UE_LOG(LogAedir, Display, TEXT("[ClothCut] probe %s"), *FString::Join(Args, TEXT(" ")));
 	}));
 
 // For tests: aedir.ClothCutStab <bone> [joules=300] [from yaw=0]: a point driven into the player's own body there from
@@ -133,6 +170,35 @@ bool UAedirClothCutComponent::Covers(const TArray<FName>& Bones, FName Bone) con
 	return false;
 }
 
+bool UAedirClothCutComponent::LiesOver(const USkinnedMeshComponent* Cloth, const FAedirClothCut& Cut) const
+{
+	const USkinnedAsset* Asset = Cloth ? Cloth->GetSkinnedAsset() : nullptr;
+	const FSkeletalMeshRenderData* Render = Asset ? Asset->GetResourceForRendering() : nullptr;
+	if (!Render || Render->LODRenderData.IsEmpty())
+	{
+		return true;
+	}
+	const FPositionVertexBuffer& Positions = Render->LODRenderData[0].StaticVertexBuffers.PositionVertexBuffer;
+	// Without the model's points kept on this side (a cooked build may drop them), the bone alone says.
+	if (!Positions.GetVertexData() || Positions.GetNumVertices() == 0)
+	{
+		return true;
+	}
+	const FVector3f Where(FVector(Cut.Where));
+	const FVector3f Out(FVector(Cut.Normal));
+	const float Side2 = FMath::Square(OverSideCm + Cut.HalfWidthCm);
+	for (uint32 Index = 0; Index < Positions.GetNumVertices(); ++Index)
+	{
+		const FVector3f Off = Positions.VertexPosition(Index) - Where;
+		const float Along = FVector3f::DotProduct(Off, Out);
+		if (Along > -OverBackCm && Along < OverReachCm && (Off - Out * Along).SizeSquared() < Side2)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 bool UAedirClothCutComponent::MakeCut(const FAedirWound& Wound, FAedirClothCut& Cut) const
 {
 	const AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
@@ -202,19 +268,34 @@ void UAedirClothCutComponent::HandleWounded(EAedirWoundType Type, FName Bone, fl
 		{
 			continue;
 		}
+		UE_CLOG(CVarAedirClothCutLog.GetValueOnGameThread() != 0 && Worn.IsEmpty(), LogAedir, Display, TEXT("[ClothCut] %s wears nothing over the %s on %s"),
+			*Creature->GetName(), Cut.bStab ? TEXT("stab") : TEXT("cut"), *Wound.Bone.ToString());
 		Seen.Add(Wound.Id, TPair<uint8, float>(Wound.Severity255, Wound.StartServerTime));
 		for (AAedirItemActor* Item : Worn)
 		{
-			if (Item && Item->TakesBlood() && Covers(Item->ArmorBones, Wound.Bone))
+			if (!Item || !Item->TakesBlood())
 			{
-				Item->CutCloth(Cut);
-				const AAedirCatalogItem* Catalog = Cast<AAedirCatalogItem>(Item);
-				UE_CLOG(CVarAedirClothCutLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[ClothCut] %s's %s: %s %.1f cm long over a %s of %.1f cm on %s at %s"),
-					*Creature->GetName(), Catalog ? *Catalog->CatalogId.ToString() : *Item->GetName(), Cut.bStab ? TEXT("hole") : TEXT("slit"), 2.f * Cut.HalfLengthCm, Cut.bStab ? TEXT("stab") : TEXT("cut"),
-					2.f * Cut.HalfLengthCm / (Cut.bStab ? StabHoleShare : CutLengthShare), *Wound.Bone.ToString(), *FVector(Cut.Where).ToCompactString());
+				continue;
 			}
+			if (!Covers(Item->ArmorBones, Wound.Bone))
+			{
+				UE_CLOG(CVarAedirClothCutLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[ClothCut] %s's %s does not cover %s"),
+					*Creature->GetName(), Cast<AAedirCatalogItem>(Item) ? *Cast<AAedirCatalogItem>(Item)->CatalogId.ToString() : *Item->GetName(), *Wound.Bone.ToString());
+				continue;
+			}
+			if (!LiesOver(Item->FindComponentByClass<USkeletalMeshComponent>(), Cut))
+			{
+				UE_CLOG(CVarAedirClothCutLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[ClothCut] %s's %s does not lie over the %s on %s"),
+					*Creature->GetName(), Cast<AAedirCatalogItem>(Item) ? *Cast<AAedirCatalogItem>(Item)->CatalogId.ToString() : *Item->GetName(), Cut.bStab ? TEXT("stab") : TEXT("cut"), *Wound.Bone.ToString());
+				continue;
+			}
+			Item->CutCloth(Cut);
+			const AAedirCatalogItem* Catalog = Cast<AAedirCatalogItem>(Item);
+			UE_CLOG(CVarAedirClothCutLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[ClothCut] %s's %s: %s %.1f cm long over a %s of %.1f cm on %s at %s"),
+				*Creature->GetName(), Catalog ? *Catalog->CatalogId.ToString() : *Item->GetName(), Cut.bStab ? TEXT("hole") : TEXT("slit"), 2.f * Cut.HalfLengthCm, Cut.bStab ? TEXT("stab") : TEXT("cut"),
+				2.f * Cut.HalfLengthCm / (Cut.bStab ? StabHoleShare : CutLengthShare), *Wound.Bone.ToString(), *FVector(Cut.Where).ToCompactString());
 		}
-		if (bBraies && Covers(TArray<FName>(ClothCutBraiesBones, UE_ARRAY_COUNT(ClothCutBraiesBones)), Wound.Bone))
+		if (bBraies && Covers(TArray<FName>(ClothCutBraiesBones, UE_ARRAY_COUNT(ClothCutBraiesBones)), Wound.Bone) && LiesOver(Creature->Braies, Cut))
 		{
 			FAedirClothCut* Same = BraiesCuts.FindByPredicate([&Cut](const FAedirClothCut& C) { return C.WoundId == Cut.WoundId && C.bStab == Cut.bStab; });
 			if (Same)
