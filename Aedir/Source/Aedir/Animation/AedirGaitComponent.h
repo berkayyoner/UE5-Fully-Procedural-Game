@@ -544,6 +544,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0", ClampMax="1"))
 	float LooseFootFacingShare = 1.f;
 
+	// That turn of a loose foot is about the shin's own line and goes no further than this (degrees): with the knee's
+	// hinge across its plane the toes are already near the planted way, and a foot flicked up behind, toes down, is left be.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0", ClampMax="180"))
+	float LooseFootFacingMaxDegrees = 40.f;
+
+	// The share (0..1) of the way the thigh and the shin are each turned about their own line so the knee's hinge lies
+	// across the plane the knee bends in. 0 leaves them the twist the hips' turn or a crouch's pitch gave them, which a
+	// foot hanging off the shin points off with (sideways in a fight stance's step, backwards in a crouched step).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0", ClampMax="1"))
+	float LegKneePlaneTwistShare = 1.f;
+
 	// How fast (1/s) the feet go loose off the shins on leaving the ground in a jump or fall, and flat again on landing,
 	// where the ground itself already lays them down.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0.1"))
@@ -1717,6 +1728,23 @@ private:
 		float MostBent = 0.f;
 		double OffSum = 0.0;
 		double PoseOffSum = 0.0;
+		// Elbow reversal: the angle (deg) between the way the forearm leaves the upper arm's line and the way an elbow flexes,
+		// in the upper arm's own frame; frames past 90 with the elbow bent, the most, and the same for the pose before physics.
+		int32 Reversed = 0;
+		float MostReversed = 0.f;
+		float ReversedSum = 0.f;
+		int32 ReversedFrames = 0;
+		int32 PoseReversed = 0;
+		float MostPoseReversed = 0.f;
+		float MostReversedBent = 0.f;
+		float MostReversedHintAlpha = 0.f;
+		FVector MostReversedHint = FVector::ZeroVector;
+		FVector MostReversedHand = FVector::ZeroVector;
+		// The elbow's way off the line from the shoulder to the hand against the way the clutch hint leads it (deg), in the
+		// body: frames past 90 (the elbow pointing to the other side, in at the belly or forward) and the most.
+		int32 PoleAgainstHint = 0;
+		float MostPoleOffHint = 0.f;
+		FVector MostPoleOffHintPole = FVector::ZeroVector;
 	};
 	FAedirClutchWatch ClutchWatch[2];
 	double NextClutchWatchLog = 0.0;

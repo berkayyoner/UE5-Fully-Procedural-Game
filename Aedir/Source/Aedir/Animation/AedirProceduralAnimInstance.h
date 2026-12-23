@@ -131,6 +131,8 @@ private:
 	float LimpHipBendDegrees = 0.f;
 	float SwingToeClearanceShare = 0.f;
 	float LooseFootFacingShare = 1.f;
+	float LegKneePlaneTwistShare = 1.f;
+	float LooseFootFacingMaxDegrees = 40.f;
 	float LimpKneeBendDegrees = 0.f;
 	float LimpElbowBendDegrees = 0.f;
 	float LimpBackBowDegrees = 0.f;

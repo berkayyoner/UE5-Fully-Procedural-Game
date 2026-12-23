@@ -998,9 +998,49 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			const float FootR = Heading(Skin->GetBoneLocation(TEXT("ball_r")) - Skin->GetBoneLocation(TEXT("foot_r")));
 			// The hips face square to the line between the thighs.
 			const float Hips = Heading(Skin->GetBoneLocation(TEXT("thigh_r")) - Skin->GetBoneLocation(TEXT("thigh_l"))) - 90.f;
-			UE_LOG(LogAedir, Display, TEXT("[FootYaw] t %.3f air %d stance %.2f fists %.2f lift L %.2f R %.2f air loose %.2f | foot yaw L %.1f R %.1f | hips %.1f | foot to hips L %.1f R %.1f | ankle up L %.1f R %.1f | toes pitch L %.1f R %.1f"),
-				GetWorld()->GetTimeSeconds(), bAirborne ? 1 : 0, StanceAlpha, FistStanceAlpha, Lift[0], Lift[1], GaitState.AirFootLoose, FootL, FootR, Hips, FMath::FindDeltaAngleDegrees(Hips, FootL), FMath::FindDeltaAngleDegrees(Hips, FootR),
-				Skin->GetBoneLocation(TEXT("foot_l")).Z - BottomZ, Skin->GetBoneLocation(TEXT("foot_r")).Z - BottomZ, Tip(TEXT("ball_l"), TEXT("foot_l")), Tip(TEXT("ball_r"), TEXT("foot_r")));
+			// Ankle roll against the shin: the sideways tilt of the foot about its own toe line, measured from where the shin
+			// would carry it at the rest pose's ankle angle. At rest both the shin's and the foot's "up" and "outward" are the
+			// mesh's up and the way out from the pelvis to that thigh; now each is carried by its own bone, and, seen down the
+			// toe line (heel to ball), the roll is the angle of the foot's up from the shin's up towards the shin's outward.
+			// Positive: the top of the foot leans out, the sole turned in (onto its outer edge); negative: the sole turned out.
+			// Pitching the ankle (toes up or down) or turning the foot about the shin leaves it near 0.
+			const auto AnkleRoll = [Skin](const TCHAR* Thigh, const TCHAR* Calf, const TCHAR* FootBone, const TCHAR* BallBone)
+			{
+				const FReferenceSkeleton& RefSkeleton = Skin->GetSkinnedAsset()->GetRefSkeleton();
+				const int32 PelvisIndex = Skin->GetBoneIndex(TEXT("pelvis"));
+				const int32 ThighIndex = Skin->GetBoneIndex(Thigh);
+				const int32 CalfIndex = Skin->GetBoneIndex(Calf);
+				const int32 FootIndex = Skin->GetBoneIndex(FootBone);
+				if (PelvisIndex == INDEX_NONE || ThighIndex == INDEX_NONE || CalfIndex == INDEX_NONE || FootIndex == INDEX_NONE)
+				{
+					return 0.f;
+				}
+				const FTransform RefCalf = FAnimationRuntime::GetComponentSpaceTransformRefPose(RefSkeleton, CalfIndex);
+				const FTransform RefFoot = FAnimationRuntime::GetComponentSpaceTransformRefPose(RefSkeleton, FootIndex);
+				const FVector RefOut = FVector::VectorPlaneProject(FAnimationRuntime::GetComponentSpaceTransformRefPose(RefSkeleton, ThighIndex).GetLocation()
+					- FAnimationRuntime::GetComponentSpaceTransformRefPose(RefSkeleton, PelvisIndex).GetLocation(), FVector::UpVector).GetSafeNormal();
+				const FQuat CalfNow = Skin->GetBoneQuaternion(Calf);
+				const FQuat FootNow = Skin->GetBoneQuaternion(FootBone);
+				const FVector Toes = (Skin->GetBoneLocation(BallBone) - Skin->GetBoneLocation(FootBone)).GetSafeNormal();
+				const FVector ShinOut = FVector::VectorPlaneProject(CalfNow.RotateVector(RefCalf.GetRotation().UnrotateVector(RefOut)), Toes).GetSafeNormal();
+				FVector ShinUp = FVector::VectorPlaneProject(CalfNow.RotateVector(RefCalf.GetRotation().UnrotateVector(FVector::UpVector)), Toes);
+				ShinUp = FVector::VectorPlaneProject(ShinUp, ShinOut).GetSafeNormal();
+				const FVector FootUp = FVector::VectorPlaneProject(FootNow.RotateVector(RefFoot.GetRotation().UnrotateVector(FVector::UpVector)), Toes);
+				return static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(FootUp, ShinOut), FVector::DotProduct(FootUp, ShinUp))));
+			};
+			// The way the knee points: its heading off the line from the hip to the ankle (0 with the knee bent too little to tell).
+			const auto KneeWay = [Skin, &Heading](const TCHAR* Thigh, const TCHAR* Calf, const TCHAR* FootBone)
+			{
+				const FVector Hip = Skin->GetBoneLocation(Thigh);
+				const FVector Line = (Skin->GetBoneLocation(FootBone) - Hip).GetSafeNormal();
+				const FVector Off = FVector::VectorPlaneProject(Skin->GetBoneLocation(Calf) - Hip, Line);
+				return Off.Size() > 1.0 ? Heading(Off) : 0.f;
+			};
+			UE_LOG(LogAedir, Display, TEXT("[FootYaw] t %.3f air %d stance %.2f fists %.2f crouch %.2f lift L %.2f R %.2f air loose %.2f | foot yaw L %.1f R %.1f | hips %.1f | foot to hips L %.1f R %.1f | ankle up L %.1f R %.1f | toes pitch L %.1f R %.1f | ankle roll L %.1f R %.1f | knee way L %.1f R %.1f"),
+				GetWorld()->GetTimeSeconds(), bAirborne ? 1 : 0, StanceAlpha, FistStanceAlpha, CreatureOwner->bIsCrouched ? 1.f : 0.f, Lift[0], Lift[1], GaitState.AirFootLoose, FootL, FootR, Hips, FMath::FindDeltaAngleDegrees(Hips, FootL), FMath::FindDeltaAngleDegrees(Hips, FootR),
+				Skin->GetBoneLocation(TEXT("foot_l")).Z - BottomZ, Skin->GetBoneLocation(TEXT("foot_r")).Z - BottomZ, Tip(TEXT("ball_l"), TEXT("foot_l")), Tip(TEXT("ball_r"), TEXT("foot_r")),
+				AnkleRoll(TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l"), TEXT("ball_l")), AnkleRoll(TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r"), TEXT("ball_r")),
+				KneeWay(TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l")), KneeWay(TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r")));
 		}
 	}
 	ResolveArmReach(EAedirHand::Left, Combat, Interaction, ActorTransform, ProtectiveLeftTarget, ProtectiveAlpha, LeftReachTarget, LeftReachAlpha);
@@ -2826,6 +2866,14 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 					TrunkFlinchAge = 0.f;
 					FacePainFlash = FMath::Max(FacePainFlash, FMath::Lerp(FacePainHurtMin, 1.f, Hard));
 				}
+				static const IConsoleVariable* PainLeanLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.PainLeanLog"));
+				if (PainLeanLog && PainLeanLog->GetInt() != 0)
+				{
+					const double ShoulderUp = FMath::Min(FVector::DotProduct(Body->GetBoneLocation(TEXT("upperarm_l")), Up), FVector::DotProduct(Body->GetBoneLocation(TEXT("upperarm_r")), Up));
+					const bool bLeaned = TrunkFlinchAge == 0.f;
+					UE_LOG(LogAedir, Log, TEXT("[PainLean] %s struck on %s (push %.0f), %.1f cm from the shoulders' height: bend %.1f forward, %.1f to the right%s"), *GetNameSafe(CreatureOwner), *Blow.Bone.ToString(), Blow.Push,
+						FVector::DotProduct(Blow.World, Up) - ShoulderUp, bLeaned ? TrunkFlinchPitch : 0.f, bLeaned ? TrunkFlinchRoll : 0.f, bLeaned ? TEXT("") : TEXT(" (none)"));
+				}
 				else if (Blow.Push >= ClutchBlowMinPush && Struck != EAedirClutchPart::None && Struck != EAedirClutchPart::Arm && Body->GetBoneIndex(Blow.Bone) != INDEX_NONE)
 				{
 					NewHurts.Add({ Blow.Bone, Blow.Local, FMath::Clamp((Blow.Push - ClutchBlowMinPush) / FMath::Max(ClutchBlowFullPush - ClutchBlowMinPush, 1.f), 0.f, 1.f) });
@@ -3669,6 +3717,72 @@ void UAedirGaitComponent::WatchClutch(float DeltaTime, const FTransform& BodyFra
 		W.MostBent = FMath::Max(W.MostBent, Bent);
 		W.Bent += Bent > 100.f ? 1 : 0;
 		W.OffSum += FVector::Dist(Body->GetBoneLocation(HandName), ClutchTarget[Slot]);
+		// Elbow reversal: an elbow flexes the forearm to the front of the upper arm. That way is fixed in the upper arm's own
+		// frame and is read off the rest pose, where it is the body's forward; the forearm's way off the upper arm's line is
+		// compared to it: 0 deg a natural bend, 180 one bent fully backward. A nearly straight arm has no way to bend and is left out.
+		{
+			const FName UpperName(FString(TEXT("upperarm")) + Suffix);
+			const int32 UpperIndex = Ref.FindBoneIndex(UpperName);
+			const int32 ForeIndex = Ref.FindBoneIndex(ForeName);
+			const int32 HandIndex = Ref.FindBoneIndex(HandName);
+			if (UpperIndex != INDEX_NONE && ForeIndex != INDEX_NONE && HandIndex != INDEX_NONE)
+			{
+				const FTransform RefUpper = FAnimationRuntime::GetComponentSpaceTransformRefPose(Ref, UpperIndex);
+				const FVector RefAlong = RefUpper.GetRotation().UnrotateVector(FAnimationRuntime::GetComponentSpaceTransformRefPose(Ref, ForeIndex).GetLocation() - RefUpper.GetLocation()).GetSafeNormal();
+				const FVector MeshForward = CreatureOwner->GetBaseRotationOffset().UnrotateVector(FVector::ForwardVector);
+				const FVector Flex = FVector::VectorPlaneProject(RefUpper.GetRotation().UnrotateVector(MeshForward), RefAlong).GetSafeNormal();
+				const auto Reversal = [&Flex](const FQuat& UpperRotation, const FVector& Shoulder, const FVector& ElbowAt, const FVector& WristAt, float& OutBent)
+				{
+					const FVector Along = UpperRotation.UnrotateVector(ElbowAt - Shoulder).GetSafeNormal();
+					const FVector Fore = UpperRotation.UnrotateVector(WristAt - ElbowAt).GetSafeNormal();
+					OutBent = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(Along, Fore)), -1.f, 1.f)));
+					const FVector Off = FVector::VectorPlaneProject(Fore, Along).GetSafeNormal();
+					return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(Off, FVector::VectorPlaneProject(Flex, Along).GetSafeNormal())), -1.f, 1.f)));
+				};
+				float ElbowBent = 0.f;
+				const float Reversed = Reversal(Body->GetBoneQuaternion(UpperName), Body->GetBoneLocation(UpperName), Body->GetBoneLocation(ForeName), Body->GetBoneLocation(HandName), ElbowBent);
+				if (ElbowBent > 20.f)
+				{
+					++W.ReversedFrames;
+					W.ReversedSum += Reversed;
+					W.Reversed += Reversed > 90.f ? 1 : 0;
+					if (Reversed > W.MostReversed)
+					{
+						W.MostReversed = Reversed;
+						W.MostReversedBent = ElbowBent;
+						W.MostReversedHint = Slot == 0 ? GaitState.LeftElbowHint : GaitState.RightElbowHint;
+						W.MostReversedHintAlpha = Slot == 0 ? GaitState.LeftElbowHintAlpha : GaitState.RightElbowHintAlpha;
+						W.MostReversedHand = Hand;
+					}
+				}
+				const FVector HintNow = Slot == 0 ? GaitState.LeftElbowHint : GaitState.RightElbowHint;
+				const FVector Shoulder = Body->GetBoneLocation(UpperName);
+				const FVector ArmLine = (Body->GetBoneLocation(HandName) - Shoulder).GetSafeNormal();
+				const FVector PoleNow = FVector::VectorPlaneProject(Body->GetBoneLocation(ForeName) - Shoulder, ArmLine).GetSafeNormal();
+				const FVector HintWay = FVector::VectorPlaneProject(CreatureOwner->GetActorTransform().TransformVectorNoScale(HintNow), ArmLine).GetSafeNormal();
+				if (ElbowBent > 20.f && !PoleNow.IsNearlyZero() && !HintWay.IsNearlyZero())
+				{
+					const float OffHint = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(PoleNow, HintWay)), -1.f, 1.f)));
+					W.PoleAgainstHint += OffHint > 90.f ? 1 : 0;
+					if (OffHint > W.MostPoleOffHint)
+					{
+						W.MostPoleOffHint = OffHint;
+						W.MostPoleOffHintPole = BodyFrame.InverseTransformVectorNoScale(PoleNow);
+					}
+				}
+				if (UAedirProceduralAnimInstance* Posed = Cast<UAedirProceduralAnimInstance>(Body->GetAnimInstance()))
+				{
+					const FTransform PoseUpper = Posed->GetPoseArmWorld(Slot, 0);
+					float PoseBent = 0.f;
+					const float PoseReversed = Reversal(PoseUpper.GetRotation(), PoseUpper.GetLocation(), Posed->GetPoseArmWorld(Slot, 1).GetLocation(), Posed->GetPoseArmWorld(Slot, 2).GetLocation(), PoseBent);
+					if (PoseBent > 20.f)
+					{
+						W.PoseReversed += PoseReversed > 90.f ? 1 : 0;
+						W.MostPoseReversed = FMath::Max(W.MostPoseReversed, PoseReversed);
+					}
+				}
+			}
+		}
 		// Inside the trunk: the hand's and the forearm's middles against the trunk's own bodies, how deep under the skin.
 		{
 			float Deepest = 0.f;
@@ -3735,8 +3849,9 @@ void UAedirGaitComponent::WatchClutch(float DeltaTime, const FTransform& BodyFra
 			FAedirClutchWatch& W = ClutchWatch[Slot];
 			if (W.Frames > 0)
 			{
-				UE_LOG(LogAedir, Log, TEXT("[ClutchWatch] %s %s: %d frames, inside the trunk %d (deepest %.0f cm), behind %d (most %.0f cm), thrown %d (most %.0f cm/s), spun %d (most %.0f deg/s), bent past %d (most %.0f deg), off its place %.1f cm on average (the pose %.1f), at %s"), *CreatureOwner->GetName(), Slot == 0 ? TEXT("left") : TEXT("right"),
-					W.Frames, W.Inside, W.MostInside, W.Behind, W.MostBehind, W.Fast, W.Fastest, W.Spin, W.MostSpin, W.Bent, W.MostBent, W.OffSum / W.Frames, W.PoseOffSum / W.Frames, *ClutchTargetIn[Slot].ToCompactString());
+				UE_LOG(LogAedir, Log, TEXT("[ClutchWatch] %s %s: %d frames, inside the trunk %d (deepest %.0f cm), behind %d (most %.0f cm), thrown %d (most %.0f cm/s), spun %d (most %.0f deg/s), bent past %d (most %.0f deg), off its place %.1f cm on average (the pose %.1f), at %s | elbow reversal avg %.0f deg, past 90 %d of %d bent frames, most %.0f (bent %.0f, hint %s alpha %.2f, hand %s), posed past 90 %d most %.0f | elbow off its hint past 90 %d, most %.0f (pole %s)"), *CreatureOwner->GetName(), Slot == 0 ? TEXT("left") : TEXT("right"),
+					W.Frames, W.Inside, W.MostInside, W.Behind, W.MostBehind, W.Fast, W.Fastest, W.Spin, W.MostSpin, W.Bent, W.MostBent, W.OffSum / W.Frames, W.PoseOffSum / W.Frames, *ClutchTargetIn[Slot].ToCompactString(),
+					W.ReversedFrames > 0 ? W.ReversedSum / W.ReversedFrames : 0.f, W.Reversed, W.ReversedFrames, W.MostReversed, W.MostReversedBent, *W.MostReversedHint.ToCompactString(), W.MostReversedHintAlpha, *W.MostReversedHand.ToCompactString(), W.PoseReversed, W.MostPoseReversed, W.PoleAgainstHint, W.MostPoleOffHint, *W.MostPoleOffHintPole.ToCompactString());
 			}
 			W = FAedirClutchWatch();
 		}

@@ -221,6 +221,8 @@ void FAedirProceduralAnimProxy::PreUpdate(UAnimInstance* InAnimInstance, float D
 	LimpHipBendDegrees = Gait->LimpHipBendDegrees;
 	SwingToeClearanceShare = Gait->SwingToeClearanceShare;
 	LooseFootFacingShare = Gait->LooseFootFacingShare;
+	LegKneePlaneTwistShare = Gait->LegKneePlaneTwistShare;
+	LooseFootFacingMaxDegrees = Gait->LooseFootFacingMaxDegrees;
 	LimpKneeBendDegrees = Gait->LimpKneeBendDegrees;
 	LimpElbowBendDegrees = Gait->LimpElbowBendDegrees;
 	LimpBackBowDegrees = Gait->LimpBackBowDegrees;
@@ -1935,13 +1937,35 @@ void FAedirProceduralAnimProxy::ApplyLeg(FCSPose<FCompactPose>& CSPose, FCSPose<
 	const FQuat TibiaDelta = SafeDeltaRotation(FemurDelta.RotateVector(EndPosition - JointPosition), SolvedEndPosition - SolvedJointPosition);
 	const FQuat FootTiltMesh = WorldRotationToMesh(FootTiltWorld.Quaternion());
 
+	// Swung the shortest way to their new lines, the thigh and the shin keep whatever twist they came in with (the hips'
+	// turn in a fight stance, the pitch of a crouch), and a foot hanging off the shin points off with it. Each is turned
+	// about its own line so its knee hinge lies across the plane the knee bends in, as it lies across the legs' plane, the
+	// knee to the front, in the rest pose; the positions stay as solved.
+	const auto KneePlaneTwist = [&](const FCompactPoseBoneIndex Bone, const FQuat& Rotation, const FVector& Line)
+	{
+		const FVector RefLine = RefCSPose.GetComponentSpaceTransform(Foot).GetLocation() - RefCSPose.GetComponentSpaceTransform(Femur).GetLocation();
+		const FVector RefHinge = FVector::CrossProduct(RefLine, ForwardMesh);
+		const FVector Plane = FVector::CrossProduct(Effector - RootPosition, JointTarget - RootPosition);
+		const FVector Axis = Line.GetSafeNormal();
+		const FVector Hinge = FVector::VectorPlaneProject(Rotation.RotateVector(RefCSPose.GetComponentSpaceTransform(Bone).GetRotation().UnrotateVector(RefHinge)), Axis).GetSafeNormal();
+		const FVector Wanted = FVector::VectorPlaneProject(Plane, Axis).GetSafeNormal();
+		if (Axis.IsNearlyZero() || Hinge.IsNearlyZero() || Wanted.IsNearlyZero() || LegKneePlaneTwistShare <= 0.f)
+		{
+			return FQuat::Identity;
+		}
+		const double Angle = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(Hinge, Wanted), Axis), FVector::DotProduct(Hinge, Wanted));
+		return FQuat(Axis, Angle * FMath::Clamp(LegKneePlaneTwistShare, 0.f, 1.f));
+	};
+	const FQuat FemurTwist = KneePlaneTwist(Femur, FemurDelta * FemurTransform.GetRotation(), SolvedJointPosition - RootPosition);
+	const FQuat TibiaTwist = KneePlaneTwist(Tibia, TibiaDelta * FemurDelta * TibiaTransform.GetRotation(), SolvedEndPosition - SolvedJointPosition);
+
 	FTransform NewFemur = FemurTransform;
-	NewFemur.SetRotation(FemurDelta * FemurTransform.GetRotation());
+	NewFemur.SetRotation(FemurTwist * FemurDelta * FemurTransform.GetRotation());
 	CSPose.SetComponentSpaceTransform(Femur, NewFemur);
 
 	FTransform NewTibia = TibiaTransform;
 	NewTibia.SetTranslation(SolvedJointPosition);
-	NewTibia.SetRotation(TibiaDelta * FemurDelta * TibiaTransform.GetRotation());
+	NewTibia.SetRotation(TibiaTwist * TibiaDelta * FemurDelta * TibiaTransform.GetRotation());
 	CSPose.SetComponentSpaceTransform(Tibia, NewTibia);
 
 	FTransform NewFoot = FootTransform;
@@ -1949,7 +1973,7 @@ void FAedirProceduralAnimProxy::ApplyLeg(FCSPose<FCompactPose>& CSPose, FCSPose<
 	// A foot on the ground lies flat on it: the flat reference orientation tilted to the ground normal.
 	// A foot in the air knows nothing of the ground and keeps its rest angle to the shin, as does a heel peeling off behind the body.
 	const FQuat FlatFootRotation = FootTiltMesh * RefCSPose.GetComponentSpaceTransform(Foot).GetRotation();
-	const FQuat ShinFootRotation = TibiaDelta * FemurDelta * FootTransform.GetRotation();
+	const FQuat ShinFootRotation = TibiaTwist * TibiaDelta * FemurDelta * FootTransform.GetRotation();
 	// Off the ground in a jump the foot goes loose as fast as the gait eases it, not at once; just down again it lies flat
 	// as that eases back.
 	const float LiftLoose = FMath::Clamp(FootLift * AedirFootLooseGain, 0.f, 1.f);
@@ -1958,18 +1982,49 @@ void FAedirProceduralAnimProxy::ApplyLeg(FCSPose<FCompactPose>& CSPose, FCSPose<
 	FQuat FootRotation = FQuat::Slerp(FlatFootRotation, ShinFootRotation, LooseAlpha);
 	const FCompactPoseBoneIndex Ball = ResolveCompactBone(Bones, BallName);
 	// The shin carries the hips' turn down to a loose foot: in a fight stance, with the hips turned aside, a foot in the air
-	// or stepping would point off with them. It keeps the way a planted foot points, about the upright, its angle to the
-	// shin left as it is, so it lands as it will stand.
+	// or stepping would point off with them. It keeps the way a planted foot points, so it lands as it will stand. The foot
+	// is turned about the shin's own line, by the angle that brings its toes over the planted way: a turn about the upright
+	// instead tipped a hanging foot sideways against a slanted shin, the sole rolled over at the ankle.
 	if (Ball.IsValid() && LooseAlpha > 0.f && LooseFootFacingShare > 0.f)
 	{
 		const FVector BallInFoot = CSPose.GetLocalSpaceTransform(Ball).GetLocation();
 		const FVector FlatToes = FVector::VectorPlaneProject(FlatFootRotation.RotateVector(BallInFoot), UpMeshDirection);
-		const FVector LooseToes = FVector::VectorPlaneProject(FootRotation.RotateVector(BallInFoot), UpMeshDirection);
+		const FVector Toes = FootRotation.RotateVector(BallInFoot);
+		const FVector LooseToes = FVector::VectorPlaneProject(Toes, UpMeshDirection);
+		const FVector ShinLine = (SolvedEndPosition - SolvedJointPosition).GetSafeNormal();
 		const double Least = BallInFoot.Size() * AedirLooseFootToesLevelShare;
-		if (FlatToes.Size() > Least && LooseToes.Size() > Least)
+		if (FlatToes.Size() > Least && LooseToes.Size() > Least && !ShinLine.IsNearlyZero())
 		{
-			const double Off = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(LooseToes, FlatToes), UpMeshDirection), FVector::DotProduct(LooseToes, FlatToes));
-			FootRotation = FQuat(UpMeshDirection, Off * FMath::Clamp(LooseFootFacingShare, 0.f, 1.f)) * FootRotation;
+			// Turned by Angle about the shin the toes are ToesAlong + ToesAcross cos + Round sin; they lie over the planted way where
+			// that has nothing off to the side of it: a + b cos + c sin = 0, the root nearer no turn with the toes still ahead.
+			const FVector Way = FlatToes.GetSafeNormal();
+			const FVector SideOfWay = FVector::CrossProduct(UpMeshDirection, Way);
+			const FVector ToesAlong = ShinLine * FVector::DotProduct(Toes, ShinLine);
+			const FVector ToesAcross = Toes - ToesAlong;
+			const FVector Round = FVector::CrossProduct(ShinLine, ToesAcross);
+			const double A = FVector::DotProduct(ToesAlong, SideOfWay);
+			const double B = FVector::DotProduct(ToesAcross, SideOfWay);
+			const double C = FVector::DotProduct(Round, SideOfWay);
+			const double Size = FMath::Sqrt(B * B + C * C);
+			if (Size > KINDA_SMALL_NUMBER)
+			{
+				const double Phase = FMath::Atan2(C, B);
+				const double Spread = FMath::Acos(FMath::Clamp(-A / Size, -1.0, 1.0));
+				double Best = 0.0;
+				double BestSize = UE_BIG_NUMBER;
+				for (const double Root : { Phase + Spread, Phase - Spread })
+				{
+					const double Angle = FMath::UnwindRadians(Root);
+					const FVector Turned = ToesAlong + ToesAcross * FMath::Cos(Angle) + Round * FMath::Sin(Angle);
+					if (FVector::DotProduct(Turned, Way) > 0.0 && FMath::Abs(Angle) < BestSize)
+					{
+						Best = Angle;
+						BestSize = FMath::Abs(Angle);
+					}
+				}
+				const double Most = FMath::DegreesToRadians(static_cast<double>(LooseFootFacingMaxDegrees));
+				FootRotation = FQuat(ShinLine, FMath::Clamp(Best * FMath::Clamp(LooseFootFacingShare, 0.f, 1.f), -Most, Most)) * FootRotation;
+			}
 		}
 	}
 	// A kick lands with the instep and the shin: the foot is stretched, its toes pointed on along the shin.
