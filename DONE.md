@@ -1004,3 +1004,4 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - Feet off the ground keep the facing a planted foot would have, eased in on take-off and out on landing, so feet no longer swing sideways when jumping in the fight stance (aedir.FootYawLog).
 - Steel strikes throw 3 to 7 sparks that live 0.15 to 0.4 s, so they can be seen.
 - Pointing (B) while V turns the camera round keeps the finger on the world spot it pointed at when V went down, and follows the view again once V is let go.
+- Slow motion on N (single player): holding the breath eases time to half speed over 0.5 s with a ripple ring, a brief colour split and grey tint, falling clock ticks with a tower echo and a breath in; it drains stamina and ends by itself with a gasp when stamina runs out, or on N again with the effect and ticks reversed and a breath out; world sound is muffled while slowed (aedir.SlowMoLog).

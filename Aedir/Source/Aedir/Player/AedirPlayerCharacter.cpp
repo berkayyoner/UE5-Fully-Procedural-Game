@@ -62,6 +62,7 @@
 #include "GameFramework/SpringArmComponent.h"
 #include "Animation/AedirProceduralAnimInstance.h"
 #include "Player/AedirCameraBoom.h"
+#include "Player/AedirSlowMotionComponent.h"
 #include "Items/AedirInteractionComponent.h"
 #include "Physics/AedirBalanceComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -186,6 +187,7 @@ AAedirPlayerCharacter::AAedirPlayerCharacter(const FObjectInitializer& ObjectIni
 
 	WeatherEffects = CreateDefaultSubobject<UAedirWeatherEffectsComponent>(TEXT("WeatherEffects"));
 	FistArms = CreateDefaultSubobject<UAedirFistArms>(TEXT("FistArms"));
+	SlowMotion = CreateDefaultSubobject<UAedirSlowMotionComponent>(TEXT("SlowMotion"));
 
 	Hair = CreateDefaultSubobject<UGroomComponent>(TEXT("Hair"));
 	Hair->SetupAttachment(Face ? Face.Get() : GetMesh());
@@ -1030,6 +1032,10 @@ void AAedirPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInp
 	PlayerInputComponent->BindKey(EKeys::H, IE_Pressed, this, &AAedirPlayerCharacter::HandleSurrenderPressed);
 	PlayerInputComponent->BindKey(EKeys::H, IE_Released, this, &AAedirPlayerCharacter::HandleSurrenderReleased);
 	PlayerInputComponent->BindKey(EKeys::CapsLock, IE_Pressed, this, &AAedirPlayerCharacter::HandleLockOnTogglePressed);
+	if (SlowMotion)
+	{
+		PlayerInputComponent->BindKey(EKeys::N, IE_Pressed, SlowMotion.Get(), &UAedirSlowMotionComponent::Toggle);
+	}
 }
 
 bool AAedirPlayerCharacter::HasHandsUp() const

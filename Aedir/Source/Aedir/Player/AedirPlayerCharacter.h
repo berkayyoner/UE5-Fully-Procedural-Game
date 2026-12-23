@@ -360,6 +360,10 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Fists")
 	TObjectPtr<class UAedirFistArms> FistArms;
 
+	// Holding one's breath on N: time slowed to half, playing alone only (see UAedirSlowMotionComponent).
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|SlowMotion")
+	TObjectPtr<class UAedirSlowMotionComponent> SlowMotion;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Player")
 	float MinViewPitch = -80.f;
 
