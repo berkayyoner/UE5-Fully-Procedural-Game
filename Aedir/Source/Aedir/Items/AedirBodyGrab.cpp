@@ -10,11 +10,14 @@
 #include "Physics/AedirBalanceComponent.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "Game/AedirDoor.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Items/AedirItemActor.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
+
+static TAutoConsoleVariable<int32> CVarAedirDoorLog(TEXT("aedir.DoorLog"), 0, TEXT("1: logs a hand holding a door four times a second: the door, the body, the arm and how far the wrist is off the handle."));
 
 namespace
 {
@@ -190,6 +193,11 @@ bool UAedirInteractionComponent::IsGrabbingBody(EAedirHand Hand) const
 
 bool UAedirInteractionComponent::IsHoldingBody(EAedirHand Hand) const
 {
+	// On its way to a door's handle it is no fist either.
+	if (GetHeldDoor(Hand))
+	{
+		return true;
+	}
 	return BodyGrabs[static_cast<int32>(Hand)].Joint.IsValid();
 }
 
@@ -346,6 +354,16 @@ void UAedirInteractionComponent::CloseHandOnBody(EAedirHand Hand)
 	Joint->SetLinearDriveAccelerationMode(false);
 	Joint->SetLinearDriveParams(BodyGrabHandStiffness, BodyGrabHandDamping, 0.f);
 
+	if (GetHeldDoor(Hand))
+	{
+		// A door hangs on its own hinge: the arm only pushes and pulls it.
+		Grab.Joint = Joint;
+		Grab.bReaching = false;
+		Grab.TearSeconds = 0.f;
+		UE_LOG(LogAedir, Log, TEXT("[Door] %s's %s hand takes the handle of %s, the wrist %.1f cm off its place."), *Creature->GetName(), Hand == EAedirHand::Left ? TEXT("left") : TEXT("right"), *Target->GetOwner()->GetName(), FVector::Dist(Point, Own->GetBoneLocation(HandBone)));
+		return;
+	}
+
 	// The arm as a whole carries it: a joint from the holder's own body to where the part was taken hold of, pulled to where
 	// the hand would have it.
 	UCapsuleComponent* Capsule = Creature->GetCapsuleComponent();
@@ -386,6 +404,15 @@ void UAedirInteractionComponent::CloseHandOnBody(EAedirHand Hand)
 void UAedirInteractionComponent::ReleaseBodyGrab(EAedirHand Hand)
 {
 	FAedirBodyGrab& Grab = BodyGrabs[static_cast<int32>(Hand)];
+	if (AAedirDoor* Door = HeldDoors[static_cast<int32>(Hand)].Get())
+	{
+		if (Grab.Joint.IsValid())
+		{
+			UE_LOG(LogAedir, Log, TEXT("[Door] %s's %s hand lets go of %s at %.0f deg."), *GetNameSafe(GetOwner()), Hand == EAedirHand::Left ? TEXT("left") : TEXT("right"), *Door->GetName(), Door->GetOpenDegrees());
+			Door->LetGoOfHandle();
+		}
+	}
+	HeldDoors[static_cast<int32>(Hand)].Reset();
 	if (const USkeletalMeshComponent* Let = Grab.Joint.IsValid() ? Cast<USkeletalMeshComponent>(Grab.Target.Get()) : nullptr)
 	{
 		UE_LOG(LogAedir, Log, TEXT("[Carry] %s lets go of %s by the %s, its middle going %s"), *GetNameSafe(GetOwner()), *GetNameSafe(Let->GetOwner()), *Grab.Bone.ToString(), *Let->GetPhysicsLinearVelocity(TEXT("pelvis")).ToCompactString());
@@ -399,6 +426,168 @@ void UAedirInteractionComponent::ReleaseBodyGrab(EAedirHand Hand)
 		}
 	}
 	Grab = FAedirBodyGrab();
+}
+
+AAedirDoor* UAedirInteractionComponent::GetHeldDoor(EAedirHand Hand) const
+{
+	const int32 Index = static_cast<int32>(Hand);
+	AAedirDoor* Door = HeldDoors[Index].Get();
+	return Door && BodyGrabs[Index].Target.Get() == Door->GetLeaf() ? Door : nullptr;
+}
+
+AActor* UAedirInteractionComponent::GetLookedAtActor() const
+{
+	AAedirItemActor* Item = GetHighlightedItem();
+	AAedirDoor* Door = FindLookedAtDoor(Item);
+	return Door ? static_cast<AActor*>(Door) : Item;
+}
+
+AAedirDoor* UAedirInteractionComponent::FindLookedAtDoor(const AAedirItemActor* Instead) const
+{
+	const AAedirCreature* Creature = GetCreature();
+	AAedirDoor* Door = Creature && AAedirDoor::IsByHand() ? AAedirDoor::FindUsable(Creature) : nullptr;
+	if (!Door || Door->IsHandOn() || GetHeldDoor(EAedirHand::Left) == Door || GetHeldDoor(EAedirHand::Right) == Door)
+	{
+		return nullptr;
+	}
+	// As far off as an item may lie, and looked at as an item is.
+	const FVector Handle = Door->GetGripWorld(Door->GetFace(Creature->GetActorLocation()));
+	const float Range = PickupRange * (Creature->Stats ? FMath::Max(Creature->Stats->GetStrengthGrowth(), 0.1f) : 1.f);
+	if (FVector::Dist(Creature->GetActorLocation(), Handle) > Range)
+	{
+		return nullptr;
+	}
+	const FVector Eyes = Creature->GetPawnViewLocation();
+	const FVector Aim = (Creature->Controller ? Creature->GetControlRotation() : Creature->GetActorRotation()).Vector();
+	const double Straight = FVector::DotProduct(Aim, (Handle - Eyes).GetSafeNormal());
+	return Straight >= DoorLookCos && (!Instead || Straight >= FVector::DotProduct(Aim, (Instead->GetBoundsCenterWorld() - Eyes).GetSafeNormal())) ? Door : nullptr;
+}
+
+bool UAedirInteractionComponent::TryGrabDoor(EAedirHand Hand, AAedirDoor* Door)
+{
+	const AAedirCreature* Creature = GetCreature();
+	const FName HandBone = Hand == EAedirHand::Left ? LeftHandBone : RightHandBone;
+	if (!Door || !Creature || !Creature->GetMesh() || !Creature->GetMesh()->GetBodyInstance(HandBone) || !IsAuthoritative() || IsGrabbingBody(Hand))
+	{
+		return false;
+	}
+	const int32 Index = static_cast<int32>(Hand);
+	HeldDoors[Index] = Door;
+	DoorMouseGoing[Index] = FVector2D::ZeroVector;
+	HeldDoorFace[Index] = Door->GetFace(Creature->GetActorLocation());
+	FAedirBodyGrab& Grab = BodyGrabs[Index];
+	Grab = FAedirBodyGrab();
+	Grab.Target = Door->GetLeaf();
+	Grab.LocalPoint = Door->GetGripLocal(HeldDoorFace[Index]);
+	Grab.bReaching = true;
+	UE_LOG(LogAedir, Log, TEXT("[Door] %s's %s hand reaches for the handle of %s."), *Creature->GetName(), Hand == EAedirHand::Left ? TEXT("left") : TEXT("right"), *Door->GetName());
+	return true;
+}
+
+void UAedirInteractionComponent::StepUpToDoor(EAedirHand Hand, const FVector& Point) const
+{
+	AAedirCreature* Creature = GetCreature();
+	const USkeletalMeshComponent* Own = Creature->GetMesh();
+	const UCharacterMovementComponent* Movement = Creature->GetCharacterMovement();
+	const bool bLeft = Hand == EAedirHand::Left;
+	const FVector Shoulder = Own->GetBoneLocation(bLeft ? TEXT("upperarm_l") : TEXT("upperarm_r"));
+	const FVector Elbow = Own->GetBoneLocation(bLeft ? TEXT("lowerarm_l") : TEXT("lowerarm_r"));
+	const double ArmCm = FVector::Dist(Shoulder, Elbow) + FVector::Dist(Elbow, Own->GetBoneLocation(bLeft ? LeftHandBone : RightHandBone));
+	const FVector To = Point - Shoulder;
+	const double Level = FMath::Sqrt(FMath::Max(FMath::Square(ArmCm * DoorStepToArmShare) - FMath::Square(To.Z), FMath::Square(ArmCm * 0.3)));
+	const double Short = To.Size2D() - Level;
+	if (Movement && Movement->IsMovingOnGround() && Short > 0.0 && Creature->GetPendingMovementInputVector().IsNearlyZero())
+	{
+		// Slower over the last few centimetres, so it stops there rather than walking into the door.
+		Creature->AddMovementInput(To.GetSafeNormal2D(), DoorStepShare * FMath::Clamp(static_cast<float>(Short) / 12.f, 0.25f, 1.f));
+	}
+}
+
+void UAedirInteractionComponent::UpdateDoorHold(EAedirHand Hand, AAedirDoor* Door, const FVector& Point, const FVector& HandWorld, float DeltaTime)
+{
+	const AAedirCreature* Creature = GetCreature();
+	const USkeletalMeshComponent* Own = Creature->GetMesh();
+	UCharacterMovementComponent* Movement = Creature->GetCharacterMovement();
+	const int32 Index = static_cast<int32>(Hand);
+	const bool bLeft = Hand == EAedirHand::Left;
+	FAedirBodyGrab& Grab = BodyGrabs[Index];
+	if (Creature->Balance)
+	{
+		Creature->Balance->LetArmThrough(Index, 0.5f);
+	}
+	const FVector Shoulder = Own->GetBoneLocation(bLeft ? TEXT("upperarm_l") : TEXT("upperarm_r"));
+	const FVector Elbow = Own->GetBoneLocation(bLeft ? TEXT("lowerarm_l") : TEXT("lowerarm_r"));
+	const float ArmCm = static_cast<float>(FVector::Dist(Shoulder, Elbow) + FVector::Dist(Elbow, HandWorld));
+	const float Beyond = static_cast<float>(FVector::Dist(Shoulder, Point)) - ArmCm;
+	const float RoundEdge = -Door->GetOutCm(Shoulder, HeldDoorFace[Index]);
+	Grab.TearSeconds = Beyond > DoorBreakCm ? Grab.TearSeconds + DeltaTime : 0.f;
+	if (Grab.TearSeconds >= DoorBreakSeconds || RoundEdge > DoorRoundEdgeCm)
+	{
+		UE_LOG(LogAedir, Log, TEXT("[Door] %s loses the handle: %.0f cm beyond the arm, %.0f cm round the edge."), *Creature->GetName(), Beyond, RoundEdge);
+		ReleaseBodyGrab(Hand);
+		return;
+	}
+
+	// The body's own going, or what the walking keys would have of it while the door holds it up. A step it takes only to come
+	// after its hand moves the door no further.
+	const bool bKeys = !Creature->GetPendingMovementInputVector().IsNearlyZero() || !(Creature->GetLastMovementInputVector() - DoorStepGiven).IsNearlyZero(0.05);
+	DoorStepLeft = bKeys ? 0.f : FMath::Max(DoorStepLeft - DeltaTime, 0.f);
+	DoorStepGiven = FVector::ZeroVector;
+	const bool bStepping = DoorStepLeft > 0.f;
+	FVector Going = Movement && !bStepping ? FVector(Movement->Velocity.X, Movement->Velocity.Y, 0.0) : FVector::ZeroVector;
+	const FVector Wish = Movement && !bStepping ? Movement->GetCurrentAcceleration().GetSafeNormal2D() : FVector::ZeroVector;
+	if (!Wish.IsNearlyZero())
+	{
+		Going += Wish * FMath::Max(DoorPushLeastCm - FVector::DotProduct(Going, Wish), 0.0);
+	}
+	// Its button down, the hand goes where the mouse takes it: ahead and back, right and left of the body.
+	const UAedirFistArms* Fists = Creature->IsPlayerControlled() ? Creature->FindComponentByClass<UAedirFistArms>() : nullptr;
+	FVector2D MouseGoing = FVector2D::ZeroVector;
+	const bool bByMouse = Fists && Fists->IsHeld(Hand);
+	if (bByMouse && DeltaTime > UE_SMALL_NUMBER)
+	{
+		MouseGoing = DoorMouse * (DoorMouseCm / DeltaTime);
+		MouseGoing = MouseGoing.GetSafeNormal() * FMath::Min(MouseGoing.Size(), static_cast<double>(DoorMouseMostCm));
+	}
+	DoorMouseGoing[Index] += (MouseGoing - DoorMouseGoing[Index]) * (1.f - FMath::Exp(-DeltaTime / 0.08f));
+	Going += Creature->GetActorRightVector() * DoorMouseGoing[Index].X + Creature->GetActorForwardVector() * DoorMouseGoing[Index].Y;
+	const FVector Way = Door->GetOpeningWay(Point);
+	double Speed = FVector::DotProduct(Going, Way);
+	// The arm neither folds up nor stretches without end: near either end of its way the handle goes along with the body.
+	const FVector ToShoulder = Shoulder - Point;
+	const double Level = FMath::Sqrt(FMath::Max(FMath::Square(static_cast<double>(ArmCm)) - FMath::Square(ToShoulder.Z), FMath::Square(ArmCm * 0.3)));
+	const double Over = FMath::Max(ToShoulder.Size2D() - Level * DoorArmShareMinMax.Y, 0.0);
+	const double Under = FMath::Max(Level * DoorArmShareMinMax.X - ToShoulder.Size2D(), 0.0);
+	const FVector Back = ToShoulder.GetSafeNormal2D();
+	double Reel = Over - Under;
+	if (bByMouse && !bKeys && (Over > 0.0 || Under > 0.0) && Movement && Movement->IsMovingOnGround())
+	{
+		// Led by the mouse, the hand goes on and the body steps after it; only at the arm's full length does it hold the door back.
+		DoorStepGiven = Back * ((Over > 0.0 ? -1.0 : 1.0) * DoorStepShare * FMath::Clamp(FMath::Max(Over, Under) / 6.0, 0.25, 1.0));
+		DoorStepLeft = 0.25f;
+		GetCreature()->AddMovementInput(DoorStepGiven);
+		Reel = FMath::Max(ToShoulder.Size2D() - Level, 0.0);
+	}
+	Speed += Reel * DoorArmPerSecond * FVector::DotProduct(Back, Way);
+	const float Strength = Creature->Stats ? Creature->Stats->Strength : 10.f;
+	const float Breath = FMath::Lerp(BodyForceTiredShare, 1.f, Creature->Stats ? Creature->Stats->GetStaminaFraction() : 1.f);
+	Door->PullByHand(static_cast<float>(Speed), (DoorHandForceN + Strength * DoorHandForcePerStrengthN) * Breath, DoorFollowSeconds);
+
+	// At the arm's length the door holds the body back a little, the same at any frame rate; it never holds it fast.
+	if (Movement && Over > 0.0)
+	{
+		const double Leaving = FVector::DotProduct(Movement->Velocity, Back);
+		const float Hold = DoorHoldBackShare * FMath::Clamp(static_cast<float>(Over) / FMath::Max(DoorBreakCm, 1.f), 0.f, 1.f);
+		Movement->Velocity -= Back * (FMath::Max(Leaving, 0.0) * (1.f - FMath::Pow(1.f - Hold, DeltaTime * 60.f)));
+	}
+
+	Grab.NextLog -= DeltaTime;
+	if (CVarAedirDoorLog.GetValueOnGameThread() != 0 && Grab.NextLog <= 0.f)
+	{
+		Grab.NextLog = 0.25f;
+		UE_LOG(LogAedir, Log, TEXT("[DoorHold] %s hand, door at %.0f deg, body going %.0f cm/s, handle asked for %.0f cm/s, wrist %.1f cm off its place, %.0f cm beyond the arm, %.0f cm round the edge, elbow %.0f deg."), bLeft ? TEXT("left") : TEXT("right"), Door->GetOpenDegrees(),
+			Movement ? Movement->Velocity.Size2D() : 0.0, Speed, FVector::Dist(Point, HandWorld), Beyond, RoundEdge, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct((Shoulder - Elbow).GetSafeNormal(), (HandWorld - Elbow).GetSafeNormal()), -1.0, 1.0))));
+	}
 }
 
 bool UAedirInteractionComponent::GetBodyGrabPoint(EAedirHand Hand, FVector& OutWorld) const
@@ -440,12 +629,30 @@ void UAedirInteractionComponent::UpdateBodyGrabs(float DeltaTime)
 		const FVector HandWorld = Own->GetBoneLocation(Hand == EAedirHand::Left ? LeftHandBone : RightHandBone);
 		const float Gap = static_cast<float>(FVector::Dist(Point, HandWorld));
 
+		AAedirDoor* Door = GetHeldDoor(Hand);
+		// Knocked off balance, down or out, the hand loses the door.
+		if (Door && ((Creature->Stats && (Creature->Stats->IsDead() || Creature->Stats->IsDying() || Creature->Stats->IsKnockedOut()))
+			|| (Creature->Balance && (Creature->Balance->IsRagdoll() || Creature->Balance->IsGettingUp() || Creature->Balance->IsStaggering()))))
+		{
+			ReleaseBodyGrab(Hand);
+			continue;
+		}
+
 		// Still on its way: it closes on the part when it touches it, and gives up when it cannot get there.
 		if (Grab.bReaching)
 		{
 			Grab.ReachSeconds += DeltaTime;
-			if (Gap <= BodyGrabCloseCm)
+			if (Door)
 			{
+				StepUpToDoor(Hand, Point);
+			}
+			if (Gap <= (Door ? DoorHandCloseCm : BodyGrabCloseCm))
+			{
+				if (Door)
+				{
+					// The latch is up before the hand is joined to the leaf.
+					Door->TakeHandle();
+				}
 				CloseHandOnBody(Hand);
 			}
 			else if (Grab.ReachSeconds >= BodyGrabReachSeconds)
@@ -453,6 +660,11 @@ void UAedirInteractionComponent::UpdateBodyGrabs(float DeltaTime)
 				UE_LOG(LogAedir, Log, TEXT("%s's hand does not get to %s, %.0f cm short"), *Creature->GetName(), *Grab.Bone.ToString(), Gap);
 				ReleaseBodyGrab(Hand);
 			}
+			continue;
+		}
+		if (Door)
+		{
+			UpdateDoorHold(Hand, Door, Point, HandWorld, DeltaTime);
 			continue;
 		}
 
@@ -665,6 +877,7 @@ void UAedirInteractionComponent::UpdateBodyGrabs(float DeltaTime)
 			ReleaseBodyGrab(Hand);
 		}
 	}
+	DoorMouse = FVector2D::ZeroVector;
 	UpdateBodyLiftOff();
 	// What the hands bear weighs on the holder as a load.
 	if (AAedirCreature* Holder = GetCreature(); Holder && IsAuthoritative())
@@ -752,6 +965,7 @@ void UAedirInteractionComponent::KeepHeldOutOfHolder(const FAedirBodyGrab& Grab)
 
 void UAedirInteractionComponent::AddLiftMouse(const FVector2D& Delta)
 {
+	DoorMouse += Delta;
 	if (!IsLiftingBody())
 	{
 		return;

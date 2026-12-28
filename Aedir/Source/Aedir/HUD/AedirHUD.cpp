@@ -926,9 +926,11 @@ void AAedirHUD::DrawLookTarget(const AAedirCreature* Creature)
 	const FSlateFontInfo Font = RegularFont(HudWorldLabelFontSize * Scale, 40);
 	const FVector2f Spot(static_cast<float>(Projected.X), static_cast<float>(Projected.Y));
 	AedirUIStyle::DrawText(*Canvas, Name, Font, Spot, Ivory, EAedirTextAlign::Center, 1.f);
-	if (Npc->CanTalkTo(Creature) && FVector::Dist(Npc->GetActorLocation(), Creature->GetActorLocation()) <= HudTalkRangeCm)
+	const AAedirPlayerCharacter* Asker = Cast<AAedirPlayerCharacter>(Creature);
+	const bool bTakesOrders = Asker && Npc->Role_Npc == EAedirNpcRole::Follower;
+	if (Npc->CanTalkTo(Creature) && FVector::Dist(Npc->GetActorLocation(), Creature->GetActorLocation()) <= (bTakesOrders ? Asker->FollowerOrderRangeCm : HudTalkRangeCm))
 	{
-		AedirUIStyle::DrawText(*Canvas, TEXT("[F] Talk"), LightFont(HudWorldLabelFontSize * 0.85f * Scale, 20), Spot + FVector2f(0.f, MeasureText(Name, Font).Y + 2.f * Scale), TextDim, EAedirTextAlign::Center, 1.f);
+		AedirUIStyle::DrawText(*Canvas, bTakesOrders ? TEXT("[E] Talk   Hold [E] Orders") : TEXT("[F] Talk"), LightFont(HudWorldLabelFontSize * 0.85f * Scale, 20), Spot + FVector2f(0.f, MeasureText(Name, Font).Y + 2.f * Scale), TextDim, EAedirTextAlign::Center, 1.f);
 	}
 }
 
@@ -973,8 +975,8 @@ void AAedirHUD::DrawPointMarker(const AAedirCreature* Creature)
 
 	const FString Who = Npc->NpcName.ToString();
 	const FString Text = !bFound ? FString::Printf(TEXT("Show %s where to go"), *Who)
-		: Item ? FString::Printf(TEXT("[F] %s, take the %s"), *Who, *Item->ItemName.ToString())
-		: FString::Printf(TEXT("[F] %s, go there"), *Who);
+		: Item ? FString::Printf(TEXT("[E] %s, take the %s"), *Who, *Item->ItemName.ToString())
+		: FString::Printf(TEXT("[E] %s, go there"), *Who);
 	const FSlateFontInfo Font = RegularFont(HudTargetFontSize * Scale, 40);
 	const FVector2f Spot(static_cast<float>(Canvas->SizeX) * 0.5f, static_cast<float>(Canvas->SizeY) * HudPointTextHeight);
 	AedirUIStyle::DrawText(*Canvas, Text, Font, Spot, Ivory, EAedirTextAlign::Center, 1.f);

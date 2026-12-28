@@ -218,7 +218,17 @@ public:
 	// skin or drawn along it, after what is worn over the place) opens no cut and is not heard cutting: it only touches. An
 	// edge already drawing a cut it opened goes on cutting along its way whatever it presses with.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage")
-	float EdgeCutLeastJoules = 15.f;
+	float EdgeCutLeastJoules = 20.f;
+
+	// Nor does an edge going slower than this against the skin cut it, however hard it is pressed: a slow press only presses,
+	// and a slow draw at most scratches (cm/s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage", meta=(ClampMin="0", Units="cm/s"))
+	float EdgeCutLeastSpeed = 450.f;
+
+	// A cut is drawn on along the skin only as far as what was left of the blow pays for, this many joules to each cm of it:
+	// an ordinary cut is a few cm long, and only a hard one runs on.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage", meta=(ClampMin="0"))
+	float CutJoulesPerCm = 6.f;
 
 	// A weapon's harm: each joule of the blow counts WeaponEnergyDamageScale (a fist ImpactDamageScale) besides the
 	// weapon's own damage, and all of it is weighed by WeaponDamageShare.
@@ -232,6 +242,26 @@ public:
 	// with it, so the steel lands with its own weight and this share of the arm's.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage")
 	float WeaponArmMassShare = 0.35f;
+
+	// A weapon is a stiff body turning about its own middle of weight as it strikes: what lands of its weight at the point
+	// that strikes is its weight over 1 + (distance from that middle / its turning radius)^2, so a blow with the point lands
+	// with about a quarter of a sword's steel and one with the middle of the blade with nearly all of it. This share of that
+	// is taken (0 lands the whole weight at any point, as before).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage", meta=(ClampMin="0", ClampMax="1"))
+	float WeaponPointMassShare = 1.f;
+
+	// Where the weight of a blade (or a spear, or a staff) lies, as a share of its whole length from the pommel's end.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage", meta=(ClampMin="0", ClampMax="1"))
+	float WeaponBalanceShare = 0.3f;
+
+	// ...and where it lies in a head-heavy weapon (an axe, a mace, a hammer).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage", meta=(ClampMin="0", ClampMax="1"))
+	float HeadHeavyBalanceShare = 0.8f;
+
+	// A weapon's turning radius about its middle of weight, as a share of its whole length (an even rod 0.29; a head-heavy
+	// weapon with its weight in one place less).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Damage", meta=(ClampMin="0.05", ClampMax="1"))
+	FVector2D WeaponTurnRadiusShare = FVector2D(0.29f, 0.2f);
 
 	// How hard a weapon's blow pushes and throws the body it lands on, of what its weight and speed would give: steel cuts and
 	// bruises more than it shoves.
@@ -329,6 +359,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Fx")
 	FVector2D WeaponDustJoulesMinMax = FVector2D(30.f, 300.f);
 
+	// A fist, a head or a foot knocked on something fixed throws off what it is made of, by the blow's energy from the first
+	// to the second number (J): dust and crumbs off the ground, bark and its dust off a tree, grit off stone (the looks are
+	// set on AAedirDustPuff and AAedirKnockBits). Lighter than a body's dust, the thing does not give.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Fx")
+	FVector2D FixedKnockOffJoulesMinMax = FVector2D(15.f, 90.f);
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat")
 	float SwingStaminaCost = 7.f;
 
@@ -372,13 +408,23 @@ public:
 
 	// A blade swung in the stance loses its going in what it strikes, each layer it gets through taking this many joules from
 	// the blow: the skin, the muscle under it, the bone; it goes on with what is left (the square root of the share of the
-	// energy), never less than BladeFleshLeastKeep while it still cuts on.
+	// energy), never less than BladeFleshLeastKeep while it still cuts on. A blow with less behind it than the layers it reached
+	// take stops in the body; an edge reaches the muscle only with more than the skin takes behind it, and the bone only with
+	// more than the skin and the muscle take.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0"))
-	float BladeSkinJoules = 8.f;
+	float BladeSkinJoules = 30.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0"))
-	float BladeMuscleJoules = 25.f;
+	float BladeMuscleJoules = 110.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0"))
-	float BladeBoneJoules = 60.f;
+	float BladeBoneJoules = 220.f;
+	// What worn padding, mail and plate cut through take of a blow before the body does (J). An edge with less than this on
+	// mail or plate does not cut it at all and lands through it as a blunt blow.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0"))
+	float BladePaddingJoules = 50.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0"))
+	float BladeMailJoules = 1200.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0"))
+	float BladePlateJoules = 3000.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|HitFeel", meta=(ClampMin="0", ClampMax="1"))
 	float BladeFleshLeastKeep = 0.2f;
 
@@ -405,6 +451,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact", meta=(ClampMin="0"))
 	float FistFixedReachCm = 6.f;
 
+	// Felt only in that reach out ahead and not yet touched, a fist still going at more than this share of the speed it came
+	// at is not there yet: it is counted when it gets there, at the speed it gets there at, so a long frame does not count it
+	// a frame early while it is still gathering speed.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Impact", meta=(ClampMin="0", ClampMax="1"))
+	float FistFixedStillComingShare = 0.7f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat")
 	float SwingCooldown = 0.15f;
 
@@ -427,6 +479,34 @@ public:
 	// little more or less each time); an NPC sets it from how aggressive it is.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat")
 	float AISwingWaitSeconds = 0.5f;
+
+	// A foe out of sight and hearing is gone after for so long (s), one that struck it for so long.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="s"))
+	float AIMemorySeconds = 8.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="s"))
+	float AIGrudgeSeconds = 25.f;
+
+	// Hearing: how far off a body standing still is heard (cm), how much further for each cm/s of its speed, the share of
+	// that crouching, how much further in a fight (cm), and the share of it all that gets through a wall.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AIHearBaseCm = 250.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0"))
+	float AIHearPerSpeed = 3.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", ClampMax="1"))
+	float AIHearCrouchShare = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AIHearFightCm = 600.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", ClampMax="1"))
+	float AIHearMuffledShare = 0.55f;
+
+	// Running away it makes for a place this far off (cm).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
+	float AIFleeCm = 1500.f;
 
 	// Choosing whom to fight: the nearest, one lying down or getting up counted this much further off than it is, so one on
 	// its feet comes first; and of those within AITargetNearSlackCm of the nearest, the last to strike.
@@ -679,6 +759,36 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0", Units="s"))
 	float AIBladeRecoverSeconds = 0.45f;
 
+	// Armed, on guard or coming back to it, a blow swung at it is met with the blade: the foe's weapon point within
+	// AIParryWatchCm of its chest, faster than AIParryLeastSpeed and closing on it, is looked ahead AIParryLeadSeconds, and the
+	// blade put across its way on the side it comes from (AIParryAcrossMinMax of the field across, more the wider it comes)
+	// at the height it will be, the mouse moved AIParrySpeed shares of its field a second, and held there AIParryHoldSeconds
+	// after the blow has gone by. Each blow is met so with AIParryChance.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Parry", meta=(ClampMin="0", ClampMax="1"))
+	float AIParryChance = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Parry", meta=(ClampMin="0", Units="cm"))
+	float AIParryWatchCm = 190.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Parry", meta=(ClampMin="0", Units="cm/s"))
+	float AIParryLeastSpeed = 450.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Parry", meta=(ClampMin="0", Units="s"))
+	float AIParryLeadSeconds = 0.12f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Parry")
+	FVector2D AIParryAcrossMinMax = FVector2D(0.35f, 0.8f);
+
+	// How far out to the side (from the chest) a blow is that is met at the widest of AIParryAcrossMinMax.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Parry", meta=(ClampMin="1", Units="cm"))
+	float AIParryWideCm = 70.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Parry", meta=(ClampMin="0.5"))
+	float AIParrySpeed = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Parry", meta=(ClampMin="0", Units="s"))
+	float AIParryHoldSeconds = 0.35f;
+
 	// Armed, the next blow is drawn back on the side the blade already is, past this share of the field to one side, so it
 	// swings back the way it came instead of being hurled round to the other side first; nearer the middle either side.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0", ClampMax="1"))
@@ -779,6 +889,12 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Grip")
 	float GripJointTurnDamping = 1500.f;
+
+	// The turn the second hand is held to on the weapon follows the pose's no faster than this (degrees a second): the
+	// hands' turn against each other in the pose shifts a little from frame to frame through a swing, and followed at once
+	// it wrung the second hand round the handle and set its wrist trembling.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Grip", meta=(ClampMin="0"))
+	float GripJointTurnFollowDegreesPerSecond = 60.f;
 
 	// Stiffness multiplier of the primary arm while two-hand gripped.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Grip")
@@ -894,6 +1010,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Kick", meta=(ClampMin="0"))
 	float KickPushShare = 0.35f;
 
+	// However a kick lands, it never adds more than this to how fast the body it lands on goes the way the kick went (cm/s, the
+	// speed of its weight as a whole against what it had as the kick landed, watched for KickLaunchWatchSeconds): what goes over
+	// is taken off every part of it alike along that way, so it still folds, flails and falls as it would.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Kick", meta=(ClampMin="50", Units="CentimetersPerSecond"))
+	float KickMostLaunchSpeed = 350.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Kick", meta=(ClampMin="0.05", Units="s"))
+	float KickLaunchWatchSeconds = 0.6f;
+
 	// The foot that has landed is drawn back to the ground in this long (seconds).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Kick", meta=(ClampMin="0.05"))
 	float KickRecoilSeconds = 0.4f;
@@ -980,6 +1105,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
 	float MinImpactSpeed = 250.f;
 
+	// A bare fist sliding over the body (a hook thrown from the guard close in, round across the trunk) strikes with this share
+	// of its speed across the skin besides its speed straight into it, so it lands from up against the body as well as from
+	// further off. A fist resting there, slow every way, still does not.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Impact", meta=(ClampMin="0", ClampMax="1"))
+	float FistSlideStrikeShare = 0.f;
+
+	// Only a fist punching counts its slide, one thrown at least this far out (the punch's share of its reach): the guard
+	// fist brushed over the other's arm or chest as it is drawn round strikes nothing.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Impact", meta=(ClampMin="0", ClampMax="1"))
+	float FistSlideMinPunch = 0.3f;
+
 	// Time in seconds before the same victim can be hit again by the same hand.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
 	float ImpactCooldown = 0.3f;
@@ -1001,6 +1137,83 @@ public:
 	// Blades meeting this fast into each other (cm/s) take the swing's force; slower they only touch.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Impact")
 	float StrokeBladeMeetSpeed = 150.f;
+
+	// A blade swung into another in a hand stops on it: the swing springs back off it with this share of its going, and the
+	// arms stay where they met it this long before they come on again.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0", ClampMax="1"))
+	float BladeOnBladeBounce = 0.35f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0", Units="s"))
+	float BladeOnBladeHoldSeconds = 0.12f;
+	// Coming into the other at least this fast (cm/s, straight into it) the swing is stopped; slower, it only lies on it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0", Units="cm/s"))
+	float BladeOnBladeStopIntoSpeed = 100.f;
+	// Lying on the other and pressed on along it, a blade is held back by it: the arms' going along it is lost over this
+	// long (s), so it presses and slides slowly rather than grinding past it to whoever holds it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0.01", Units="s"))
+	float BladeBindSlowSeconds = 0.08f;
+	// After the last touch of the other blade the mouse stays held to the arms (UAedirFistArms::BladeBindAimLeadShare) this long.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0", Units="s"))
+	float BladeBindHoldSeconds = 0.2f;
+	// Two blades nearer than this (the steel of both, edge to edge) are touching: closing on each other they are stopped here.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0", Units="cm"))
+	float BladeMeetThicknessCm = 1.2f;
+	// How many steps ahead two closing blades are looked for meeting: above 1 leaves room for the arms driving them on.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0"))
+	float BladeMeetAheadSteps = 1.5f;
+	// What share of their closing speed two blades stopped this way spring back apart with.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0", ClampMax="1"))
+	float BladeMeetRestitution = 0.3f;
+	// Two blades meeting push each other by how hard each arm can turn its blade (UAedirFistArms::GetBladePress): of the push
+	// that stops them, this share more goes to the weaker one, as the stronger arm drives on through it...
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0", ClampMax="2"))
+	float BladeBindStrengthShare = 0.f;
+	// ...and resting on each other in a bind, the stronger presses the weaker aside at up to this (cm/s a second, all the
+	// strength on one side).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0"))
+	float BladeBindPressCmPerSec2 = 0.f;
+	// An arm with no fight stance of its own presses this hard (N m).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0"))
+	float BladeBindDefaultPressNm = 45.f;
+	// A blade that touched another's this long ago or less and strikes the hand or forearm holding it within this much of its
+	// grip has come down along it onto its cross, and is caught there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0", Units="s"))
+	float BladeCrossCatchSeconds = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0", Units="cm"))
+	float BladeCrossCatchCm = 20.f;
+	// An edge that reaches the bone without the blow to go through bites into it BoneBiteDepthCmMinMax deep, from just
+	// reaching it to having BladeBoneJoules left there, times the blade's share: BoneBiteBladeShareMinMax by its weight over
+	// BoneBiteBladeKgMinMax, all of it for an axe on a haft. A point run into the trunk bites BoneBiteThrustCmMinMax by how
+	// hard it came. Shallower than BoneBiteLeastCm, it does not hold.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Lodged")
+	FVector2D BoneBiteDepthCmMinMax = FVector2D(1.f, 5.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Lodged")
+	FVector2D BoneBiteBladeShareMinMax = FVector2D(0.3f, 0.85f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Lodged")
+	FVector2D BoneBiteBladeKgMinMax = FVector2D(1.f, 2.5f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Lodged")
+	FVector2D BoneBiteThrustCmMinMax = FVector2D(1.5f, 5.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Lodged", meta=(ClampMin="0", Units="cm"))
+	float BoneBiteLeastCm = 0.6f;
+
+	// A blunt blow (a fist, a mace, a club) breaks the bone it strikes when what gets through the armour over it is more than
+	// this (J): from the first number for a body of BlowBreakStrengthMinMax.X Strength to the second for one of .Y. A blow on
+	// a hand or a collarbone goes by the forearm's, on a foot by the shin's, and counts BlowBreakEndShare of itself.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Bones")
+	FVector2D BlowBreakForearmJoulesMinMax = FVector2D(190.f, 380.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Bones")
+	FVector2D BlowBreakUpperArmJoulesMinMax = FVector2D(260.f, 520.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Bones")
+	FVector2D BlowBreakThighJoulesMinMax = FVector2D(350.f, 700.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Bones")
+	FVector2D BlowBreakShinJoulesMinMax = FVector2D(290.f, 580.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Bones")
+	FVector2D BlowBreakStrengthMinMax = FVector2D(5.f, 60.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Bones", meta=(ClampMin="0", ClampMax="1"))
+	float BlowBreakEndShare = 0.5f;
+	// How far past the end of the cross a hand or forearm still lies in its shadow (cm): about the half of a hand's thickness.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Clash", meta=(ClampMin="0"))
+	float BladeCrossHandCm = 4.f;
 
 	// After two weapons meet, neither hurts anybody until it is swung anew: its striking end has to go at least
 	// StrokeNewSwingCm away from where the meeting left it, a way other than the one the swing was going, so the hands
@@ -1033,6 +1246,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Clash")
 	float ClashSearchRadius = 300.f;
+
+	// Looking for bodies around it (sight, blades to meet) from the list of bodies rather than the physics scene: a body counts
+	// when its capsule, or its pelvis by this much more (limbs of one lying down), is within the search radius.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat")
+	float BodySearchLimbSlackCm = 100.f;
 
 	float FlinchLeft[2] = { 0.f, 0.f };
 
@@ -1146,6 +1364,10 @@ public:
 	// Whether this creature can see or hear another from where it stands.
 	bool CanNotice(const AAedirCreature* Other) const { return Other && (CanSeeTarget(Other) || CanHearTarget(Other)); }
 	void SetAIGrudge(AAedirCreature* Attacker);
+	// Its leader was struck: the one who did it comes before every other foe, also one striking this body, until it is down
+	// and out or AIGrudgeSeconds have gone by with no further blow.
+	void DefendAgainst(AAedirCreature* Attacker, const AAedirCreature* Defended);
+	bool IsDefending(double Now) const;
 	float GetPunchLeanDegrees() const;
 
 	// Puts the blade of that hand there at once, when it takes over a weapon from elsewhere.
@@ -1212,6 +1434,10 @@ public:
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastFistDust(FVector_NetQuantize Point, FVector_NetQuantizeNormal Normal, float Strength);
 
+	// Dust and bits knocked off a fixed thing of that Ground (EAedirDustGround) by a body's blow, on every machine.
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastKnockOff(FVector_NetQuantize Point, FVector_NetQuantizeNormal Normal, float Strength, uint8 Ground);
+
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastArmourDent(class AAedirCreature* Victim, FName Bone, FVector_NetQuantize Point, FVector_NetQuantizeNormal Normal, float EnergyJoules);
 
@@ -1262,6 +1488,9 @@ public:
 	void KnockDustBetween(const FVector& Point, const FVector& Normal, float EnergyJoules, const FVector2D& JoulesMinMax, const TCHAR* What);
 	// A held weapon or a fist struck on the world or a loose thing: dust by its energy and what it struck.
 	void KnockDustOnWorld(const FHitResult& Hit, const FVector& Normal, float EnergyJoules, bool bWeapon, const TCHAR* What);
+	// A fist, a head or a foot knocked on something fixed (Hit): what the thing is made of is thrown off where it was struck,
+	// back along Normal, by FixedKnockOffJoulesMinMax.
+	void KnockOffFixedThing(const FHitResult& Hit, const FVector& Normal, float EnergyJoules, const TCHAR* What);
 	static EAedirBodyZone ClassifyBodyZone(FName BoneName);
 	static float GetZoneDamageMultiplier(EAedirBodyZone Zone);
 	static float ComputeDamageTypeFactor(EAedirDamageType Type, float AxialAlignment);
@@ -1327,6 +1556,15 @@ private:
 	bool KickFixedThing(const FVector& From, const FVector& To, float DeltaTime);
 	void ResolveKickSweep(const FVector& From, const FVector& To, float DeltaTime);
 	void ApplyKickImpact(AAedirCreature* Victim, const FHitResult& Hit, const FVector& FootMotion, float FootSpeed);
+	// Watches the body a kick landed on and keeps it under KickMostLaunchSpeed.
+	void UpdateKickLaunch(float DeltaTime);
+	// The speed of a body's weight as a whole (its parts in physics weighed together, or its walking speed if none are).
+	static FVector BodyLaunchVelocity(const AAedirCreature* Body, float* OutMassKg = nullptr);
+	// For the hit log: every touch of the kicker's own body on the one it kicked, for KickContactWatchSeconds after the kick
+	// landed, with the push it gave (to tell whether the leg's own body shoves it beyond the blow).
+	UFUNCTION()
+	void OnKickVictimTouched(UPrimitiveComponent* Touched, AActor* OtherActor, UPrimitiveComponent* OtherPart, FVector NormalImpulse, const FHitResult& Hit);
+	void StopKickContactWatch();
 	void UpdatePoseServo(EAedirHand Hand, FAedirArmDynamics& Arm, float DeltaTime);
 	void PushFriend(AAedirCreature* Victim, FName Bone, EAedirBodyZone Zone, const FVector& Location, const FVector& Motion, float Energy, float MassKg, float Speed) const;
 	FVector GetFootBoneWorld(bool bLeftLeg) const;
@@ -1400,7 +1638,15 @@ private:
 	void UpdateBladeContacts(float DeltaTime);
 	// Tells (aedir.HitLog) when this blade is found on the other side of another's without the two having stopped on each
 	// other: the physics let one through.
-	void WatchBladeThrough(FAedirBladeSeen& Seen, const AAedirItemActor* Item, const FVector& Grip, const FVector& Tip);
+	void WatchBladeThrough(FAedirBladeSeen& Seen, const AAedirItemActor* Item, const FVector& Grip, const FVector& Tip, float DeltaTime);
+	// Two blades closing on each other faster than the physics step can catch (thin steel turning about the hand goes more
+	// than its own thickness in one step): the closing is taken out of both bodies by an equal and opposite push where
+	// they will meet, before they pass. Returns whether it pushed.
+	// Whether a blow onto this victim's hand or forearm came down along the blade it holds, touched just before, onto that
+	// blade's cross, which stops it there.
+	bool IsCaughtOnCross(const AAedirCreature* Victim, FName Bone, const FVector& At, double Now) const;
+	bool MeetBladeAhead(const AAedirItemActor* Item, const AAedirItemActor* Other, const FVector& OnMine, const FVector& OnTheirs, const FVector& Across, float DeltaTime);
+	int32 BladesMetAheadCount = 0;
 public:
 	// Whether the weapon in this hand has touched another's or a thing in the world within the last Seconds.
 	bool HasHeldTouchedWithin(EAedirHand Hand, double Seconds) const;
@@ -1414,6 +1660,8 @@ private:
 	FVector LastSlicePoint[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	TWeakObjectPtr<AActor> LastSliceVictim[2];
 	double LastSliceTime[2] = { -1.0, -1.0 };
+	// What is left of the blow behind each hand's cut to draw it on with (J).
+	float SliceJoulesLeft[2] = { 0.f, 0.f };
 	void LetEdgeThroughSkin(EAedirHand Hand, const FVector& From, const FVector& To, const FVector& FromVelocity, const FVector& ToVelocity);
 	void SliceAlong(EAedirHand Hand, class AAedirCreature* Victim, const FHitResult& Hit, const FVector& TipVelocity, const FVector& BladeDir, double Now, float CameInSpeed, float MassEff, bool bInCut);
 	void Rebound(EAedirHand Hand, FAedirArmDynamics& Arm, const FVector& Normal, float IntoSpeed, float Length);
@@ -1504,6 +1752,8 @@ private:
 	TWeakObjectPtr<const AAedirCreature> AIKeepingAway;
 	// Where the body is, not where its capsule was left when it fell.
 	static FVector GetBodyLocation(const AAedirCreature* Target);
+	// Whether a sphere of this radius around Center reaches the body (its capsule, or where it lies).
+	bool ReachesBody(const FVector& Center, float Radius, const AAedirCreature* Other) const;
 	// Whether the noise the target makes reaches this creature's ears.
 	bool CanHearTarget(const AAedirCreature* Target) const;
 
@@ -1585,6 +1835,19 @@ private:
 	// arm back to one side, or up, and throwing it across or down.
 	void UpdateAIFistArms(class UAedirFistArms* Fists, bool bArmed, float Distance, float Reach, float DeltaTime);
 	void ReleaseAIFistArms();
+	// Where a blade is put to meet a blow coming from one place and going to another, as a share of the field.
+	FVector2D GetParryAim(const class UAedirFistArms* Fists, const FVector& Chest, const FVector& ComesFrom, const FVector& GoesTo, float LookPitch) const;
+	void WatchForDevGuard(float DeltaTime);
+	FVector GetBladesMeetPoint(const AAedirItemActor* Item, const FVector& MyGrip, const FVector& MyWay, float Length, const AAedirItemActor* OtherItem, float OtherLength, const FVector& Touch, float& OutGap) const;
+	void WatchClashFromBeside(const AAedirItemActor* Item, const AAedirItemActor* OtherItem, const FVector& Point) const;
+	bool bDevGuardSeen = false;
+	FVector DevGuardFrom = FVector::ZeroVector;
+	FVector DevGuardNearest = FVector::ZeroVector;
+	float DevGuardQuiet = 0.f;
+public:
+	// For a test (NpcGuard watch): held still, the next fast blow at it is watched and the guard then set on its line.
+	bool bDevGuardWatch = false;
+private:
 	// Resting, it has the breath to strike a foe who has come within reach.
 	bool CanAIStrikeWhileResting() const;
 	bool bAIStandAside = false;
@@ -1626,6 +1889,12 @@ private:
 	void UpdateAIGrab(bool bArmed, float Distance, float DeltaTime);
 	void ReleaseAIGrab();
 	int32 AIMousePhase = 0;
+	// The parry held now: where the mouse is put, how much longer it is held, and whether the blow coming was rolled for.
+	FVector2D AIParryAim = FVector2D::ZeroVector;
+	float AIParryLeft = 0.f;
+	bool bAIParryRolled = false;
+	bool bAIParryGo = false;
+	int32 AIParries = 0;
 	float AIMouseTimer = 0.f;
 	// How long the foe has kept out of reach.
 	float AIOutOfReachSeconds = 0.f;
@@ -1647,6 +1916,7 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<AAedirCreature> AIGrudge;
 	double AIGrudgeUntil = 0.0;
+	bool bAIDefends = false;
 	int32 AIStrikePhase = 0;
 	bool bAITargetDown = false;
 	float AIStrikeTimer = 0.f;
@@ -1663,6 +1933,9 @@ private:
 	TWeakObjectPtr<class UPhysicsConstraintComponent> GripJoint;
 
 	float GripJointStrain = 0.f;
+	// The second hand's turn on the carrying one that the grip holds it to now.
+	FQuat GripTurnHeld = FQuat::Identity;
+	bool bGripTurnHeld = false;
 
 	// Torn loose: the second hand stays off the weapon until this runs out.
 	float GripLostSeconds = 0.f;
@@ -1696,6 +1969,22 @@ private:
 	TArray<FAedirTimedContact> ClashRecords;
 	TArray<TWeakObjectPtr<AAedirCreature>> ClashCandidates;
 	TArray<TWeakObjectPtr<AActor>> ClashedThisTick;
+	// What has already struck which body part this tick, and how (a blow, or an edge cutting along): a weapon held in both
+	// hands is swept by each hand, and the sweep is taken in steps, but one weapon (or one fist) on one part lands once a tick.
+	struct FAedirTickStrike
+	{
+		TWeakObjectPtr<const UObject> Striker;
+		int32 FistHand = -1;
+		TWeakObjectPtr<const AActor> Victim;
+		FName Part;
+		bool bSlice = false;
+	};
+	TArray<FAedirTickStrike> StruckThisTick;
+	// Whether the last blow ApplyCreatureImpact landed opened a wound (a cut, stab or bruise) where it struck.
+	bool bBlowOpenedWound = false;
+	// True the first time this tick the striker (the weapon in the hand, or the bare fist) reaches this part this way; then
+	// it is kept, and every later time this tick it is false.
+	bool TakeTickStrike(EAedirHand Hand, const AActor* HeldItem, const AActor* Victim, FName Part, bool bSlice);
 	float ClashCandidateTimer = 0.f;
 	float ArmAimSendTimer = 0.f;
 
@@ -1712,6 +2001,21 @@ private:
 	float KickCooldownRemaining = 0.f;
 	float KickPoseAlpha = 0.f;
 	bool bKickStruck = false;
+	// The body the last kick landed on, watched for how fast it is sent off: for how much longer, its fastest yet and when,
+	// and how much speed was taken off it.
+	TWeakObjectPtr<AAedirCreature> KickLaunchVictim;
+	float KickLaunchLeft = 0.f;
+	float KickLaunchPeak = 0.f;
+	float KickLaunchPeakAt = 0.f;
+	float KickLaunchTaken = 0.f;
+	FVector KickLaunchBefore = FVector::ZeroVector;
+	TWeakObjectPtr<UPrimitiveComponent> KickContactBody;
+	float KickContactLeft = 0.f;
+	bool bKickContactNotifyWas = false;
+	int32 KickContacts = 0;
+	float KickContactMost = 0.f;
+	float KickContactTotal = 0.f;
+	FVector KickLaunchWay = FVector::ZeroVector;
 	bool bKickPrevShin = false;
 	FVector KickPrevShinWorld = FVector::ZeroVector;
 
@@ -1722,6 +2026,8 @@ private:
 	float KickLoggedLag = 0.f;
 
 	float AIRetargetTimer = 0.f;
+	// Set once its looks round are shifted off the others', so bodies come together do not all look in the same frame.
+	bool bAILookShifted = false;
 	float AIAttackTimer = 0.f;
 	double AILastSeenTime = 0.0;
 	bool bAIApproaching = false;

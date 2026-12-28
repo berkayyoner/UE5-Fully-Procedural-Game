@@ -20,7 +20,7 @@ namespace
 	// Remarks made in passing to whoever walks by, by how the speaker stands with the world.
 	const TCHAR* const ChatterVillagerRemarks[] =
 	{
-		TEXT("Both moons up and the sun eaten at noon again. Never gets any less strange."),
+		TEXT("The day moon ate the sun at noon again. Never gets any less strange."),
 		TEXT("Mind your step. Mud's deep after the rain."),
 		TEXT("You're not from around here, are you?"),
 		TEXT("If you're looking for trouble, look somewhere else."),
@@ -108,8 +108,8 @@ namespace
 	{
 		static const TArray<FChatterTalk> Talks =
 		{
-			{ { TEXT("Did you see the eclipse today? The sky went dark as a cellar."),
-				TEXT("Same as every day. Two moons, one sun, and the noon goes black."),
+			{ { TEXT("Did you see the eclipse today? A ring of fire round the moon, and the light went dim as dusk."),
+				TEXT("Same as every day. Two moons, one sun, and the noon goes grey for as long as you hold your breath."),
 				TEXT("My grandmother said it's Ans turning the wheel. Keeping everything going round."),
 				TEXT("Your grandmother also said the river talked to her."),
 				TEXT("Maybe it did. Cael's waters remember things, they say."),

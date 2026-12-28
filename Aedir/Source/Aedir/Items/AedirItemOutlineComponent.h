@@ -4,14 +4,14 @@
 #include "Components/ActorComponent.h"
 #include "AedirItemOutlineComponent.generated.h"
 
-class AAedirItemActor;
+class AActor;
 class UMaterialInstanceDynamic;
 class UPostProcessComponent;
 
 // A thin, half-clear white edge round the item the player is looking at (the one its name is shown for): the item is
 // drawn into the custom stencil and one post-process pass lights the pixels just outside its silhouette. The edge fades in
 // when the item is targeted and out when it is not; an item still fading out keeps its own stencil value, so it fades
-// while the next one fades in. Switched off with the "Item outline" setting.
+// while the next one fades in. A door's handle is outlined the same way. Switched off with the "Item outline" setting.
 UCLASS(ClassGroup=(Aedir), meta=(BlueprintSpawnableComponent))
 class AEDIR_API UAedirItemOutlineComponent : public UActorComponent
 {
@@ -45,6 +45,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Outline")
 	FLinearColor Tint = FLinearColor::White;
 
+	// How bright the edge is lit, times its tint: the edge is drawn into the scene's light before the exposure is undone,
+	// where 1 is about the white of the screen.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Outline", meta=(ClampMin="0"))
+	float Brightness = 1.f;
+
 	// The edge is not drawn where something nearer than the item by more than this stands in front of it (cm).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Outline", meta=(ClampMin="0", Units="cm"))
 	float OccluderToleranceCm = 40.f;
@@ -54,8 +59,8 @@ public:
 
 private:
 	// Draws every shown mesh of the item into the custom stencil with this value, or stops drawing it there.
-	void MarkItem(AAedirItemActor* Item, int32 Stencil) const;
-	void UnmarkItem(AAedirItemActor* Item) const;
+	void MarkItem(AActor* Item, int32 Stencil) const;
+	void UnmarkItem(AActor* Item) const;
 
 	// Stops drawing the faded-out item into the custom stencil, unless it is the one targeted again.
 	void ReleaseFading();
@@ -66,12 +71,12 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> ScreenInstance;
 
-	TWeakObjectPtr<AAedirItemActor> Targeted;
-	TWeakObjectPtr<AAedirItemActor> Fading;
+	TWeakObjectPtr<AActor> Targeted;
+	TWeakObjectPtr<AActor> Fading;
 	float FadeIn = 0.f;
 	float FadeOut = 0.f;
 	bool bLastEnabled = true;
 	bool bWasFading = false;
 	double LastLogTime = -1.0;
-	TWeakObjectPtr<AAedirItemActor> LastLoggedTarget;
+	TWeakObjectPtr<AActor> LastLoggedTarget;
 };

@@ -146,6 +146,7 @@ void UAedirClothCutComponent::BeginPlay()
 	if (Creature && Creature->HasAuthority() && Creature->Wounds)
 	{
 		Creature->Wounds->OnWounded.AddDynamic(this, &UAedirClothCutComponent::HandleWounded);
+		Creature->Wounds->OnSevered.AddDynamic(this, &UAedirClothCutComponent::HandleSevered);
 	}
 }
 
@@ -335,6 +336,119 @@ void UAedirClothCutComponent::HandleWounded(EAedirWoundType Type, FName Bone, fl
 	if (bBraiesCut)
 	{
 		DrawBraies();
+	}
+}
+
+void UAedirClothCutComponent::RingCuts(const USkinnedMeshComponent* Cloth, const FVector& Where, const FVector& Out, TArray<FAedirClothCut>& Cuts) const
+{
+	const USkinnedAsset* Asset = Cloth ? Cloth->GetSkinnedAsset() : nullptr;
+	const FSkeletalMeshRenderData* Render = Asset ? Asset->GetResourceForRendering() : nullptr;
+	if (!Render || Render->LODRenderData.IsEmpty())
+	{
+		return;
+	}
+	const FPositionVertexBuffer& Positions = Render->LODRenderData[0].StaticVertexBuffers.PositionVertexBuffer;
+	if (!Positions.GetVertexData() || Positions.GetNumVertices() == 0)
+	{
+		return;
+	}
+	// Round the line by sectors: how far out the cloth lies in each where it crosses the line.
+	const int32 Count = FMath::Clamp(SeverRingCuts, 3, 16);
+	FVector U, V;
+	Out.FindBestAxisVectors(U, V);
+	TArray<float> Far;
+	TArray<int32> Many;
+	Far.Init(0.f, Count);
+	Many.Init(0, Count);
+	for (uint32 Index = 0; Index < Positions.GetNumVertices(); ++Index)
+	{
+		const FVector Off = FVector(Positions.VertexPosition(Index)) - Where;
+		const double Along = FVector::DotProduct(Off, Out);
+		const FVector Round = Off - Out * Along;
+		const double Radius = Round.Size();
+		if (FMath::Abs(Along) > SeverRingBandCm || Radius > SeverRingMostCm || Radius < KINDA_SMALL_NUMBER)
+		{
+			continue;
+		}
+		const double Angle = FMath::Atan2(FVector::DotProduct(Round, V), FVector::DotProduct(Round, U));
+		const int32 Sector = FMath::Clamp(FMath::FloorToInt32((Angle + UE_DOUBLE_PI) / UE_DOUBLE_TWO_PI * Count), 0, Count - 1);
+		Far[Sector] += static_cast<float>(Radius);
+		++Many[Sector];
+	}
+	for (int32 Sector = 0; Sector < Count; ++Sector)
+	{
+		if (Many[Sector] == 0)
+		{
+			continue;
+		}
+		const double Angle = (Sector + 0.5) / Count * UE_DOUBLE_TWO_PI - UE_DOUBLE_PI;
+		const FVector Way = U * FMath::Cos(Angle) + V * FMath::Sin(Angle);
+		const float Radius = Far[Sector] / static_cast<float>(Many[Sector]);
+		FAedirClothCut& Cut = Cuts.AddDefaulted_GetRef();
+		Cut.Where = Where + Way * Radius;
+		Cut.Normal = Way;
+		Cut.Along = FVector::CrossProduct(Out, Way).GetSafeNormal();
+		Cut.HalfLengthCm = Radius * static_cast<float>(UE_DOUBLE_PI) / static_cast<float>(Count) * SeverRingOverlap;
+		Cut.HalfWidthCm = SeverCutHalfWidthCm;
+		Cut.Seed = static_cast<uint8>((Sector * 37 + 11) & 255);
+	}
+}
+
+void UAedirClothCutComponent::HandleSevered(FName Bone, FVector PlanePoint, FVector PlaneNormal)
+{
+	AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
+	const USkeletalMeshComponent* Body = Creature ? Creature->GetMesh() : nullptr;
+	const USkinnedAsset* Asset = Body ? Body->GetSkinnedAsset() : nullptr;
+	const int32 Index = Asset ? Asset->GetRefSkeleton().FindBoneIndex(Bone) : INDEX_NONE;
+	if (Index == INDEX_NONE)
+	{
+		return;
+	}
+	// The cut line in the bind pose, the frame the clothes are drawn in.
+	const FTransform Now = Body->GetBoneTransform(Index);
+	const FTransform Bind = FAnimationRuntime::GetComponentSpaceTransformRefPose(Asset->GetRefSkeleton(), Index);
+	const FVector Where = Bind.TransformPosition(Now.InverseTransformPosition(PlanePoint));
+	const FVector Out = Bind.TransformVectorNoScale(Now.InverseTransformVectorNoScale(PlaneNormal)).GetSafeNormal();
+	if (Out.IsNearlyZero())
+	{
+		return;
+	}
+	const TArray<AAedirItemActor*> Worn = Creature->Interaction ? Creature->Interaction->GetWornItemsCopy() : TArray<AAedirItemActor*>();
+	for (AAedirItemActor* Item : Worn)
+	{
+		if (!Item || !Item->TakesBlood() || !Covers(Item->ArmorBones, Bone))
+		{
+			continue;
+		}
+		TArray<FAedirClothCut> Cuts;
+		RingCuts(Item->FindComponentByClass<USkeletalMeshComponent>(), Where, Out, Cuts);
+		for (const FAedirClothCut& Cut : Cuts)
+		{
+			Item->CutCloth(Cut);
+		}
+		const AAedirCatalogItem* Catalog = Cast<AAedirCatalogItem>(Item);
+		UE_CLOG(CVarAedirClothCutLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[ClothCut] %s's %s cut through where %s came off: %d slits round it, %.1f cm round"),
+			*Creature->GetName(), Catalog ? *Catalog->CatalogId.ToString() : *Item->GetName(), *Bone.ToString(), Cuts.Num(),
+			Cuts.IsEmpty() ? 0.f : 2.f * static_cast<float>(UE_DOUBLE_PI) * FVector::Dist(FVector(Cuts[0].Where), Where));
+	}
+	if (Creature->Braies && Creature->Braies->IsVisible() && Covers(TArray<FName>(ClothCutBraiesBones, UE_ARRAY_COUNT(ClothCutBraiesBones)), Bone))
+	{
+		TArray<FAedirClothCut> Cuts;
+		RingCuts(Creature->Braies, Where, Out, Cuts);
+		for (const FAedirClothCut& Cut : Cuts)
+		{
+			if (BraiesCuts.Num() >= AedirClothMarks::CutSlots)
+			{
+				BraiesCuts.RemoveAt(0);
+			}
+			BraiesCuts.Add(Cut);
+		}
+		UE_CLOG(CVarAedirClothCutLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[ClothCut] %s's braies cut through where %s came off: %d slits round it"),
+			*Creature->GetName(), *Bone.ToString(), Cuts.Num());
+		if (!Cuts.IsEmpty())
+		{
+			DrawBraies();
+		}
 	}
 }
 

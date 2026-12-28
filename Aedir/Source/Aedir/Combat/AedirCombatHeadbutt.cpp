@@ -278,7 +278,8 @@ void UAedirCombatComponent::ResolveHeadbuttSweep(const FVector& From, const FVec
 			Creature->Balance->KnockHead(Came, Knock, HeadbuttSoundTake, GetForeheadWorld(HeadbuttMarkUpCm));
 			Creature->Balance->ApplyBalanceImpact(-Into, HeadbuttFixedRecoilBalance);
 		}
-		KnockDust(Knock.ImpactPoint, -Into, ComputeImpactEnergy(HeadbuttMassKg * GetStrengthBlowScale(), Came), TEXT("head on something fixed"));
+		// The body leaning into it stops on the brow, as the knock's own harm has it: that knocks off what the thing is made of.
+		KnockOffFixedThing(Knock, -Into, ComputeImpactEnergy((Creature->Balance ? Creature->Balance->HeadKnockCrushKg : HeadbuttMassKg) * GetStrengthBlowScale(), Came), TEXT("head on something fixed"));
 		if (Creature->Stats)
 		{
 			Creature->Stats->LoseConsciousness(FMath::Max(Came - HeadbuttFixedMinSpeed, 0.f) * HeadbuttFixedSensesPerSpeed);

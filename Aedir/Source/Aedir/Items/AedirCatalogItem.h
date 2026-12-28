@@ -160,6 +160,10 @@ private:
 	void LogWornPlaces() const;
 
 public:
+	// A garment drawn out over another below the waist (a shirt over trousers) is drawn out only while there is one under
+	// it to clear: over the bare braies it hangs as cut.
+	void SetLayeredOver(bool bOver);
+
 	// Worn pieces were fitted on a body of this size; on a bigger or smaller one they are grown or shrunk as it is.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item")
 	float WornFittedBodyScale = 0.87f;

@@ -1,6 +1,8 @@
 #include "Physics/AedirBodyControlComponent.h"
 #include "Physics/AedirBalanceComponent.h"
 #include "Wounds/AedirWoundComponent.h"
+#include "Creature/AedirCreature.h"
+#include "Creature/AedirStatsComponent.h"
 #include "Engine/SkinnedAsset.h"
 #include "ReferenceSkeleton.h"
 
@@ -8,10 +10,17 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "PhysicsControlComponent.h"
+#include "Physics/AedirPhysicsControl.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/ConstraintInstance.h"
+#include "GameFramework/Controller.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/World.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 
+static TAutoConsoleVariable<float> CVarAedirHeadPosture(TEXT("aedir.HeadPosture"), -1.f, TEXT("Share of the trunk's upright hold in the world that the neck and the head get; below 0 uses the component's HeadPostureShare."));
 static TAutoConsoleVariable<float> CVarAedirBodyPosture(TEXT("aedir.BodyPosture"), -1.f, TEXT("Hz of the trunk's upright hold in the world; below 0 uses the component's own."));
 static TAutoConsoleVariable<float> CVarAedirBodyGravity(TEXT("aedir.BodyGravity"), -1.f, TEXT("Share of its weight a standing body carries; below 0 uses the component's own."));
 
@@ -21,7 +30,31 @@ static TAutoConsoleVariable<float> CVarAedirBodyFoot(TEXT("aedir.BodyFoot"), -1.
 
 static TAutoConsoleVariable<float> CVarAedirBodyHips(TEXT("aedir.BodyHips"), -1.f, TEXT("Hz of the hips' hold on the capsule; below 0 uses the component's own."));
 
+// As much as asked up to Knee, and from there eased in so it never gets past Most.
+static float AedirSoftMostOf(float Asked, float Knee, float Most)
+{
+	if (Asked <= Knee || Most <= Knee)
+	{
+		return FMath::Min(Asked, FMath::Max(Most, Knee));
+	}
+	return Knee + (Most - Knee) * FMath::Tanh((Asked - Knee) / (Most - Knee));
+}
+
+static TAutoConsoleVariable<int32> CVarAedirArmEndLog(TEXT("aedir.ArmEndLog"), 0, TEXT("Logs every frame, for each arm joint of the player, its turns and their limits and how near its end it is held."));
 static TAutoConsoleVariable<float> CVarAedirBodyArm(TEXT("aedir.BodyArm"), -1.f, TEXT("Hz of the arms' joints; below 0 uses the component's own."));
+static TAutoConsoleVariable<float> CVarAedirArmMostAccel(TEXT("aedir.ArmMostAccel"), -1.f, TEXT("How fast up an arm's joints can be turned at the reference strength, empty-handed and rested (rad/s2); 0 leaves them unbounded, below 0 uses the component's own."));
+static TAutoConsoleVariable<float> CVarAedirSecondWristShare(TEXT("aedir.SecondWristShare"), -1.f, TEXT("Wrist strength share of the second hand on a weapon held in both; below 0 uses the component's own."));
+static TAutoConsoleVariable<float> CVarAedirHandDepenetration(TEXT("aedir.HandDepenetration"), -1.f, TEXT("How fast (cm/s) a hand or forearm inside something is pushed out of it; 0 as fast as the physics likes; below 0 uses the component's own."));
+static TAutoConsoleVariable<int32> CVarAedirHandsSwept(TEXT("aedir.HandsSwept"), -1, TEXT("The hands and what they hold are swept between frames (1) or not (0); below 0 uses the component's own."));
+static TAutoConsoleVariable<float> CVarAedirSecondForearmShare(TEXT("aedir.SecondForearmShare"), -1.f, TEXT("Forearm strength share of the second hand's arm on a weapon held in both; below 0 uses the component's own."));
+static TAutoConsoleVariable<float> CVarAedirWristMostAccel(TEXT("aedir.WristMostAccel"), -1.f, TEXT("How fast up a wrist can be turned at the reference strength, empty-handed and rested (rad/s2); 0 leaves it unbounded, below 0 uses the component's own."));
+static TAutoConsoleVariable<float> CVarAedirArmSteady(TEXT("aedir.ArmSteady"), -1.f, TEXT("Dev: how much of the trunk's and collarbone's swing off the pose an arm held up makes good at the shoulder (0 to 1; below 0 as set in ArmSteadyShare)."));
+static TAutoConsoleVariable<float> CVarAedirCollarHz(TEXT("aedir.CollarHz"), -1.f, TEXT("Dev: how many times as hard the collarbones' muscles pull in the fight stance (below 0 as set in ArmCarryHzShares)."));
+static TAutoConsoleVariable<float> CVarAedirUpperArmHz(TEXT("aedir.UpperArmHz"), -1.f, TEXT("Dev: how many times as hard the upper arms' muscles pull in the fight stance (below 0 as set in ArmCarryHzShares)."));
+static TAutoConsoleVariable<float> CVarAedirForearmHz(TEXT("aedir.ForearmHz"), -1.f, TEXT("Dev: how many times as hard the rest of the arm's muscles pull in the fight stance (below 0 as set in ArmCarryHzShares)."));
+static TAutoConsoleVariable<float> CVarAedirCollarDamping(TEXT("aedir.CollarDamping"), -1.f, TEXT("Dev: how many times as much the collarbones' muscles are damped (below 0 as set in the body's settings)."));
+static TAutoConsoleVariable<float> CVarAedirUpperArmDamping(TEXT("aedir.UpperArmDamping"), -1.f, TEXT("Dev: how many times as much the upper arms' muscles are damped (below 0 as set in the body's settings)."));
+static TAutoConsoleVariable<float> CVarAedirBodySoftness(TEXT("aedir.BodySoftness"), 0.f, TEXT("How soft and free a body on its feet is held, 0 (as before) to 1 (loose: the trunk, the neck and loose arms follow late, swing through once and settle)."));
 static TAutoConsoleVariable<float> CVarAedirBodySpine(TEXT("aedir.BodySpine"), -1.f, TEXT("Hz of the spine's joints; below 0 uses the component's own."));
 
 static TAutoConsoleVariable<float> CVarAedirBodyRise(TEXT("aedir.BodyRise"), -1.f, TEXT("How hard the hips are lifted getting up, against standing; below 0 uses the component's own."));
@@ -74,11 +107,13 @@ void UAedirBodyControlComponent::Setup(USkeletalMeshComponent* InMesh, UCapsuleC
 	}
 	else
 	{
-		Control = NewObject<UPhysicsControlComponent>(GetOwner(), TEXT("AedirBodyControl"));
+		Control = NewObject<UAedirPhysicsControl>(GetOwner(), TEXT("AedirBodyControl"));
 		Control->RegisterComponent();
 	}
+	PoseCacheEmptiedFrame = GFrameCounter;
 	SpineControls.Reset();
 	PostureControls.Reset();
+	HeadPostureControls.Reset();
 	FootControls.Reset();
 	LegModifiers.Reset();
 	ArmModifiers[0].Reset();
@@ -92,7 +127,7 @@ void UAedirBodyControlComponent::Setup(USkeletalMeshComponent* InMesh, UCapsuleC
 	LeftArmControls.Reset();
 	RightArmControls.Reset();
 	MuscleBones.Reset();
-	ShoulderControls[0] = ShoulderControls[1] = NAME_None;
+	ShoulderControls[0] = ShoulderControls[1] = CollarControls[0] = CollarControls[1] = NAME_None;
 	LeftHandControls.Reset();
 	RightHandControls.Reset();
 	ForearmControls[0].Reset();
@@ -105,6 +140,15 @@ void UAedirBodyControlComponent::Setup(USkeletalMeshComponent* InMesh, UCapsuleC
 	Mesh->PhysicsTransformUpdateMode = EPhysicsTransformUpdateMode::ComponentTransformIsKinematic;
 	Mesh->SetAllBodiesBelowSimulatePhysics(TEXT("pelvis"), true, true);
 	Mesh->SetAllBodiesPhysicsBlendWeight(1.f);
+	// A hand or forearm made solid again inside something is eased out of it.
+	for (const TCHAR* Bone : { TEXT("hand_l"), TEXT("hand_r"), TEXT("lowerarm_l"), TEXT("lowerarm_r") })
+	{
+		if (FBodyInstance* Body = Mesh->GetBodyInstance(FName(Bone)))
+		{
+			const float Depenetration = CVarAedirHandDepenetration.GetValueOnGameThread() >= 0.f ? CVarAedirHandDepenetration.GetValueOnGameThread() : HandMostDepenetrationSpeed;
+			Body->SetMaxDepenetrationVelocity(Depenetration);
+		}
+	}
 
 	FPhysicsControlData Muscle;
 	Muscle.LinearStrength = 0.f;
@@ -173,11 +217,17 @@ void UAedirBodyControlComponent::Setup(USkeletalMeshComponent* InMesh, UCapsuleC
 		FPhysicsControlData ArmMuscle = Muscle;
 		ArmMuscle.AngularDampingRatio = ArmDampingRatio;
 		ArmMuscle.LinearDampingRatio = ArmDampingRatio;
+		// The arms' muscles are bounded by their strength (ArmMostAcceleration), set with the other multipliers.
+		ArmMuscle.MaxTorque = 1.f;
 		const FName Name = Control->CreateControl(Mesh, Parent, Mesh, Bone, bArmPart ? ArmMuscle : Muscle, FPhysicsControlTarget(), TEXT("Muscles"));
 		MuscleBones.Add(Name, TPair<FName, FName>(Parent, Bone));
 		if (BoneText == TEXT("upperarm_l") || BoneText == TEXT("upperarm_r"))
 		{
 			ShoulderControls[BoneText.EndsWith(TEXT("_l")) ? 0 : 1] = Name;
+		}
+		if (BoneText == TEXT("clavicle_l") || BoneText == TEXT("clavicle_r"))
+		{
+			CollarControls[BoneText.EndsWith(TEXT("_l")) ? 0 : 1] = Name;
 		}
 		const bool bWrist = bArmPart && !BoneText.StartsWith(TEXT("clavicle")) && !BoneText.StartsWith(TEXT("upperarm")) && !BoneText.StartsWith(TEXT("lowerarm"));
 		if (BoneText == TEXT("foot_l") || BoneText == TEXT("foot_r"))
@@ -193,7 +243,7 @@ void UAedirBodyControlComponent::Setup(USkeletalMeshComponent* InMesh, UCapsuleC
 		{
 			// The trunk's sense of up: each part turned towards the pose in the world, which the joints alone cannot do
 			// against the weight of everything above them.
-			PostureControls.Add(Control->CreateControl(nullptr, NAME_None, Mesh, Bone, Muscle, FPhysicsControlTarget(), TEXT("Posture")));
+			(Part == EAedirBodyPart::Head ? HeadPostureControls : PostureControls).Add(Control->CreateControl(nullptr, NAME_None, Mesh, Bone, Muscle, FPhysicsControlTarget(), TEXT("Posture")));
 		}
 		switch (Part)
 		{
@@ -224,6 +274,26 @@ void UAedirBodyControlComponent::Setup(USkeletalMeshComponent* InMesh, UCapsuleC
 	HipData.LinearStrength = 1.f;
 	HipData.MaxForce = 0.f;
 	HipControl = NAME_None;
+	// The arm controls held at their ends, and which joint each is.
+	ArmEndJointKind.Reset();
+	AppliedArmTargets.Reset();
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		ArmEndControls[Side].Reset();
+		for (const TArray<FName>* Controls : { Side == 0 ? &LeftArmControls : &RightArmControls, Side == 0 ? &LeftHandControls : &RightHandControls })
+		{
+			for (const FName& Name : *Controls)
+			{
+				const TPair<FName, FName>* Bones = MuscleBones.Find(Name);
+				const FString Bone = Bones ? Bones->Value.ToString() : FString();
+				if (Bone.StartsWith(TEXT("clavicle")) || Bone.StartsWith(TEXT("upperarm")) || Bone.StartsWith(TEXT("lowerarm")) || Bone.StartsWith(TEXT("hand")))
+				{
+					ArmEndControls[Side].Add(Name);
+					ArmEndJointKind.Add(Name, Bone.StartsWith(TEXT("lowerarm")) ? 1 : Bone.StartsWith(TEXT("hand")) ? 2 : 0);
+				}
+			}
+		}
+	}
 	ApplyLegContacts();
 	RebindHips(InCapsule);
 	AppliedKey = -1.f;
@@ -237,7 +307,399 @@ void UAedirBodyControlComponent::SetStrengths(float InUpright, float LeftArm, fl
 	Upright = FMath::Clamp(InUpright, 0.f, 1.f);
 	LeftArmShare = FMath::Clamp(LeftArm, 0.f, 1.f);
 	RightArmShare = FMath::Clamp(RightArm, 0.f, 1.f);
+	// The arms' strength goes with the breath: set anew once it has changed by more than a little.
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const float Most = GetArmMostAcceleration(Side);
+		const float Wrist = GetArmMostAcceleration(Side, true);
+		if (FMath::Abs(Most - AppliedArmMost[Side]) > 0.03f * FMath::Max(Most, AppliedArmMost[Side]) || FMath::Abs(Wrist - AppliedWristMost[Side]) > 0.03f * FMath::Max(Wrist, AppliedWristMost[Side]))
+		{
+			AppliedKey = -1.f;
+		}
+	}
 	ApplyMultipliers();
+	UpdateArmEnds();
+	UpdateControlRate();
+}
+
+static TAutoConsoleVariable<int32> CVarAedirBodyFarRate(TEXT("aedir.BodyFarRate"), 1, TEXT("Far from the player's view the muscles' targets are set less often (1), or every frame for everyone (0)."));
+
+void UAedirBodyControlComponent::UpdateControlRate()
+{
+	if (!Control)
+	{
+		return;
+	}
+	float Seconds = 0.f;
+	const APawn* OwnerPawn = Cast<APawn>(GetOwner());
+	if (CVarAedirBodyFarRate.GetValueOnGameThread() != 0 && OwnerPawn && !OwnerPawn->IsPlayerControlled())
+	{
+		if (bDead)
+		{
+			Seconds = DeadControlSeconds;
+		}
+		else if (const APlayerController* Viewer = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr; Viewer && Viewer->PlayerCameraManager)
+		{
+			const double Distance = FVector::Dist(Viewer->PlayerCameraManager->GetCameraLocation(), OwnerPawn->GetActorLocation());
+			Seconds = Distance > FarControlCmMinMax.Y ? VeryFarControlSeconds : Distance > FarControlCmMinMax.X ? FarControlSeconds : 0.f;
+		}
+	}
+	if (!FMath::IsNearlyEqual(Control->PrimaryComponentTick.TickInterval, Seconds))
+	{
+		Control->SetComponentTickInterval(Seconds);
+	}
+}
+
+void UAedirBodyControlComponent::UpdateArmEnds()
+{
+	if (!Control || !Mesh || !bReady)
+	{
+		return;
+	}
+	const float From = FMath::Clamp(static_cast<float>(ArmEndNearShareMinMax.X), 0.f, 0.99f);
+	const float To = FMath::Clamp(static_cast<float>(ArmEndNearShareMinMax.Y), From + 0.01f, 1.5f);
+	const float Power = FMath::Max(ArmEndRisePower, 1.f);
+	const float InFrom = FMath::Clamp(static_cast<float>(ArmPoseInRangeShareMinMax.X), 0.1f, 1.f);
+	const float InTo = FMath::Clamp(static_cast<float>(ArmPoseInRangeShareMinMax.Y), InFrom + 0.01f, 1.f);
+	const bool bPoseKnown = GFrameCounter > PoseCacheEmptiedFrame + 1;
+	const bool bLog = CVarAedirArmEndLog.GetValueOnGameThread() != 0 && GetOwner() && GetOwner()->GetInstigatorController() && GetOwner()->GetInstigatorController()->IsPlayerController();
+	// The shoulder's turn about the upper arm set to a person's, wherever the body's joints were made anew with the asset's.
+	for (const TCHAR* Bone : { TEXT("upperarm_l"), TEXT("upperarm_r") })
+	{
+		FConstraintInstance* Joint = Mesh->FindConstraintInstance(Bone);
+		if (Joint && UpperArmTwistDegrees > 0.f && Joint->GetAngularTwistMotion() == ACM_Limited && FMath::Abs(Joint->GetAngularTwistLimit() - UpperArmTwistDegrees) > 0.5f)
+		{
+			UE_LOG(LogAedir, Log, TEXT("%s: %s turns about itself %.0f degrees either way, now %.0f."), *GetNameSafe(GetOwner()), Bone, Joint->GetAngularTwistLimit(), UpperArmTwistDegrees);
+			Joint->SetAngularTwistLimit(ACM_Limited, UpperArmTwistDegrees);
+		}
+	}
+	// A joint's turns, in its own frame: twist about its X, swing1 about its Z, swing2 about its Y (degrees).
+	const auto TurnsOf = [](const FConstraintInstance& Joint, const FQuat& ParentToChild)
+	{
+		const FQuat InJoint = Joint.GetRefFrame(EConstraintFrame::Frame2).GetRotation().Inverse() * ParentToChild * Joint.GetRefFrame(EConstraintFrame::Frame1).GetRotation();
+		FQuat Swing;
+		FQuat Twist;
+		InJoint.ToSwingTwist(FVector::XAxisVector, Swing, Twist);
+		const FVector Turn = Swing.ToRotationVector();
+		return FVector(FMath::RadiansToDegrees(Twist.GetTwistAngle(FVector::XAxisVector)), FMath::RadiansToDegrees(Turn.Z), FMath::RadiansToDegrees(Turn.Y));
+	};
+	// The range of each of those turns: a person's for the elbow and the wrist, whose joints in the body let them bend far
+	// past it (the elbow backwards and sideways, the wrist round the whole way), the body's own for the rest.
+	const auto RangesOf = [&](uint8 Kind, const FConstraintInstance& Joint, FVector2D (&Out)[3])
+	{
+		const auto Asset = [](EAngularConstraintMotion Motion, float Limit) { return Motion == ACM_Limited && Limit > 1.f ? FVector2D(-Limit, Limit) : FVector2D::ZeroVector; };
+		if (Kind == 1)
+		{
+			Out[0] = ElbowTurnDegreesMinMax;
+			Out[1] = ElbowBendDegreesMinMax;
+			Out[2] = ElbowSideDegreesMinMax;
+		}
+		else if (Kind == 2)
+		{
+			Out[0] = WristTurnDegreesMinMax;
+			Out[1] = WristBendDegreesMinMax;
+			Out[2] = WristSideDegreesMinMax;
+		}
+		else
+		{
+			Out[0] = Asset(Joint.GetAngularTwistMotion(), Joint.GetAngularTwistLimit());
+			Out[1] = Asset(Joint.GetAngularSwing1Motion(), Joint.GetAngularSwing1Limit());
+			Out[2] = Asset(Joint.GetAngularSwing2Motion(), Joint.GetAngularSwing2Limit());
+		}
+	};
+	// How far a turn is along its way from the middle of its range to the nearer end (1 at the end).
+	const auto AlongOf = [](float Angle, const FVector2D& Range)
+	{
+		const float Half = static_cast<float>(Range.Y - Range.X) * 0.5f;
+		return Half > 0.5f ? FMath::Abs(Angle - static_cast<float>(Range.X + Range.Y) * 0.5f) / Half : 0.f;
+	};
+	// A turn kept inside its range: as asked up to InFrom of the way to the end, eased in to never past InTo.
+	const auto KeptOf = [&](float Angle, const FVector2D& Range)
+	{
+		const float Half = static_cast<float>(Range.Y - Range.X) * 0.5f;
+		if (Half <= 0.5f)
+		{
+			return Angle;
+		}
+		const float Middle = static_cast<float>(Range.X + Range.Y) * 0.5f;
+		const float Off = Angle - Middle;
+		return Middle + FMath::Sign(Off) * AedirSoftMostOf(FMath::Abs(Off), Half * InFrom, Half * InTo);
+	};
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		// The shoulder, the upper arm, the elbow and the wrist: the fingers lie at the ends of theirs whenever the hand is shut.
+		const TArray<FName>& Arm = ArmEndControls[Side];
+		// A broken or loose arm hangs as its own code sets it.
+		if (bBroken[Side] || bArmLoose[Side] || BreakLevel[Side] > 0)
+		{
+			ArmEnd[Side] = 0.f;
+			ArmEndBone[Side] = NAME_None;
+			for (const FName& Name : Arm)
+			{
+				// Broken further out, the joints above the break are put back once as for no joint near its end: left as they
+				// were, they kept their last tensed strength, drag and target.
+				if (!bBroken[Side] && BreakLevel[Side] > 0 && !BrokenControls[Side].Contains(Name) && AppliedArmEnds.Contains(Name))
+				{
+					Control->SetControlAngularData(Name, static_cast<float>(ArmEndStiffShareMinMax.X * ArmEndTenseShareMinMax.X), ArmDampingRatio * static_cast<float>(ArmEndTenseDampingShareMinMax.X),
+						static_cast<float>(ArmEndDragMinMax.X), static_cast<float>(ArmEndTenseMostShareMinMax.X), true);
+					if (!bDead && !bArmHeldForHandover[Side])
+					{
+						Control->SetControlTargetOrientation(Name, FRotator::ZeroRotator, 0.f, true, false);
+					}
+					AppliedArmTargets.Remove(Name);
+				}
+				AppliedArmEnds.Remove(Name);
+			}
+			continue;
+		}
+		// Posed, limp or dead the arm is not held by its muscles to the pose, so it is not held at its ends either.
+		const bool bHeld = !bLimp && !bDead && !bWholePosed && !bArmPosed[Side];
+		// Dead, or held still through a handover, the muscles hold a shape of their own that is not the pose's.
+		const bool bOwnTarget = !bDead && !bArmHeldForHandover[Side];
+		TArray<float, TInlineAllocator<8>> Ends;
+		float Nearest = 0.f;
+		ArmEndBone[Side] = NAME_None;
+		for (const FName& Name : Arm)
+		{
+			const TPair<FName, FName>* Bones = MuscleBones.Find(Name);
+			const FConstraintInstance* Joint = Bones ? Mesh->FindConstraintInstance(Bones->Value) : nullptr;
+			const FBodyInstance* ParentBody = Bones ? Mesh->GetBodyInstance(Bones->Key) : nullptr;
+			const FBodyInstance* ChildBody = Bones ? Mesh->GetBodyInstance(Bones->Value) : nullptr;
+			float End = 0.f;
+			FQuat Offset = FQuat::Identity;
+			if (Joint && ParentBody && ChildBody)
+			{
+				FVector2D Ranges[3];
+				const uint8* KindFound = ArmEndJointKind.Find(Name);
+				const uint8 Kind = KindFound ? *KindFound : 0;
+				RangesOf(Kind, *Joint, Ranges);
+				// Near its end now, as the joint really stands.
+				const FVector Now = TurnsOf(*Joint, ParentBody->GetUnrealWorldTransform().GetRotation().Inverse() * ChildBody->GetUnrealWorldTransform().GetRotation());
+				// The elbow by its whole bend, either way, against the most it bends.
+				const bool bWholeBend = (Side == 0 ? bLeftElbowKeptByWholeBend : bRightElbowKeptByWholeBend) && Kind == 1;
+				const FVector2D WholeRange(-Ranges[1].Y, Ranges[1].Y);
+				const float AlongNow = bWholeBend ? FMath::Max(AlongOf(Now.X, Ranges[0]), AlongOf(static_cast<float>(FVector2D(Now.Y, Now.Z).Size()), WholeRange))
+					: FMath::Max3(AlongOf(Now.X, Ranges[0]), AlongOf(Now.Y, Ranges[1]), AlongOf(Now.Z, Ranges[2]));
+				// Coming at the end, as near as it will be a moment on.
+				const float Time = static_cast<float>(GetWorld()->GetTimeSeconds());
+				const FVector3f* Was = ArmEndAlongWas.Find(Name);
+				const bool bNewTime = !Was || Time > Was->Y + KINDA_SMALL_NUMBER;
+				const float Step = !Was ? 0.f : !bNewTime ? Was->Z : Time - Was->Y < 0.1f ? (AlongNow - Was->X) / (Time - Was->Y) : 0.f;
+				if (bNewTime)
+				{
+					ArmEndAlongWas.Add(Name, FVector3f(AlongNow, Time, Step));
+				}
+				const float Along = AlongNow + FMath::Max(Step, 0.f) * ArmEndLeadSeconds;
+				End = bHeld ? FMath::Pow(FMath::Clamp((Along - From) / (To - From), 0.f, 1.f), Power) : 0.f;
+				// Taken on at once, let go of slowly.
+				const FVector2f* Held = ArmEndHeld.Find(Name);
+				if (bHeld && Held)
+				{
+					const float Since = FMath::Max(Time - Held->Y, 0.f);
+					End = FMath::Max(End, Held->X - Since / FMath::Max(ArmEndLetGoSeconds, KINDA_SMALL_NUMBER));
+				}
+				ArmEndHeld.Add(Name, FVector2f(End, Time));
+				// The pose's turn of the joint kept inside the range, the difference set as the muscle's target on top of the
+				// animation.
+				if (bHeld && bPoseKnown)
+				{
+					const FQuat Posed = Control->GetCachedBoneTransform(Mesh, Bones->Key).GetRotation().Inverse() * Control->GetCachedBoneTransform(Mesh, Bones->Value).GetRotation();
+					FQuat Asked = Posed;
+					// An arm held up is steadied against the trunk under it, as a person's is: what the trunk and the collarbone
+					// have swung off the pose the shoulder makes good, so the hand goes where it is sent whatever they do.
+					const float SteadyShare = CVarAedirArmSteady.GetValueOnGameThread() >= 0.f ? CVarAedirArmSteady.GetValueOnGameThread() : ArmSteadyShare;
+					const float Steady = FMath::Clamp(SteadyShare, 0.f, 1.f) * ArmSteady[Side];
+					if (Steady > 0.f && Bones->Value.ToString().StartsWith(TEXT("upperarm")))
+					{
+						const FQuat Under = ParentBody->GetUnrealWorldTransform().GetRotation().Inverse() * Control->GetCachedBoneTransform(Mesh, Bones->Key).GetRotation();
+						FVector UnderAxis;
+						double UnderAngle = 0.0;
+						Under.GetShortestArcWith(FQuat::Identity).ToAxisAndAngle(UnderAxis, UnderAngle);
+						UnderAngle = FMath::UnwindRadians(UnderAngle);
+						const double MostUnder = FMath::DegreesToRadians(FMath::Max(static_cast<double>(ArmSteadyMostDegrees), 0.0));
+						Asked = (FQuat(UnderAxis, FMath::Clamp(UnderAngle * Steady, -MostUnder, MostUnder)) * Posed).GetNormalized();
+						Offset = Posed.Inverse() * Asked;
+					}
+					const FVector Pose = TurnsOf(*Joint, Asked);
+					FVector Kept(KeptOf(Pose.X, Ranges[0]), KeptOf(Pose.Y, Ranges[1]), KeptOf(Pose.Z, Ranges[2]));
+					if (bWholeBend)
+					{
+						// The bend shortened along its own way, the way itself left as the pose has it.
+						const FVector2D Bent(Pose.Y, Pose.Z);
+						const double Size = Bent.Size();
+						const double KeptSize = KeptOf(static_cast<float>(Size), WholeRange);
+						const FVector2D KeptBent = Size > KINDA_SMALL_NUMBER ? Bent * (KeptSize / Size) : Bent;
+						Kept = FVector(Kept.X, KeptBent.X, KeptBent.Y);
+					}
+					if (!Kept.Equals(Pose, 0.05f))
+					{
+						const FQuat Swing = FQuat::MakeFromRotationVector(FVector(0.0, FMath::DegreesToRadians(Kept.Z), FMath::DegreesToRadians(Kept.Y)));
+						const FQuat Twist(FVector::XAxisVector, FMath::DegreesToRadians(Kept.X));
+						const FQuat Wanted = Joint->GetRefFrame(EConstraintFrame::Frame2).GetRotation() * (Swing * Twist) * Joint->GetRefFrame(EConstraintFrame::Frame1).GetRotation().Inverse();
+						Offset = Posed.Inverse() * Wanted;
+					}
+					if (bLog)
+					{
+						UE_LOG(LogAedir, Display, TEXT("[ArmEnd] %s now twist %.1f swing1 %.1f swing2 %.1f (body's own reading %.1f %.1f %.1f) pose %.1f %.1f %.1f kept %.1f %.1f %.1f ranges %.0f..%.0f %.0f..%.0f %.0f..%.0f near %.2f held %.2f"),
+							*Bones->Value.ToString(), Now.X, Now.Y, Now.Z, FMath::RadiansToDegrees(Joint->GetCurrentTwist()), FMath::RadiansToDegrees(Joint->GetCurrentSwing1()), FMath::RadiansToDegrees(Joint->GetCurrentSwing2()),
+							Pose.X, Pose.Y, Pose.Z, Kept.X, Kept.Y, Kept.Z, Ranges[0].X, Ranges[0].Y, Ranges[1].X, Ranges[1].Y, Ranges[2].X, Ranges[2].Y, Along, End);
+					}
+				}
+			}
+			// Set only when it changed: most frames it is the same (no turn at all, mostly).
+			const FQuat* WasTarget = AppliedArmTargets.Find(Name);
+			if (bOwnTarget && (!WasTarget || !WasTarget->Equals(Offset, 1.e-4f)))
+			{
+				Control->SetControlTargetOrientation(Name, Offset.Rotator(), 0.f, true, false);
+				AppliedArmTargets.Add(Name, Offset);
+			}
+			Ends.Add(End);
+			if (End > Nearest)
+			{
+				Nearest = End;
+				ArmEndBone[Side] = Bones->Value;
+			}
+		}
+		// Sent to the end of where it can go, the arm is tensed as for a joint at its end.
+		if (bHeld && ArmReachEnd[Side] > Nearest)
+		{
+			Nearest = ArmReachEnd[Side];
+			ArmEndBone[Side] = TEXT("reach");
+		}
+		// The second hand on a handle held in both goes where the first hand takes the grip: tensed at its ends it pulled the
+		// handle against the first.
+		if (SecondHand == Side && TwoHandGrip > 0.f)
+		{
+			const float Second = FMath::Lerp(1.f, FMath::Clamp(ArmEndSecondHandShare, 0.f, 1.f), TwoHandGrip);
+			Nearest *= Second;
+			for (float& End : Ends)
+			{
+				End *= Second;
+			}
+		}
+		ArmEnd[Side] = Nearest;
+		// Its own end: held harder and dragged; with any joint of the arm near its end the whole arm tensed, damped more and
+		// able to hold more.
+		const float Tense = FMath::Lerp(static_cast<float>(ArmEndTenseShareMinMax.X), static_cast<float>(ArmEndTenseShareMinMax.Y), Nearest);
+		const float TenseDamping = FMath::Lerp(static_cast<float>(ArmEndTenseDampingShareMinMax.X), static_cast<float>(ArmEndTenseDampingShareMinMax.Y), Nearest);
+		const float TenseMost = FMath::Lerp(static_cast<float>(ArmEndTenseMostShareMinMax.X), static_cast<float>(ArmEndTenseMostShareMinMax.Y), Nearest);
+		for (int32 Index = 0; Index < Arm.Num(); ++Index)
+		{
+			const FName& Name = Arm[Index];
+			const FVector2f Now(Ends[Index], Nearest);
+			const FVector2f* Was = AppliedArmEnds.Find(Name);
+			if (Was && FMath::Abs(Was->X - Now.X) < 0.02f && FMath::Abs(Was->Y - Now.Y) < 0.02f)
+			{
+				continue;
+			}
+			if (!Was && Now.X <= 0.f && Now.Y <= 0.f)
+			{
+				continue;
+			}
+			AppliedArmEnds.Add(Name, Now);
+			const float Own = FMath::Lerp(static_cast<float>(ArmEndStiffShareMinMax.X), static_cast<float>(ArmEndStiffShareMinMax.Y), Now.X);
+			const float Drag = FMath::Max(FMath::Lerp(static_cast<float>(ArmEndDragMinMax.X), static_cast<float>(ArmEndDragMinMax.Y), Now.X),
+				FMath::Lerp(static_cast<float>(ArmEndWholeDragMinMax.X), static_cast<float>(ArmEndWholeDragMinMax.Y), FMath::Min(Now.Y, bHeld ? ArmReachEnd[Side] : 0.f)));
+			Control->SetControlAngularData(Name, Own * Tense, ArmDampingRatio * TenseDamping, Drag, TenseMost, true);
+		}
+	}
+}
+
+float UAedirBodyControlComponent::GetArmMostAcceleration(int32 Side, bool bWrist) const
+{
+	// A muscle of a fixed strength: the stronger the body, the more; out of breath, less; what the hand holds is more to
+	// move, so the arm is turned up more slowly (its load share is how fast against an empty hand, squared for the speed
+	// got in a moment).
+	const float Wanted = bWrist ? CVarAedirWristMostAccel.GetValueOnGameThread() : CVarAedirArmMostAccel.GetValueOnGameThread();
+	const float Most = Wanted >= 0.f ? Wanted : bWrist ? WristMostAcceleration : ArmMostAcceleration;
+	if (Most <= 0.f)
+	{
+		return 0.f;
+	}
+	const AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
+	const UAedirStatsComponent* Stats = Creature ? Creature->Stats.Get() : nullptr;
+	const float Strong = Stats ? FMath::Clamp(Stats->Strength / FMath::Max(ArmStrengthRef, 1.f), static_cast<float>(ArmStrengthShareMinMax.X), static_cast<float>(ArmStrengthShareMinMax.Y)) : 1.f;
+	const float Breath = FMath::Lerp(FMath::Clamp(ArmTiredShare, 0.f, 1.f), 1.f, Stats ? Stats->GetStaminaFraction() : 1.f);
+	const float Load = Side == 0 ? LeftLoadShare : RightLoadShare;
+	const float Carry = Wanted >= 0.f ? 1.f : FMath::Lerp(1.f, FMath::Max(ArmCarryAccelerationShare, 1.f), GetArmCarry(Side));
+	return Most * Carry * Strong * Breath * Load * Load;
+}
+
+float UAedirBodyControlComponent::GetArmCarry(int32 Side) const
+{
+	const int32 Arm = FMath::Clamp(Side, 0, 1);
+	const float OneHand = bArmCarryOneHand && bHandArmed[Arm] ? 1.f : 0.f;
+	return bLimp || bBroken[Arm] ? 0.f : ArmSteady[Arm] * FMath::Lerp(OneHand, bArmCarryTwoHands ? 1.f : 0.f, TwoHandGrip);
+}
+
+void UAedirBodyControlComponent::SetStandHold(float Share)
+{
+	StandHold = FMath::Clamp(Share, 0.f, 1.f);
+	ApplyMultipliers();
+}
+
+void UAedirBodyControlComponent::SetWalkShare(float Share)
+{
+	const float Clamped = FMath::Clamp(Share, 0.f, 1.f);
+	if (FMath::Abs(Clamped - WalkShare) > 0.04f || (Clamped != WalkShare && (Clamped == 0.f || Clamped == 1.f)))
+	{
+		WalkShare = Clamped;
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
+void UAedirBodyControlComponent::SetWaistHold(float Share)
+{
+	const float Clamped = FMath::Clamp(Share, 0.f, 1.f);
+	if (FMath::Abs(Clamped - WaistHold) > 0.01f || (Clamped != WaistHold && Clamped == 1.f))
+	{
+		WaistHold = Clamped;
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
+void UAedirBodyControlComponent::SetNeckHold(float Share)
+{
+	const float Clamped = FMath::Clamp(Share, 0.f, 1.f);
+	if (FMath::Abs(Clamped - NeckHold) > 0.02f || (Clamped != NeckHold && Clamped == 1.f))
+	{
+		NeckHold = Clamped;
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
+void UAedirBodyControlComponent::SetArmsFree(float Left, float Right)
+{
+	const float Shares[2] = { FMath::Clamp(Left, 0.f, 1.f), FMath::Clamp(Right, 0.f, 1.f) };
+	bool bChanged = false;
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		if (FMath::Abs(Shares[Side] - ArmFree[Side]) > 0.04f || (Shares[Side] != ArmFree[Side] && (Shares[Side] == 0.f || Shares[Side] == 1.f)))
+		{
+			ArmFree[Side] = Shares[Side];
+			bChanged = true;
+		}
+	}
+	// With no softness it makes no difference to any muscle.
+	if (bChanged && AppliedSoftness > 0.f)
+	{
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
+void UAedirBodyControlComponent::SetShaken(float Share)
+{
+	const float Clamped = FMath::Clamp(Share, 0.f, 1.f);
+	if (FMath::Abs(Clamped - Shaken) > 0.04f || (Clamped != Shaken && (Clamped == 0.f || Clamped == 1.f)))
+	{
+		Shaken = Clamped;
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
 }
 
 void UAedirBodyControlComponent::SetBlowSoftness(float Share)
@@ -281,6 +743,16 @@ void UAedirBodyControlComponent::SetTwoHandGrip(float Alpha)
 	}
 }
 
+void UAedirBodyControlComponent::SetSecondHand(int32 Side)
+{
+	if (SecondHand != Side)
+	{
+		SecondHand = Side;
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
 void UAedirBodyControlComponent::SetHandsArmed(bool bLeft, bool bRight)
 {
 	if (bHandArmed[0] != bLeft || bHandArmed[1] != bRight)
@@ -290,6 +762,56 @@ void UAedirBodyControlComponent::SetHandsArmed(bool bLeft, bool bRight)
 		AppliedKey = -1.f;
 		ApplyMultipliers();
 	}
+}
+
+void UAedirBodyControlComponent::SetArmReachEnds(float Left, float Right)
+{
+	ArmReachEnd[0] = FMath::Clamp(Left, 0.f, 1.f);
+	ArmReachEnd[1] = FMath::Clamp(Right, 0.f, 1.f);
+}
+
+void UAedirBodyControlComponent::SetArmSteady(float Left, float Right)
+{
+	ArmSteady[0] = FMath::Clamp(Left, 0.f, 1.f);
+	ArmSteady[1] = FMath::Clamp(Right, 0.f, 1.f);
+}
+
+void UAedirBodyControlComponent::SetArmPressing(float Left, float Right)
+{
+	ArmPressing[0] = FMath::Clamp(Left, 0.f, 1.f);
+	ArmPressing[1] = FMath::Clamp(Right, 0.f, 1.f);
+}
+
+float UAedirBodyControlComponent::GetPressedMost(const FName& Name, float Most) const
+{
+	// Pressing on something fixed, a joint pushes with no more than a person's torque there, whatever it carries: reckoned as
+	// how fast it may be turned, a wrist holding a sword had the strength to move the sword that fast, many times a wrist's,
+	// and drove the blade on into a trunk.
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		if (AppliedPressing[Side] <= 0.f || !ArmEndControls[Side].Contains(Name))
+		{
+			continue;
+		}
+		const TPair<FName, FName>* Bones = MuscleBones.Find(Name);
+		const FBodyInstance* Body = Bones && Mesh ? Mesh->GetBodyInstance(Bones->Value) : nullptr;
+		if (!Body || !Body->IsValidBodyInstance())
+		{
+			return Most;
+		}
+		const FString Bone = Bones->Value.ToString();
+		const FVector& Torques = ArmPressTorqueNm;
+		const double Torque = Bone.StartsWith(TEXT("lowerarm")) ? Torques.Y : Bone.StartsWith(TEXT("upperarm")) || Bone.StartsWith(TEXT("clavicle")) ? Torques.X : Torques.Z;
+		const AAedirCreature* Creature = Cast<AAedirCreature>(GetOwner());
+		const UAedirStatsComponent* Stats = Creature ? Creature->Stats.Get() : nullptr;
+		const float Strong = Stats ? FMath::Clamp(Stats->Strength / FMath::Max(ArmStrengthRef, 1.f), static_cast<float>(ArmStrengthShareMinMax.X), static_cast<float>(ArmStrengthShareMinMax.Y)) : 1.f;
+		const float Breath = FMath::Lerp(FMath::Clamp(ArmTiredShare, 0.f, 1.f), 1.f, Stats ? Stats->GetStaminaFraction() : 1.f);
+		// Newton metres in kg cm2 per s2, over the body's own hardness to turn (kg cm2, the weapon in the hand with it).
+		const double Hard = FMath::Max(Body->GetBodyInertiaTensor().GetAbsMax(), 1.0);
+		const float Pressed = static_cast<float>(Torque * 1.0e4 / Hard) * Strong * Breath;
+		return FMath::Lerp(Most, FMath::Min(Most, Pressed), AppliedPressing[Side]);
+	}
+	return Most;
 }
 
 void UAedirBodyControlComponent::SetArmLoads(float Left, float Right)
@@ -454,6 +976,11 @@ void UAedirBodyControlComponent::SetHoldEase(float Share)
 					Control->SetControlUseSkeletalAnimation(Name, true, bFollowSpeed ? 1.f : 0.f, bFollowSpeed ? 1.f : 0.f);
 				}
 			}
+			// A soft body's own shares of the speed are set again over these.
+			for (float& Told : AppliedFollow)
+			{
+				Told = bFollowSpeed ? 1.f : 0.f;
+			}
 		}
 		HoldEase = Clamped;
 		AppliedKey = -1.f;
@@ -500,6 +1027,8 @@ float UAedirBodyControlComponent::GetDeadShareNow() const
 
 void UAedirBodyControlComponent::HoldShapeNow(const TArray<FName>& Names)
 {
+	// Targets set here are not the ones the arm-end hold last set: it sets its own again.
+	AppliedArmTargets.Reset();
 	if (!Control || !Mesh)
 	{
 		return;
@@ -520,6 +1049,8 @@ void UAedirBodyControlComponent::HoldShapeNow(const TArray<FName>& Names)
 
 void UAedirBodyControlComponent::FollowAnimation(const TArray<FName>& Names)
 {
+	// Targets set here are not the ones the arm-end hold last set: it sets its own again.
+	AppliedArmTargets.Reset();
 	if (!Control)
 	{
 		return;
@@ -529,10 +1060,17 @@ void UAedirBodyControlComponent::FollowAnimation(const TArray<FName>& Names)
 		Control->SetControlUseSkeletalAnimation(Name, true);
 		Control->SetControlTargetOrientation(Name, FRotator::ZeroRotator, 0.f, true, false);
 	}
+	// The arms are told all of the pose's speed again.
+	for (int32 Slot = 5; Slot < 9; ++Slot)
+	{
+		AppliedFollow[Slot] = 1.f;
+	}
 }
 
 void UAedirBodyControlComponent::HangBrokenArm(int32 Side)
 {
+	// Targets set here are not the ones the arm-end hold last set: it sets its own again.
+	AppliedArmTargets.Reset();
 	const FName Shoulder = ShoulderControls[Side];
 	const TPair<FName, FName>* Bones = MuscleBones.Find(Shoulder);
 	if (!Control || !Mesh || !Bones)
@@ -584,12 +1122,14 @@ void UAedirBodyControlComponent::HangBrokenArm(int32 Side)
 	Below.Add(Shoulder);
 	for (const FName& Name : Below)
 	{
-		Control->SetControlAngularData(Name, 1.f, ArmDampingRatio * BrokenArmDampingShare, BrokenArmDrag, 0.f, true);
+		Control->SetControlAngularData(Name, 1.f, ArmDampingRatio * BrokenArmDampingShare, BrokenArmDrag, 1.f, true);
 	}
 }
 
 void UAedirBodyControlComponent::HangBelowBreak(int32 Side)
 {
+	// Targets set here are not the ones the arm-end hold last set: it sets its own again.
+	AppliedArmTargets.Reset();
 	const USkinnedAsset* Asset = Mesh ? Mesh->GetSkinnedAsset() : nullptr;
 	if (!Control || !Asset)
 	{
@@ -613,7 +1153,7 @@ void UAedirBodyControlComponent::HangBelowBreak(int32 Side)
 		{
 			Control->SetControlUseSkeletalAnimation(Name, false);
 			Control->SetControlTargetOrientation(Name, (Standing(Joint->Key).GetRotation().Inverse() * Standing(Joint->Value).GetRotation()).Rotator(), 0.f, true, false);
-			Control->SetControlAngularData(Name, 1.f, ArmDampingRatio * BrokenArmDampingShare, BrokenArmDrag, 0.f, true);
+			Control->SetControlAngularData(Name, 1.f, ArmDampingRatio * BrokenArmDampingShare, BrokenArmDrag, 1.f, true);
 		}
 	}
 	for (const FName& Modifier : BrokenModifiers[Side])
@@ -727,7 +1267,7 @@ void UAedirBodyControlComponent::ApplyBrokenArms()
 				FollowAnimation(Arm);
 				for (const FName& Name : Arm)
 				{
-					Control->SetControlAngularData(Name, 1.f, ArmDampingRatio, 0.f, 0.f, true);
+					Control->SetControlAngularData(Name, 1.f, ArmDampingRatio, 0.f, 1.f, true);
 				}
 			}
 			HangBelowBreak(Side);
@@ -753,7 +1293,7 @@ void UAedirBodyControlComponent::ApplyBrokenArms()
 				FollowAnimation(Arm);
 				for (const FName& Name : Arm)
 				{
-					Control->SetControlAngularData(Name, 1.f, ArmDampingRatio, 0.f, 0.f, true);
+					Control->SetControlAngularData(Name, 1.f, ArmDampingRatio, 0.f, 1.f, true);
 				}
 			}
 		}
@@ -776,7 +1316,24 @@ void UAedirBodyControlComponent::SetRising(bool bInRising)
 	if (bRising != bInRising)
 	{
 		bRising = bInRising;
+		// Getting up starts from the ground with the getting-up strengths whole; up, they ease out (EaseRising).
+		RiseShare = bRising ? 1.f : RiseShare;
 		ApplyLegContacts();
+		AppliedKey = -1.f;
+		ApplyMultipliers();
+	}
+}
+
+void UAedirBodyControlComponent::EaseRising(float DeltaTime)
+{
+	if (bRising || RiseShare <= 0.f)
+	{
+		return;
+	}
+	const float Was = RiseShare;
+	RiseShare = FMath::Max(RiseShare - FMath::Max(DeltaTime, 0.f) / FMath::Max(RiseHandOverSeconds, 0.05f), 0.f);
+	if (FMath::Abs(Was - RiseShare) > 0.f && (FMath::FloorToInt(Was * 50.f) != FMath::FloorToInt(RiseShare * 50.f) || RiseShare <= 0.f))
+	{
 		AppliedKey = -1.f;
 		ApplyMultipliers();
 	}
@@ -858,12 +1415,22 @@ void UAedirBodyControlComponent::SetFeetPlanted(bool bLeft, bool bRight)
 
 FVector UAedirBodyControlComponent::GetPoseLocation(FName Bone) const
 {
-	return Control && Mesh ? Control->GetCachedBoneTransform(Mesh, Bone).GetLocation() : FVector::ZeroVector;
+	return GetPoseTransform(Bone).GetLocation();
 }
 
 FTransform UAedirBodyControlComponent::GetPoseTransform(FName Bone) const
 {
-	return Control && Mesh ? Control->GetCachedBoneTransform(Mesh, Bone) : FTransform::Identity;
+	if (!Control || !Mesh)
+	{
+		return FTransform::Identity;
+	}
+	// Right after the controls' copy of the pose is emptied it holds nothing (read, it says so and gives the world's
+	// middle): the body as it lies stands in for the pose until their next step takes it again.
+	if (GFrameCounter <= PoseCacheEmptiedFrame + 1)
+	{
+		return Mesh->GetBoneTransform(Bone);
+	}
+	return Control->GetCachedBoneTransform(Mesh, Bone);
 }
 
 void UAedirBodyControlComponent::RebindHips(UCapsuleComponent* InCapsule)
@@ -905,6 +1472,7 @@ void UAedirBodyControlComponent::Teleported(const FVector& Offset)
 	Mesh->SetAllPhysicsLinearVelocity(FVector::ZeroVector);
 	Mesh->SetAllPhysicsAngularVelocityInRadians(FVector::ZeroVector);
 	Control->SetCachedBoneVelocitiesToZero();
+	PoseCacheEmptiedFrame = GFrameCounter;
 }
 
 void UAedirBodyControlComponent::ApplyMultipliers()
@@ -920,13 +1488,21 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 		+ 16.0 * (Step(Upright) + 64.0 * (Step(LeftArmShare) + 64.0 * (Step(RightArmShare) + 64.0 * (Step(LeftLoadShare) + 64.0 * (Step(RightLoadShare) + 64.0 * Step(DeadNow * 10.f)))))) + 1.0e13 * Step(bLimp ? Hoist : 0.f) + 1.0e15 * Step(bLimp ? DownAwake : 0.f);
 	// A tuning console variable changed counts as a change too.
 	const float Tuning = CVarAedirBodyPosture.GetValueOnGameThread() + 3.f * CVarAedirBodyGravity.GetValueOnGameThread() + 7.f * CVarAedirBodyFoot.GetValueOnGameThread()
-		+ 13.f * CVarAedirBodyHips.GetValueOnGameThread() + 17.f * CVarAedirBodyRise.GetValueOnGameThread() + 19.f * CVarAedirBodySpine.GetValueOnGameThread();
-	if (Key == AppliedKey && Tuning == AppliedTuning)
+		+ 11.f * CVarAedirHeadPosture.GetValueOnGameThread() + 13.f * CVarAedirBodyHips.GetValueOnGameThread() + 17.f * CVarAedirBodyRise.GetValueOnGameThread() + 19.f * CVarAedirBodySpine.GetValueOnGameThread() + 23.f * CVarAedirCollarDamping.GetValueOnGameThread() + 29.f * CVarAedirUpperArmDamping.GetValueOnGameThread() + 31.f * CVarAedirBodySoftness.GetValueOnGameThread()
+		+ 37.f * CVarAedirCollarHz.GetValueOnGameThread() + 41.f * CVarAedirUpperArmHz.GetValueOnGameThread() + 43.f * CVarAedirForearmHz.GetValueOnGameThread() + 47.f * FMath::RoundToFloat(ArmSteady[0] * 8.f) + 53.f * FMath::RoundToFloat(ArmSteady[1] * 8.f) + (bArmCarryOneHand ? 1009.f : 0.f) + (bArmCarryTwoHands ? 2003.f : 0.f);
+	// The hold the balance leaves, in steps of a hundredth.
+	const float HoldStep = FMath::RoundToFloat(StandHold * 100.f) / 100.f;
+	// How far each arm presses on something fixed, in steps of a twentieth.
+	const float PressStep[2] = { bLimp ? 0.f : FMath::RoundToFloat(ArmPressing[0] * 20.f) / 20.f, bLimp ? 0.f : FMath::RoundToFloat(ArmPressing[1] * 20.f) / 20.f };
+	if (Key == AppliedKey && Tuning == AppliedTuning && HoldStep == AppliedStandHold && PressStep[0] == AppliedPressing[0] && PressStep[1] == AppliedPressing[1])
 	{
 		return;
 	}
 	AppliedKey = Key;
 	AppliedTuning = Tuning;
+	AppliedStandHold = HoldStep;
+	AppliedPressing[0] = PressStep[0];
+	AppliedPressing[1] = PressStep[1];
 	const float SpineHz = CVarAedirBodySpine.GetValueOnGameThread() >= 0.f ? CVarAedirBodySpine.GetValueOnGameThread() : SpineStrength;
 
 	// A dead body keeps less of its muscles than a living one that is down.
@@ -948,27 +1524,35 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	// Just hauled up, the legs come from a little of their strength to all of it: started at what lifted the body, they
 	// straightened from the crouch it ended in at once and threw the hips up a fifth of a metre in two frames.
 	const float LegBody = bLimp ? FMath::Lerp(LegLimp, HoistLegShare, Hauled) : FMath::Lerp(SettleLegStartShare, Standing, HoldEase);
-	const auto Apply = [this](const TArray<FName>& Names, float AngularHz, float LinearHz)
+	const auto Apply = [this](const TArray<FName>& Names, float AngularHz, float LinearHz, float MostTurn = 1.f, float DampingShare = 1.f)
 	{
 		FPhysicsControlMultiplier Multiplier;
 		Multiplier.AngularStrengthMultiplier = AngularHz;
 		Multiplier.LinearStrengthMultiplier = FVector(LinearHz);
+		Multiplier.MaxTorqueMultiplier = MostTurn;
+		Multiplier.AngularDampingRatioMultiplier = DampingShare;
 		for (const FName& Name : Names)
 		{
+			Multiplier.MaxTorqueMultiplier = AppliedPressing[0] > 0.f || AppliedPressing[1] > 0.f ? GetPressedMost(Name, MostTurn) : MostTurn;
 			Control->SetControlMultiplier(Name, Multiplier, true);
 		}
 	};
 	// Getting up the trunk, the head and the arms give more.
 	// A blow just now slackens the trunk, the head and the arms for a moment, and the trunk and head always give a little.
 	const float Blow = bLimp ? 1.f : 1.f - BlowSoftness;
-	const float Soft = (bRising && !bLimp ? RisingMuscleShare : 1.f) * Blow;
+	const float Soft = (bLimp ? 1.f : FMath::Lerp(1.f, RisingMuscleShare, RiseShare)) * Blow;
 	const float Trunk = Soft * (bLimp ? 1.f : TrunkMuscleShare);
 	// The part struck goes slacker still for a moment.
 	const auto PartSoft = [&](int32 Part) { return bLimp ? 1.f : 1.f - PartBlowSoftness[Part]; };
-	Apply(SpineControls, SpineHz * Body * Trunk * PartSoft(0), 0.f);
-	Apply(HeadControls, HeadStrength * (bLimp ? FMath::Lerp(Limp, HoistHeadShare, Hauled) : FMath::Lerp(HoistHeadShare, Standing, HoldEase)) * Trunk * PartSoft(1), 0.f);
-	Apply(LeftLegControls, LegStrength * LegBody, 0.f);
-	Apply(RightLegControls, LegStrength * LegBody, 0.f);
+	// On its feet the body is as soft as asked; down, or getting up, its muscles are as they were.
+	const float Softness = bLimp ? 0.f : FMath::Clamp(CVarAedirBodySoftness.GetValueOnGameThread(), 0.f, 1.f) * (1.f - RiseShare);
+	AppliedSoftness = Softness;
+	const auto SoftHz = [](const FAedirSoftPart& Part, float Share) { return FMath::Pow(FMath::Max(Part.StrengthShare, 0.05f), Share); };
+	const auto SoftDamping = [](const FAedirSoftPart& Part, float Share, float Own) { return FMath::Lerp(1.f, Part.DampingRatio / FMath::Max(Own, 0.05f), Share); };
+	Apply(SpineControls, SpineHz * Body * Trunk * PartSoft(0) * (bLimp ? 1.f : WaistHold) * SoftHz(SoftSpine, Softness), 0.f, 1.f, SoftDamping(SoftSpine, Softness, DampingRatio));
+	Apply(HeadControls, HeadStrength * (bLimp ? FMath::Lerp(Limp, HoistHeadShare, Hauled) : FMath::Lerp(HoistHeadShare, Standing, HoldEase)) * Trunk * PartSoft(1) * (bLimp ? 1.f : NeckHold) * SoftHz(SoftNeck, Softness), 0.f, 1.f, SoftDamping(SoftNeck, Softness, DampingRatio));
+	Apply(LeftLegControls, LegStrength * LegBody * SoftHz(SoftLegs, Softness), 0.f, 1.f, SoftDamping(SoftLegs, Softness, DampingRatio));
+	Apply(RightLegControls, LegStrength * LegBody * SoftHz(SoftLegs, Softness), 0.f, 1.f, SoftDamping(SoftLegs, Softness, DampingRatio));
 	// A broken leg is weak only from the break down, down on the ground as well as standing: there, as strong as the other, a
 	// broken knee straightened and threw the body along.
 	for (int32 Limb = 2; Limb < 4; ++Limb)
@@ -984,58 +1568,164 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	const float LeftArmHz = ArmHz * (bLimp ? LimpArm[0] : bBroken[0] ? LimpShare : FMath::Lerp(0.3f, 1.f, LeftArmShare) * LeftLoadShare) * (bArmBoost[0] ? ArmFreeBoost : 1.f) * (PunchArm == 0 && !bLimp ? PunchArmBoost : bLimp ? 1.f : FMath::Lerp(1.f, SwingArmBoost, SwingArm[0]));
 	const float RightArmHz = ArmHz * (bLimp ? LimpArm[1] : bBroken[1] ? LimpShare : FMath::Lerp(0.3f, 1.f, RightArmShare) * RightLoadShare) * (bArmBoost[1] ? ArmFreeBoost : 1.f) * (PunchArm == 1 && !bLimp ? PunchArmBoost : bLimp ? 1.f : FMath::Lerp(1.f, SwingArmBoost, SwingArm[1]));
 	// The arms keep most of their muscle through a blow.
-	const float ArmSoft = (bRising && !bLimp ? RisingMuscleShare : 1.f) * (bLimp ? 1.f : 1.f - BlowSoftness * FMath::Clamp(BlowArmSlackShare, 0.f, 1.f));
-	Apply(LeftArmControls, LeftArmHz * ArmSoft * PartSoft(2), 0.f);
-	Apply(RightArmControls, RightArmHz * ArmSoft * PartSoft(3), 0.f);
+	const float ArmSoft = (bLimp ? 1.f : FMath::Lerp(1.f, RisingMuscleShare, RiseShare)) * (bLimp ? 1.f : 1.f - BlowSoftness * FMath::Clamp(BlowArmSlackShare, 0.f, 1.f));
+	// However stiff, an arm is turned no faster up than its strength can: an unbounded bound is one no body reaches.
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		AppliedArmMost[Side] = GetArmMostAcceleration(Side);
+		AppliedWristMost[Side] = GetArmMostAcceleration(Side, true);
+	}
+	// A blade held is part of its hand's body: swept along its way, so that at a swing's speed it meets another blade instead
+	// of passing it between two frames.
+	const bool bSwept = CVarAedirHandsSwept.GetValueOnGameThread() >= 0 ? CVarAedirHandsSwept.GetValueOnGameThread() != 0 : bHandsSweptAlong;
+	if (USkeletalMeshComponent* Swept = Mesh.Get())
+	{
+		for (const TCHAR* Bone : { TEXT("hand_l"), TEXT("hand_r") })
+		{
+			if (FBodyInstance* Hand = Swept->GetBodyInstance(FName(Bone)); Hand && Hand->bUseCCD != bSwept)
+			{
+				Hand->SetUseCCD(bSwept);
+			}
+		}
+	}
+	const float ArmMost[2] = { AppliedArmMost[0] > 0.f ? AppliedArmMost[0] : 1.0e9f, AppliedArmMost[1] > 0.f ? AppliedArmMost[1] : 1.0e9f };
+	const float WristMost[2] = { AppliedWristMost[0] > 0.f ? AppliedWristMost[0] : 1.0e9f, AppliedWristMost[1] > 0.f ? AppliedWristMost[1] : 1.0e9f };
+	// Up in the fight stance the arm pulls for all it carries (ArmCarryHzShares).
+	const auto CarryHz = [&](int32 Side, const TAutoConsoleVariable<float>& Dev, double Own)
+	{
+		const float Asked = Dev.GetValueOnGameThread();
+		return bLimp || bBroken[Side] ? 1.f : FMath::Lerp(1.f, FMath::Max(Asked >= 0.f ? Asked : static_cast<float>(Own), 0.1f), Asked >= 0.f ? ArmSteady[Side] : GetArmCarry(Side));
+	};
+	Apply(LeftArmControls, LeftArmHz * ArmSoft * PartSoft(2) * CarryHz(0, CVarAedirForearmHz, ArmCarryHzShares.Z), 0.f, ArmMost[0]);
+	Apply(RightArmControls, RightArmHz * ArmSoft * PartSoft(3) * CarryHz(1, CVarAedirForearmHz, ArmCarryHzShares.Z), 0.f, ArmMost[1]);
+	// How far the softness reaches each arm: not at all while it is told to do anything.
+	const float ArmLoose[2] = { bBroken[0] ? 0.f : Softness * ArmFree[0], bBroken[1] ? 0.f : Softness * ArmFree[1] };
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		if (ArmLoose[Side] > 0.f)
+		{
+			Apply(Side == 0 ? LeftArmControls : RightArmControls, (Side == 0 ? LeftArmHz * PartSoft(2) : RightArmHz * PartSoft(3)) * ArmSoft * SoftHz(SoftFreeArm, ArmLoose[Side]), 0.f, ArmMost[Side], SoftDamping(SoftFreeArm, ArmLoose[Side], ArmDampingRatio));
+		}
+	}
+	// The collarbone and the upper arm are damped for all they carry, not only for their own weight (ArmCarryDampingShares).
+	if (!bLimp)
+	{
+		const float CollarDamping = CVarAedirCollarDamping.GetValueOnGameThread() >= 0.f ? CVarAedirCollarDamping.GetValueOnGameThread() : static_cast<float>(ArmCarryDampingShares.X);
+		const float UpperDamping = CVarAedirUpperArmDamping.GetValueOnGameThread() >= 0.f ? CVarAedirUpperArmDamping.GetValueOnGameThread() : static_cast<float>(ArmCarryDampingShares.Y);
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const float Hz = (Side == 0 ? LeftArmHz * PartSoft(2) : RightArmHz * PartSoft(3)) * ArmSoft;
+			if (!CollarControls[Side].IsNone())
+			{
+				Apply({ CollarControls[Side] }, Hz * CarryHz(Side, CVarAedirCollarHz, ArmCarryHzShares.X) * SoftHz(SoftCollar, ArmLoose[Side]), 0.f, ArmMost[Side], FMath::Max(CollarDamping, 0.1f) * SoftDamping(SoftCollar, ArmLoose[Side], ArmDampingRatio));
+			}
+			if (!ShoulderControls[Side].IsNone())
+			{
+				Apply({ ShoulderControls[Side] }, Hz * CarryHz(Side, CVarAedirUpperArmHz, ArmCarryHzShares.Y) * SoftHz(SoftFreeArm, ArmLoose[Side]), 0.f, ArmMost[Side], FMath::Max(UpperDamping, 0.1f) * SoftDamping(SoftFreeArm, ArmLoose[Side], ArmDampingRatio));
+			}
+		}
+	}
 	// A broken arm's shoulder still holds it hanging.
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		if (bBroken[Side] && !bLimp && !ShoulderControls[Side].IsNone())
 		{
-			Apply({ ShoulderControls[Side] }, ArmHz * BrokenShoulderShare, 0.f);
+			Apply({ ShoulderControls[Side] }, ArmHz * BrokenShoulderShare, 0.f, ArmMost[Side]);
 		}
 	}
 	// The wrists are looser than the arm above them, less so with both hands on one thing.
 	// A hand on a weapon braces its wrist.
-	const float WristOf[2] = { FMath::Lerp(bHandArmed[0] ? ArmedWristShare : WristShare, TwoHandWristShare, TwoHandGrip), FMath::Lerp(bHandArmed[1] ? ArmedWristShare : WristShare, TwoHandWristShare, TwoHandGrip) };
+	const float SecondWrist = CVarAedirSecondWristShare.GetValueOnGameThread() >= 0.f ? CVarAedirSecondWristShare.GetValueOnGameThread() : TwoHandSecondWristShare;
+	const float WristOf[2] = { FMath::Lerp(bHandArmed[0] ? ArmedWristShare : WristShare, SecondHand == 0 ? SecondWrist : TwoHandWristShare, TwoHandGrip), FMath::Lerp(bHandArmed[1] ? ArmedWristShare : WristShare, SecondHand == 1 ? SecondWrist : TwoHandWristShare, TwoHandGrip) };
 	// Down or dead, the elbows and the wrists go slacker still than the rest of the arm.
 	const float LimpForearm = FMath::Lerp(LimpForearmShare, 1.f, ArmAwake);
 	const float Slack[2] = { bBroken[0] ? LimpForearmShare : bLimp ? LimpForearm : 1.f, bBroken[1] ? LimpForearmShare : bLimp ? LimpForearm : 1.f };
-	Apply(LeftHandControls, LeftArmHz * WristOf[0] * Slack[0], 0.f);
-	Apply(RightHandControls, RightArmHz * WristOf[1] * Slack[1], 0.f);
+	Apply(LeftHandControls, LeftArmHz * WristOf[0] * Slack[0] * SoftHz(SoftFreeArm, ArmLoose[0]), 0.f, WristMost[0], SoftDamping(SoftFreeArm, ArmLoose[0], ArmDampingRatio));
+	Apply(RightHandControls, RightArmHz * WristOf[1] * Slack[1] * SoftHz(SoftFreeArm, ArmLoose[1]), 0.f, WristMost[1], SoftDamping(SoftFreeArm, ArmLoose[1], ArmDampingRatio));
+	// What each part is told of the pose's own speed: told all of it, no muscle lags however soft it is.
+	{
+		// Just stood up, until the hold is whole, no part is told any (SetHoldEase).
+		const float Whole = HoldEase >= 1.f ? 1.f : 0.f;
+		const auto Follow = [&](int32 Slot, const TArray<FName>& Names, const FAedirSoftPart& Part, float Share)
+		{
+			const float Told = Whole * FMath::Lerp(1.f, FMath::Clamp(Part.FollowSpeedShare, 0.f, 1.f), Share);
+			if (FMath::Abs(Told - AppliedFollow[Slot]) <= 0.02f && !(Told != AppliedFollow[Slot] && (Told == 0.f || Told == 1.f)))
+			{
+				return;
+			}
+			AppliedFollow[Slot] = Told;
+			for (const FName& Name : Names)
+			{
+				FPhysicsControlData Data;
+				if (Control->GetControlData(Name, Data) && Data.bUseSkeletalAnimation)
+				{
+					Control->SetControlUseSkeletalAnimation(Name, true, Told, Told);
+				}
+			}
+		};
+		Follow(0, SpineControls, SoftSpine, Softness);
+		Follow(1, PostureControls, SoftPosture, Softness);
+		Follow(2, HeadControls, SoftNeck, Softness);
+		Follow(3, HeadPostureControls, SoftHeadPosture, Softness);
+		Follow(4, LegControls, SoftLegs, Softness);
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			TArray<FName> Arm = Side == 0 ? LeftArmControls : RightArmControls;
+			Arm.Append(Side == 0 ? LeftHandControls : RightHandControls);
+			Arm.Remove(CollarControls[Side]);
+			Follow(5 + Side * 2, { CollarControls[Side] }, SoftCollar, ArmLoose[Side]);
+			Follow(6 + Side * 2, Arm, SoftFreeArm, ArmLoose[Side]);
+		}
+	}
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		if (bLimp || bBroken[Side])
 		{
-			Apply(ForearmControls[Side], (Side == 0 ? LeftArmHz : RightArmHz) * ArmSoft * Slack[Side], 0.f);
+			Apply(ForearmControls[Side], (Side == 0 ? LeftArmHz : RightArmHz) * ArmSoft * Slack[Side], 0.f, ArmMost[Side]);
 		}
 		// Broken further out, what hangs from the break is as slack as a limp forearm; the rest of the arm keeps its strength.
 		else if (BreakLevel[Side] > 0)
 		{
-			Apply(BrokenControls[Side], ArmHz * LimpShare * LimpForearmShare * ArmSoft, 0.f);
+			Apply(BrokenControls[Side], ArmHz * LimpShare * LimpForearmShare * ArmSoft, 0.f, ArmMost[Side]);
+		}
+		// The second hand's forearm turns with the handle the first hand turns, rather than holding the hand to its own.
+		else if (SecondHand == Side && TwoHandGrip > 0.f)
+		{
+			const float SecondForearm = CVarAedirSecondForearmShare.GetValueOnGameThread() >= 0.f ? CVarAedirSecondForearmShare.GetValueOnGameThread() : TwoHandSecondForearmShare;
+			Apply(ForearmControls[Side], (Side == 0 ? LeftArmHz * PartSoft(2) : RightArmHz * PartSoft(3)) * ArmSoft * CarryHz(Side, CVarAedirForearmHz, ArmCarryHzShares.Z) * FMath::Lerp(1.f, SecondForearm, TwoHandGrip), 0.f, ArmMost[Side]);
 		}
 	}
 	// Down, the hips are free; carried, the pose places them and the control rests.
 	const bool bHold = !bLimp && !bHipsCarried;
-	const float Hips = CVarAedirBodyHips.GetValueOnGameThread() >= 0.f ? CVarAedirBodyHips.GetValueOnGameThread() : HipLinearStrength;
+	const float Hips = CVarAedirBodyHips.GetValueOnGameThread() >= 0.f ? CVarAedirBodyHips.GetValueOnGameThread() : FMath::Lerp(HipLinearStrength, HipWalkLinearStrength, WalkShare);
 	// Rising, the hips are lifted along the moves by the muscles, as hard as the body has it in it, never carried.
 	const float Rise = CVarAedirBodyRise.GetValueOnGameThread() >= 0.f ? CVarAedirBodyRise.GetValueOnGameThread() : RiseHipShare;
-	const float HipShare = bRising ? Rise * Body : Body;
+	const float HipShare = FMath::Lerp(1.f, Rise, RiseShare) * Body * HoldStep;
 	const float HipHold = FMath::Lerp(SettleHipStartShare, 1.f, HoldEase);
 	Apply({ HipControl }, bHold ? HipAngularStrength * HipShare * HipHold : 0.f, bHold ? Hips * HipShare * HipHold : 0.f);
 	Control->SetControlEnabled(HipControl, bHold);
 
 	// The trunk is kept upright as a whole, and standing it carries only part of its weight.
 	const float Posture = CVarAedirBodyPosture.GetValueOnGameThread() >= 0.f ? CVarAedirBodyPosture.GetValueOnGameThread() : PostureStrength;
-	Apply(PostureControls, bLimp ? 0.f : Posture * Body * Soft, 0.f);
+	Apply(PostureControls, bLimp ? 0.f : Posture * Body * Soft * HoldStep * SoftHz(SoftPosture, Softness), 0.f, 1.f, SoftDamping(SoftPosture, Softness, DampingRatio));
 	for (const FName& Name : PostureControls)
 	{
 		Control->SetControlEnabled(Name, !bLimp && Posture > 0.f);
 	}
+	// The neck and the head get their own share of it.
+	const float HeadPosture = Posture * FMath::Max(CVarAedirHeadPosture.GetValueOnGameThread() >= 0.f ? CVarAedirHeadPosture.GetValueOnGameThread() : HeadPostureShare, 0.f)
+		* FMath::Lerp(1.f, FMath::Clamp(HeadPostureShakenShare, 0.f, 1.f), FMath::Max(Shaken, BlowSoftness));
+	Apply(HeadPostureControls, bLimp ? 0.f : HeadPosture * Body * Soft * HoldStep * SoftHz(SoftHeadPosture, Softness), 0.f, 1.f, SoftDamping(SoftHeadPosture, Softness, DampingRatio));
+	for (const FName& Name : HeadPostureControls)
+	{
+		Control->SetControlEnabled(Name, !bLimp && HeadPosture > 0.f);
+	}
 	const float Foot = CVarAedirBodyFoot.GetValueOnGameThread() >= 0.f ? CVarAedirBodyFoot.GetValueOnGameThread() : FootStrength;
 	// Hauled up with its feet on the ground, they are held there from the start.
 	const float FootHold = FMath::Lerp(SettleFootStartShare, 1.f, HoldEase);
-	Apply(FootControls, bLimp ? 0.f : Foot * Body * FootHold, bLimp ? 0.f : Foot * Body * FootHold);
+	// The feet's turn in the world goes with the hold: only the ground under a foot holds the weight over it.
+	const float FootTurn = FMath::Lerp(FMath::Clamp(StandHoldFootTurnKeepShare, 0.f, 1.f), 1.f, HoldStep);
+	Apply(FootControls, bLimp ? 0.f : Foot * Body * FootHold * FootTurn, bLimp ? 0.f : Foot * Body * FootHold);
 	// A kicking foot is thrown along its arc by the whole leg, much harder than a step sets a foot down.
 	if (!bLimp && KickLeg >= 0)
 	{
@@ -1048,7 +1738,8 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	const float Weight = CVarAedirBodyGravity.GetValueOnGameThread() >= 0.f ? CVarAedirBodyGravity.GetValueOnGameThread() : StandingGravity;
 	// The feet carry part of the weight only while they stand on something; in the air it all falls alike.
 	// Getting up the body has the weight of a body lying down to lift: the muscles bring up all of it, not a lightened one.
-	const float Carried = bRising ? FMath::Lerp(1.f, Weight, Upright * (1.f - RisingWeightShare)) : FMath::Lerp(1.f, Weight, Upright);
+	// Just up, the feet take the weight off as the hold comes in (HoldEase), not all at once.
+	const float Carried = FMath::Lerp(1.f, Weight, Upright * HoldEase * (1.f - RisingWeightShare * RiseShare));
 	Control->SetBodyModifiersInSetGravityMultiplier(TEXT("Body"), bLimp || bAirborne ? 1.f : Carried);
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
@@ -1105,4 +1796,72 @@ void UAedirBodyControlComponent::SetWholePosed(bool bPosed)
 	// A broken arm still hangs loose.
 	bArmLoose[0] = bArmLoose[1] = false;
 	ApplyBrokenArms();
+}
+
+bool UAedirBodyControlComponent::GetUngroundedHoldMoment(const FVector& GroundPoint, FVector& OutMoment, FVector* OutHipLinearMoment) const
+{
+	OutMoment = FVector::ZeroVector;
+	if (OutHipLinearMoment)
+	{
+		*OutHipLinearMoment = FVector::ZeroVector;
+	}
+	const UAedirPhysicsControl* Forces = Cast<UAedirPhysicsControl>(Control.Get());
+	if (!Forces || !Mesh)
+	{
+		return false;
+	}
+	bool bAny = false;
+	const auto Add = [&](FName Name, FName Bone)
+	{
+		FVector Force;
+		FVector Torque;
+		if (Name.IsNone() || !Forces->GetControlForce(Name, Force, Torque))
+		{
+			return;
+		}
+		const FBodyInstance* Body = Mesh->GetBodyInstance(Bone);
+		const FVector At = Body ? Body->GetCOMPosition() : Mesh->GetBoneLocation(Bone);
+		// The level part of the force only: what a hold bears up of the weight is not a turn the feet would have to give.
+		const FVector Linear = FVector::CrossProduct(At - GroundPoint, FVector(Force.X, Force.Y, 0.0));
+		OutMoment += Linear + Torque;
+		if (OutHipLinearMoment && Name == HipControl)
+		{
+			*OutHipLinearMoment += Linear;
+		}
+		bAny = true;
+	};
+	Add(HipControl, TEXT("pelvis"));
+	for (const FName& Name : PostureControls)
+	{
+		Add(Name, TEXT("spine_03"));
+	}
+	for (const FName& Name : HeadPostureControls)
+	{
+		Add(Name, TEXT("head"));
+	}
+	return bAny;
+}
+
+bool UAedirBodyControlComponent::GetFootHoldTorque(FVector& OutTorque, FVector& OutForce) const
+{
+	OutTorque = FVector::ZeroVector;
+	OutForce = FVector::ZeroVector;
+	const UAedirPhysicsControl* Forces = Cast<UAedirPhysicsControl>(Control.Get());
+	if (!Forces)
+	{
+		return false;
+	}
+	bool bAny = false;
+	for (const FName& Name : FootControls)
+	{
+		FVector Force;
+		FVector Torque;
+		if (Forces->GetControlForce(Name, Force, Torque))
+		{
+			OutTorque += Torque;
+			OutForce += Force;
+			bAny = true;
+		}
+	}
+	return bAny;
 }

@@ -71,6 +71,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Stats", meta=(ClampMin="0", ClampMax="1"))
 	float KnockHealthFloor = 0.1f;
 
+	// Blows of a weapon, a crushed bone or a fall take the health no lower than this share of all of it: what more they
+	// would take goes at the blood. Only the head can be knocked senseless; a body is put out by blood loss, never by a
+	// blow to the trunk or a limb.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Stats", meta=(ClampMin="0", ClampMax="1"))
+	float BlowHealthFloor = 0.1f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Stats", meta=(ClampMin="0", ClampMax="1"))
 	float HealthWakeShare = 0.25f;
 
@@ -117,6 +123,21 @@ public:
 	bool bKnockedOut = false;
 
 	void LoseConsciousness(float Amount);
+
+	// The senses come back ConsciousnessBackAfterSeconds after the last blow or choke, ConsciousnessRegenPerSecond points a
+	// second, ConsciousnessOutRegenPerSecond while senseless; one senseless wakes once ConsciousnessWakeAt are back, and
+	// one knocked out by a blow to the head wakes with that many.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Stats", meta=(ClampMin="0", Units="s"))
+	float ConsciousnessBackAfterSeconds = 3.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Stats", meta=(ClampMin="0"))
+	float ConsciousnessRegenPerSecond = 9.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Stats", meta=(ClampMin="0"))
+	float ConsciousnessOutRegenPerSecond = 6.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Stats", meta=(ClampMin="0", ClampMax="100"))
+	float ConsciousnessWakeAt = 35.f;
 
 	// One blow to the head that takes at least the least of KnockoutHeadShareMinMax of the full health knocks a body that
 	// lives through it senseless, for the least of KnockoutSecondsMinMax at that share up to the most at the most of it,
@@ -217,6 +238,8 @@ public:
 	float GetHunger() const { return Hunger; }
 	float GetThirst() const { return Thirst; }
 	void SetNeeds(float NewHunger, float NewThirst);
+	// How much hunger and thirst fall in a second at rest, standing still (points of 100).
+	static void GetRestNeedLossPerSecond(float& OutHunger, float& OutThirst);
 	// How much the lack of food or water tells on the body: 0 fine, 1 starved or parched.
 	// Athletics make for more energy and bring it back faster, from 0 at the start to 1 at the top.
 	float GetAthleticsShare() const;
@@ -302,8 +325,10 @@ public:
 	UFUNCTION(BlueprintPure, Category="Aedir|Stats")
 	float GetSpeedMultiplier() const;
 
-	// Thickness of trunk and limbs from strength, 1 for a plain body.
+	// Thickness of trunk and limbs from strength, 1 for a plain body. 1 while the body's own shape follows strength
+	// (bBulkFromShape: the body mesh carries the strength morph, thin to strong), so the bones are not thickened twice.
 	float GetBulkScale() const;
+	bool bBulkFromShape = false;
 
 	UFUNCTION(BlueprintPure, Category="Aedir|Stats")
 	float GetJumpHeightMultiplier() const;
@@ -322,6 +347,8 @@ public:
 	void ApplySavedState(float InHealth, float InMaxHealth, float InMana, float InMaxMana, float InStamina, float InMaxStamina, float InStrength, float InAthletism, const TArray<float>& InSkills, float InBlood = 100.f);
 
 private:
+	// The offscreen world keeps and gives back every value of a body it makes a record of.
+	friend struct FAedirOffscreenBody;
 	// Seconds since the senses were last knocked or choked.
 	float ConsciousnessQuietSeconds = 100.f;
 	float KnockoutSecondsLeft = 0.f;

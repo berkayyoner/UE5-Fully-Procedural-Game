@@ -19,8 +19,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Game")
 	bool bShowCharacterCreationOnStart = false;
 
+	virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
 	virtual void PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage) override;
 	virtual void HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer) override;
 	virtual void Logout(AController* Exiting) override;
 	virtual void StartPlay() override;
+
+private:
+	// Set when the editor's Play started here and the title screen comes first: no one is spawned and the world is not filled.
+	bool bLeavingForTitleScreen = false;
 };

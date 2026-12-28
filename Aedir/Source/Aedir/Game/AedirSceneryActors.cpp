@@ -217,7 +217,7 @@ void AAedirFlame::Tick(float DeltaSeconds)
 		const FQuat Turn = FRotator(0.f, Index * 180.f / SceneryTongues + 8.f * FMath::Sin(Phase * 1.3f + Index), 90.f).Quaternion();
 		const FVector Middle = Tilt.RotateVector(FVector(0.f, 0.f, Height * 0.5f));
 		LeanSum += Middle;
-		Tongues->UpdateInstanceTransform(Index, FTransform(Tilt * Turn, Middle, FVector(Width / ActorsPlaneCm, 1.f, Height / ActorsPlaneCm)), false, Index == Tongues->GetInstanceCount() - 1, true);
+		Tongues->UpdateInstanceTransform(Index, FTransform(Tilt * Turn, Middle, FVector(Width / ActorsPlaneCm, 1.f, Height / ActorsPlaneCm)), false, false, true);
 	}
 
 	// The light sits in the middle of the flames and goes where they go: downwind as they lean, and about as they flicker.
@@ -297,6 +297,7 @@ void AAedirWaterfall::Configure(const FVector& Top, const FVector& Bottom, float
 		Sheet->SetWorldLocation((Top + Bottom) * 0.5);
 		Sheet->SetWorldScale3D(FVector(Fall.Size() / ActorsPlaneCm, Width / ActorsPlaneCm, 1.f));
 	}
+	Spray = ActorsLoad<UNiagaraSystem>(ScenerySprayPath);
 	if (USoundWave* Sound = ActorsLoad<USoundWave>(SceneryWaterSoundPath))
 	{
 		Sound->bLooping = true;
@@ -318,9 +319,10 @@ void AAedirWaterfall::Tick(float DeltaSeconds)
 	}
 	// Where the water lands it bursts up again and again along the width of the fall.
 	NextSpray = FMath::FRandRange(0.08f, 0.2f);
-	if (UNiagaraSystem* Spray = ActorsLoad<UNiagaraSystem>(ScenerySprayPath))
+	if (Spray)
 	{
+		// Each burst borrows a spray from the pool and hands it back when it has played, instead of making a new one.
 		const FVector Where = Landing + Across * FMath::FRandRange(-0.45f, 0.45f) * Width;
-		UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, Spray, Where, FRotator::ZeroRotator, FVector(FMath::FRandRange(0.5f, 0.9f)));
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, Spray, Where, FRotator::ZeroRotator, FVector(FMath::FRandRange(0.5f, 0.9f)), true, true, ENCPoolMethod::AutoRelease);
 	}
 }

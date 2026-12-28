@@ -1,6 +1,8 @@
 ﻿#include "Game/AedirWorldDirector.h"
 #include "Game/AedirClasses.h"
 #include "Game/AedirSceneryActors.h"
+#include "Game/AedirWorldDresser.h"
+#include "Game/AedirWorldPlanSettings.h"
 
 #include "Engine/CollisionProfile.h"
 
@@ -16,6 +18,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerStart.h"
 #include "Items/AedirCatalogItem.h"
+#include "Items/AedirItemCatalog.h"
 #include "Items/AedirInteractionComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "Npc/AedirNpc.h"
@@ -557,6 +560,88 @@ bool AedirWorldDirector::GetWaterSurface(const UWorld* World, const FVector& Poi
 	return Point.Z < OutZ + 30.f;
 }
 
+namespace
+{
+	// The demo armoury beside the player's start: how far to the side and behind it each group begins, the gap between
+	// items in a row and between rows, how many to a row, and how high over the ground they are let drop.
+	constexpr float DemoArmourySideCm = 260.f;
+	constexpr float DemoArmouryBackCm = -150.f;
+	constexpr float DemoArmouryWeaponGapCm = 45.f;
+	constexpr float DemoArmouryPieceGapCm = 105.f;
+	constexpr float DemoArmouryRowGapCm = 115.f;
+	constexpr int32 DemoArmouryWeaponsPerRow = 10;
+	constexpr int32 DemoArmouryPiecesPerRow = 6;
+	constexpr float DemoArmouryDropCm = 25.f;
+	// Spots on anything standing higher than this over the start's ground (a table, a rock) are passed over.
+	constexpr float DemoArmouryHighestCm = 35.f;
+}
+
+void AedirWorldDirector::LayOutDemoArmoury(UWorld* World)
+{
+	if (!World || !World->IsGameWorld() || World->GetNetMode() == NM_Client || World->GetMapName().Find(DirectorNatureMap) == INDEX_NONE)
+	{
+		return;
+	}
+	FVector Start = FVector::ZeroVector;
+	FRotator Facing = FRotator::ZeroRotator;
+	for (TActorIterator<APlayerStart> It(World); It; ++It)
+	{
+		Start = It->GetActorLocation();
+		Facing = It->GetActorRotation();
+		break;
+	}
+	FVector Center;
+	DirectorGroundUnder(World, Start - FVector(0.f, 0.f, 50.f), Center);
+	const FRotator Flat(0.f, Facing.Yaw, 0.f);
+
+	TArray<FName> Weapons;
+	TArray<FName> Clothes;
+	TArray<FName> Armour;
+	for (const FAedirItemDef& Def : UAedirItemCatalog::GetAll())
+	{
+		if (Def.ItemClass == EAedirItemClass::Weapon)
+		{
+			Weapons.Add(Def.Id);
+		}
+		else if (Def.ItemClass == EAedirItemClass::Armor)
+		{
+			(Def.ArmorMaterial == EAedirArmorMaterial::Soft ? Clothes : Armour).Add(Def.Id);
+		}
+	}
+
+	// Each group in rows going back from its corner, row after row further out to the side. Weapons lie across the row
+	// (blade pointing out to the side) so long ones do not reach into the next.
+	const auto LayGroup = [&](const TArray<FName>& Ids, float Side, float SideWay, float Gap, int32 PerRow, float RowGap, float ItemYaw)
+	{
+		int32 Laid = 0;
+		for (int32 Index = 0; Index < Ids.Num(); ++Index)
+		{
+			const float Forward = DemoArmouryBackCm + (Index % PerRow) * Gap;
+			const float Right = (Side + (Index / PerRow) * RowGap) * SideWay;
+			const FVector Spot = Center + Flat.RotateVector(FVector(Forward, Right, 0.f));
+			FVector Ground;
+			if (!DirectorGroundUnder(World, Spot, Ground) || Ground.Z > Center.Z + DemoArmouryHighestCm)
+			{
+				continue;
+			}
+			if (AAedirCatalogItem* Item = AAedirCatalogItem::SpawnCatalogItem(World, Ids[Index], FTransform(FRotator(0.f, Flat.Yaw + ItemYaw, 0.f), Ground + FVector(0.f, 0.f, DemoArmouryDropCm))))
+			{
+				// Kept for the player: the people of the test level leave these where they lie.
+				Item->Tags.AddUnique(AAedirItemActor::ArmouryTag);
+				++Laid;
+			}
+		}
+		return Laid;
+	};
+	// Weapons to the left, garments to the right, armour beyond the garments.
+	const int32 WeaponsLaid = LayGroup(Weapons, DemoArmourySideCm, -1.f, DemoArmouryWeaponGapCm, DemoArmouryWeaponsPerRow, 260.f, 90.f);
+	const int32 ClothesLaid = LayGroup(Clothes, DemoArmourySideCm, 1.f, DemoArmouryPieceGapCm, DemoArmouryPiecesPerRow, DemoArmouryRowGapCm, 0.f);
+	const float ArmourSide = DemoArmourySideCm + (FMath::DivideAndRoundUp(Clothes.Num(), DemoArmouryPiecesPerRow) + 0.5f) * DemoArmouryRowGapCm;
+	const int32 ArmourLaid = LayGroup(Armour, ArmourSide, 1.f, DemoArmouryPieceGapCm, DemoArmouryPiecesPerRow, DemoArmouryRowGapCm, 0.f);
+	UE_LOG(LogAedir, Log, TEXT("[Armoury] laid %d of %d weapons, %d of %d garments and shoes, %d of %d pieces of armour, out of %d items in the catalog."),
+		WeaponsLaid, Weapons.Num(), ClothesLaid, Clothes.Num(), ArmourLaid, Armour.Num(), UAedirItemCatalog::GetAll().Num());
+}
+
 void AedirWorldDirector::AddScenery(UWorld* World)
 {
 	if (!World || World->GetNetMode() == NM_Client || World->GetMapName().Find(DirectorNatureMap) == INDEX_NONE)
@@ -780,8 +865,11 @@ void AedirWorldDirector::AddScenery(UWorld* World)
 	// Outcrops of rock on the hills, big ones far out, and the dead wood of the forest.
 	static const TCHAR* const Outcrops[] = { TEXT("GraniteRockAssembly"), TEXT("IcelandicBoulder"), TEXT("IcelandicMossyRocks"), TEXT("IcelandicMossyRock"), TEXT("MossyRocksA"), TEXT("MossyRocksB"), TEXT("HovsBeachRock") };
 	static const TCHAR* const DeadWood[] = { TEXT("FallenPineTree"), TEXT("FallenFirTree"), TEXT("FallenPineAssembly"), TEXT("FallenTreeAssembly"), TEXT("BrokenPineAssembly"), TEXT("BrokenPineStump"), TEXT("ForestRootsA"), TEXT("ForestRootsB"), TEXT("LichenStump"), TEXT("MossyLog") };
+	// With the land dressed from its own shape, outcrops stand in bands on the steep ground and dead wood lies in the woods;
+	// the old scatter over the open land is left out.
+	const bool bDressed = UAedirWorldPlanSettings::Get().bDressWorld;
 	int32 Placed = 0;
-	for (int32 Try = 0; Try < 400 && Placed < 140; ++Try)
+	for (int32 Try = 0; !bDressed && Try < 400 && Placed < 140; ++Try)
 	{
 		const FVector Spot = Center + FRotator(0.f, Random.FRandRange(0.f, 360.f), 0.f).Vector() * FMath::Lerp(4000.f, 42000.f, FMath::Sqrt(Random.FRand()));
 		if (!AwayFromStream(Spot))
@@ -791,10 +879,16 @@ void AedirWorldDirector::AddScenery(UWorld* World)
 		const bool bRock = Random.FRand() < 0.55f;
 		const float Far = static_cast<float>(FVector::Dist2D(Spot, Center)) / 42000.f;
 		const float Scale = bRock ? Random.FRandRange(1.f, 1.5f) * FMath::Lerp(1.f, 3.f, Far) : Random.FRandRange(0.9f, 1.2f);
-		if (SceneryProp(World, bRock ? Outcrops[Random.RandHelper(UE_ARRAY_COUNT(Outcrops))] : DeadWood[Random.RandHelper(UE_ARRAY_COUNT(DeadWood))], Spot, Random.FRandRange(0.f, 360.f), Scale, bRock ? 40.f : 10.f))
+		if (AStaticMeshActor* Prop = SceneryProp(World, bRock ? Outcrops[Random.RandHelper(UE_ARRAY_COUNT(Outcrops))] : DeadWood[Random.RandHelper(UE_ARRAY_COUNT(DeadWood))], Spot, Random.FRandRange(0.f, 360.f), Scale, bRock ? 40.f : 10.f))
 		{
+			Prop->Tags.Add(UAedirWorldDresser::ScatterTag);
 			++Placed;
 		}
 	}
 	UE_LOG(LogAedir, Log, TEXT("[Scenery] Laid %d rocks and fallen trees about the land."), Placed);
+
+	if (UAedirWorldDresser* Dresser = World->GetSubsystem<UAedirWorldDresser>())
+	{
+		Dresser->DressWorld(Center);
+	}
 }

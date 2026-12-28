@@ -271,7 +271,7 @@ void UAedirEyeComponent::UpdateView(float DeltaTime)
 	BlindSeconds = bBlind ? BlindSeconds + DeltaTime : 0.f;
 
 	float Red[2] = { Eyes[0].bDestroyed ? 0.f : Eyes[0].Blood, Eyes[1].bDestroyed ? 0.f : Eyes[1].Blood };
-	float Black[2] = { 0.f, 0.f };
+	float Lost[2] = { 0.f, 0.f };
 	float Break = 0.f;
 	float Blind = 0.f;
 	float Self = 0.f;
@@ -289,15 +289,15 @@ void UAedirEyeComponent::UpdateView(float DeltaTime)
 			{
 				continue;
 			}
-			// Its half black, then the other eye's sight widening over it; the other eye's blood spreads with it.
-			const float Widen = OutSeconds[Side] <= HalfBlackSeconds ? 0.f : FMath::SmoothStep(0.f, 1.f, (OutSeconds[Side] - HalfBlackSeconds) / FMath::Max(WidenSeconds, 0.05f));
-			Black[Side] = 0.5f * (1.f - Widen);
+			// Its half blurred, then the other eye's sight widening over it; the other eye's blood spreads with it.
+			const float Widen = OutSeconds[Side] <= HalfBlurSeconds ? 0.f : FMath::SmoothStep(0.f, 1.f, (OutSeconds[Side] - HalfBlurSeconds) / FMath::Max(WidenSeconds, 0.05f));
+			Lost[Side] = 0.5f * (1.f - Widen);
 			Break = FMath::Max(Break, Widen);
 			Red[Side] = Red[1 - Side] * Widen;
 		}
 	}
 
-	const bool bShows = Blind > 0.f || Red[0] > KINDA_SMALL_NUMBER || Red[1] > KINDA_SMALL_NUMBER || Black[0] > KINDA_SMALL_NUMBER || Black[1] > KINDA_SMALL_NUMBER || Break > KINDA_SMALL_NUMBER;
+	const bool bShows = Blind > 0.f || Red[0] > KINDA_SMALL_NUMBER || Red[1] > KINDA_SMALL_NUMBER || Lost[0] > KINDA_SMALL_NUMBER || Lost[1] > KINDA_SMALL_NUMBER || Break > KINDA_SMALL_NUMBER;
 	if (!bShows && !Screen)
 	{
 		return;
@@ -314,9 +314,10 @@ void UAedirEyeComponent::UpdateView(float DeltaTime)
 		ScreenInstance->SetScalarParameterValue(TEXT("RedSoftness"), RedSoftness);
 		ScreenInstance->SetScalarParameterValue(TEXT("RedLift"), RedLift);
 		ScreenInstance->SetVectorParameterValue(TEXT("RedTint"), RedTint);
-		ScreenInstance->SetScalarParameterValue(TEXT("BlackLeft"), Black[0]);
-		ScreenInstance->SetScalarParameterValue(TEXT("BlackRight"), Black[1]);
-		ScreenInstance->SetScalarParameterValue(TEXT("BlackFeather"), BlackFeather);
+		ScreenInstance->SetScalarParameterValue(TEXT("LostLeft"), Lost[0]);
+		ScreenInstance->SetScalarParameterValue(TEXT("LostRight"), Lost[1]);
+		ScreenInstance->SetScalarParameterValue(TEXT("LostBlur"), LostBlurShare);
+		ScreenInstance->SetScalarParameterValue(TEXT("LostSeam"), LostSeamShare);
 		ScreenInstance->SetScalarParameterValue(TEXT("DepthBreak"), Break);
 		ScreenInstance->SetScalarParameterValue(TEXT("DoubleImage"), DoubleImageShare);
 		ScreenInstance->SetScalarParameterValue(TEXT("FocusDistance"), FocusDistanceCm);
@@ -339,12 +340,12 @@ void UAedirEyeComponent::UpdateView(float DeltaTime)
 		}
 	}
 
-	const bool bChanged = FMath::Abs(Red[0] - LoggedRed[0]) > 0.05f || FMath::Abs(Red[1] - LoggedRed[1]) > 0.05f || FMath::Abs(Black[0] - LoggedBlack[0]) > 0.05f || FMath::Abs(Black[1] - LoggedBlack[1]) > 0.05f
+	const bool bChanged = FMath::Abs(Red[0] - LoggedRed[0]) > 0.05f || FMath::Abs(Red[1] - LoggedRed[1]) > 0.05f || FMath::Abs(Lost[0] - LoggedLost[0]) > 0.05f || FMath::Abs(Lost[1] - LoggedLost[1]) > 0.05f
 		|| FMath::Abs(Break - LoggedBreak) > 0.1f || Blind != LoggedBlind || FMath::Abs(Self - LoggedSelf) > 0.1f;
 	ShownRed[0] = Red[0];
 	ShownRed[1] = Red[1];
-	ShownBlack[0] = Black[0];
-	ShownBlack[1] = Black[1];
+	ShownLost[0] = Lost[0];
+	ShownLost[1] = Lost[1];
 	ShownBreak = Break;
 	ShownBlind = Blind;
 	ShownSelf = Self;
@@ -354,8 +355,8 @@ void UAedirEyeComponent::UpdateView(float DeltaTime)
 		LogTimer = 0.f;
 		LoggedRed[0] = Red[0];
 		LoggedRed[1] = Red[1];
-		LoggedBlack[0] = Black[0];
-		LoggedBlack[1] = Black[1];
+		LoggedLost[0] = Lost[0];
+		LoggedLost[1] = Lost[1];
 		LoggedBreak = Break;
 		LoggedBlind = Blind;
 		LoggedSelf = Self;
@@ -366,9 +367,9 @@ void UAedirEyeComponent::UpdateView(float DeltaTime)
 FString UAedirEyeComponent::Describe() const
 {
 	const UWorld* World = GetWorld();
-	return FString::Printf(TEXT("%s t=%.2f left blood %.2f%s, right blood %.2f%s, out %.2f/%.2f s, blind %.2f s | view red %.2f/%.2f black %.2f/%.2f break %.2f blind %.0f self %.2f"),
+	return FString::Printf(TEXT("%s t=%.2f left blood %.2f%s, right blood %.2f%s, out %.2f/%.2f s, blind %.2f s | view red %.2f/%.2f blurred %.2f/%.2f break %.2f blind %.0f self %.2f"),
 		*GetNameSafe(GetOwner()), World ? World->GetTimeSeconds() : 0.f, Eyes[0].Blood, Eyes[0].bDestroyed ? TEXT(" OUT") : TEXT(""), Eyes[1].Blood, Eyes[1].bDestroyed ? TEXT(" OUT") : TEXT(""),
-		OutSeconds[0], OutSeconds[1], BlindSeconds, ShownRed[0], ShownRed[1], ShownBlack[0], ShownBlack[1], ShownBreak, ShownBlind, ShownSelf);
+		OutSeconds[0], OutSeconds[1], BlindSeconds, ShownRed[0], ShownRed[1], ShownLost[0], ShownLost[1], ShownBreak, ShownBlind, ShownSelf);
 }
 
 void UAedirEyeComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)

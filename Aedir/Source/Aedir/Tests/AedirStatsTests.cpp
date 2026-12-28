@@ -242,4 +242,29 @@ bool FAedirStatsKnockOnlyHeadTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAedirStatsBlowFloorTest, "Aedir.Stats.BlowsToTheBodyNeverPutItOut", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAedirStatsBlowFloorTest::RunTest(const FString& Parameters)
+{
+	// Blow after blow of a weapon or on a crushed bone takes the health down to its floor, never past it to where the body
+	// drops senseless; what more they would take comes out of the blood.
+	AActor* Owner = NewObject<AActor>(GetTransientPackage());
+	UAedirStatsComponent* Stats = Owner ? NewObject<UAedirStatsComponent>(Owner) : nullptr;
+	if (!TestTrue(TEXT("Stats component with an owner is created"), Stats != nullptr && Owner->HasAuthority()))
+	{
+		return false;
+	}
+	Stats->MaxHealth = 100.f;
+	Stats->Health = 100.f;
+	for (int32 Blow = 0; Blow < 8; ++Blow)
+	{
+		Stats->ApplyDamage(15.f, EAedirHarm::Blow);
+	}
+	TestEqual(TEXT("Blows stop at the health floor"), Stats->GetHealth(), Stats->GetMaxHealth() * Stats->BlowHealthFloor);
+	TestTrue(TEXT("What the health could not take came out of the blood"), Stats->GetBlood() < 100.f);
+	TestFalse(TEXT("Blows to the body never knock it senseless"), Stats->IsKnockedOut());
+	TestEqual(TEXT("Blows to the body leave the senses whole"), Stats->Consciousness, 100.f);
+	return true;
+}
+
 #endif

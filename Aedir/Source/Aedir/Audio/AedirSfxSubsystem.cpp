@@ -1,7 +1,10 @@
 #include "Audio/AedirSfxSubsystem.h"
 
 #include "Aedir.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/World.h"
+#include "Misc/PackageName.h"
 #include "Kismet/GameplayStatics.h"
 #include "Settings/AedirSettingsSubsystem.h"
 #include "Sound/SoundAttenuation.h"
@@ -109,6 +112,40 @@ void UAedirSfxSubsystem::Play(const UObject* WorldContext, EAedirSfx Kind, const
 	if (UAedirSfxSubsystem* Sfx = World->GetSubsystem<UAedirSfxSubsystem>())
 	{
 		Sfx->PlayAt(Kind, Location, FMath::Clamp(Strength, 0.f, 1.f), SpeedShare < 0.f ? -1.f : FMath::Clamp(SpeedShare, 0.f, 1.f), FMath::Clamp(PitchScale, 0.5f, 2.f));
+	}
+}
+
+void UAedirSfxSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (InWorld.GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	// The same takes GetTakes reads, recorded ones first and the numbered ones only for a kind with none recorded.
+	TArray<FSoftObjectPath> Paths;
+	for (int32 Index = 0; Index < static_cast<int32>(EAedirSfx::Count); ++Index)
+	{
+		for (const TCHAR* Recorded : AedirSfxRecorded[Index])
+		{
+			const FString Name = FPaths::GetBaseFilename(Recorded);
+			if (FPackageName::DoesPackageExist(Recorded))
+			{
+				Paths.Add(FSoftObjectPath(FString::Printf(TEXT("%s.%s"), Recorded, *Name)));
+			}
+		}
+		for (int32 Take = 0; Take < AedirSfxMaxTakes && AedirSfxRecorded[Index].IsEmpty(); ++Take)
+		{
+			const FString Package = FString::Printf(TEXT("/Game/Aedir/Sounds/Combat/SFX_%s_%d"), AedirSfxKinds[Index].Name, Take);
+			if (FPackageName::DoesPackageExist(Package))
+			{
+				Paths.Add(FSoftObjectPath(FString::Printf(TEXT("%s.SFX_%s_%d"), *Package, AedirSfxKinds[Index].Name, Take)));
+			}
+		}
+	}
+	if (!Paths.IsEmpty())
+	{
+		TakesPreload = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths));
 	}
 }
 

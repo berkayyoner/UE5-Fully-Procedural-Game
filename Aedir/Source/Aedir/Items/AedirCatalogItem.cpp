@@ -367,6 +367,8 @@ void AAedirCatalogItem::ApplyWornLook()
 	WornMesh->SetupAttachment(Body);
 	WornMesh->RegisterComponent();
 	WornMesh->SetLeaderPoseComponent(Body);
+	// the wearer's strength shape, where the piece carries the body's Strength morph
+	Holder->ApplyStrengthShape();
 	WornMesh->bDisableClothSimulation = !IsClothOn();
 	if (Def->ArmorMaterial == EAedirArmorMaterial::Soft && !bWornClothInRayTracing)
 	{
@@ -935,7 +937,7 @@ void AAedirCatalogItem::RefreshStains()
 		{
 			const FAedirBloodStain& Stain = Stains[Slot];
 			Where = FLinearColor(Stain.Where.X, Stain.Where.Y, Stain.Where.Z, Stain.Radius);
-			How = FLinearColor(FMath::Max(Stain.Amount, 0.05f), FMath::Clamp((Now - Stain.ShedTime) / DrySeconds, 0.f, 1.f), ItemStainRunCm * Stain.Amount, static_cast<float>(Stain.Seed));
+			How = FLinearColor(FMath::Max(Stain.Amount, 0.05f), FMath::Clamp((Now - Stain.ShedTime) / DrySeconds, 0.f, 1.f), FMath::Max(ItemStainRunCm, Stain.RunCm) * Stain.Amount, static_cast<float>(Stain.Seed));
 		}
 		Texels[Slot] = Where;
 		Texels[ItemStainSlots + Slot] = How;
@@ -1006,9 +1008,20 @@ bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<U
 	}
 	// One body for every item of a kind: the models, their placing and the box they sit in are the kind's own.
 	static TMap<FName, TStrongObjectPtr<UBodySetup>> Shaped;
+	// The cross of a blade is one of the pieces it collides as: where it lies is taken from them.
+	const auto Measure = [this](const UBodySetup* Setup)
+	{
+		TArray<FBox> Boxes;
+		for (const FKConvexElem& Elem : Setup->AggGeom.ConvexElems)
+		{
+			Boxes.Add(Elem.ElemBox);
+		}
+		MeasureGuard(Boxes);
+	};
 	if (const TStrongObjectPtr<UBodySetup>* Known = Shaped.Find(CatalogId))
 	{
 		Body->SetShapeBody(Known->Get());
+		Measure(Known->Get());
 		return true;
 	}
 
@@ -1337,5 +1350,27 @@ bool AAedirCatalogItem::BuildShapeHulls(const FAedirItemDef& Def, const TArray<U
 	Shaped.Add(CatalogId, TStrongObjectPtr<UBodySetup>(Setup));
 	UE_LOG(LogAedir, Log, TEXT("[Shape] %s collides as its model in %d convex pieces from %d points, %.0f cm long in %d slices, %d of them cut where its section steps"), *CatalogId.ToString(), Setup->AggGeom.ConvexElems.Num(), Points.Num(), Length, Used, HardCuts);
 	Body->SetShapeBody(Setup);
+	Measure(Setup);
 	return true;
+}
+
+void AAedirCatalogItem::SetLayeredOver(bool bOver)
+{
+	const FAedirItemDef* Def = UAedirItemCatalog::Find(CatalogId);
+	if (!WornMesh || !Def || Def->WornLayerOutCm <= 0.f)
+	{
+		return;
+	}
+	const float Out = bOver ? Def->WornLayerOutCm : 0.f;
+	for (int32 Slot = 0; Slot < WornMesh->GetNumMaterials(); ++Slot)
+	{
+		if (UMaterialInstanceDynamic* Look = Cast<UMaterialInstanceDynamic>(WornMesh->GetMaterial(Slot)))
+		{
+			float Now = 0.f;
+			if (Look->GetScalarParameterValue(TEXT("LayerOutCm"), Now) && Now != Out)
+			{
+				Look->SetScalarParameterValue(TEXT("LayerOutCm"), Out);
+			}
+		}
+	}
 }

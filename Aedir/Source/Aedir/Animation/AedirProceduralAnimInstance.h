@@ -81,20 +81,66 @@ private:
 	mutable FVector EdgeMiddleWas[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	mutable bool bEdgeMiddleKnown[2] = { false, false };
 	mutable float EdgeRollNow[2] = { 0.f, 0.f };
+	// The forearm's extra roll that lays a cutting blade flat, and its speed (degrees).
+	mutable double FlatRollNow[2] = { 0.0, 0.0 };
+	mutable double FlatRollSpeed[2] = { 0.0, 0.0 };
 	// The fist's turn last frame, which a hand on a blade caught fast keeps.
 	mutable FQuat FistHandTurnWas[2] = { FQuat::Identity, FQuat::Identity };
+	// For the swing log: the armed hand's turn last frame, to tell how far it turned in one.
+	mutable FQuat ArmedHandTurnLast[2] = { FQuat::Identity, FQuat::Identity };
+	// The blade's own spring (UAedirFistArms BladeSpring...): its rate (Hz, 0 for none), damping and most turning a second a
+	// second for each arm, and the hand's turn (world) and spin (world, radians a second) it has got to.
+	float BladeSpringHz[2] = { 0.f, 0.f };
+	float BladeSpringDamping = 0.85f;
+	float BladeSpringMostAccel[2] = { 0.f, 0.f };
+	mutable FQuat BladeTurnNow[2] = { FQuat::Identity, FQuat::Identity };
+	mutable FVector BladeSpin[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	mutable bool bBladeTurnKnown[2] = { false, false };
+	// The fastest the spring lets the point go (cm/s, 0 none), and where the point was the frame before (world).
+	float BladeSpringMostTip = 0.f;
+	mutable FVector BladeTipWas[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	float PoseDeltaSeconds = 0.f;
 	// Each arm joint's turn in the last pose given (collarbone, upper arm, forearm, hand of each side): no joint turns faster
 	// than a living one can, so a target that jumps from one frame to the next is followed round smoothly instead.
 	mutable FQuat LastArmJoint[2][4];
 	mutable bool bLastArmJointValid[2][4] = { { false, false, false, false }, { false, false, false, false } };
 	void LimitArmJointSpeed(FCompactPose& Pose, const FBoneContainer& Bones) const;
+	float ArmJointMost[2][4] = { { 300.f, 700.f, 800.f, 1800.f }, { 300.f, 700.f, 800.f, 1800.f } };
 	// Whether the second hand holds its grip the other way round, left hand first.
 	mutable bool bGripReversed[2] = { false, false };
-	// The second hand's turn about its forearm onto a one-handed blade's grip last frame, so it goes on from there instead of
-	// wrapping round past half a turn, and whether there was one.
-	mutable double LastGripPalmTurn = 0.0;
-	mutable bool bGripPalmTurnKnown = false;
+	// Each forearm's turn about itself last frame, so it goes on from there, and whether it is known.
+	mutable double ForearmTwistWas[2] = { 0.0, 0.0 };
+	mutable bool bForearmTwistKnown[2] = { false, false };
+	float ForearmTwistMostDegrees = 125.f;
+	float ForearmTwistSoftFromShare = 0.75f;
+	float ForearmTwistPerSecond[2] = { 1200.f, 1200.f };
+	float ArmedElbowFreeLowDegrees = 15.f;
+	FVector2D ArmedElbowFreeRiseMinMax = FVector2D(20.f, 50.f);
+	FVector2D BladeSideLevelShareMinMax = FVector2D(0.2f, 0.9f);
+	// The second arm on a grip: how far round the grip its hand has gone from the first hand's mirror (degrees) and the way
+	// its elbow lies off the line to the wrist (in the trunk's frame: ahead, out, down), how fast each goes (degrees a
+	// second), and whether they are known.
+	mutable double GripRollNow = 0.0;
+	mutable double GripRollSpeed = 0.0;
+	mutable FVector GripPoleNow = FVector::ZeroVector;
+	mutable double GripPoleSpeed = 0.0;
+	mutable bool bGripRollKnown = false;
+	float GripRollFreeDegrees = 60.f;
+	float GripRollMostDegrees = 110.f;
+	float GripRollHz = 2.5f;
+	float GripElbowHz = 5.f;
+	float GripBendFreeDegrees = 35.f;
+	float GripTurnFreeDegrees = 50.f;
+	float GripForearmTurnMostDegrees = 90.f;
+	FVector2D GripWristBendDegreesMinMax = FVector2D(35.f, 60.f);
+	FVector GripElbowNaturalWay = FVector(-0.1f, 0.65f, 0.75f);
+	float GripElbowNaturalWeight = 1.5f;
+	float GripElbowInWeight = 1.f;
+	float GripKeepWeight = 0.15f;
+	float GripShoulderWidthCm = 36.f;
+	float GripTrunkHalfWidthCm = 17.f;
+	float GripTrunkHalfDepthCm = 12.f;
+	float GripArmClearCm = 9.f;
 	void ApplyForearmTwist(FCSPose<FCompactPose>& CSPose, FCSPose<FCompactPose>& RefCSPose, const FBoneContainer& Bones, const FName& RadiusName, const FName& HandName, const TCHAR* Suffix) const;
 	void ApplyObjectHand(FCSPose<FCompactPose>& CSPose, FCSPose<FCompactPose>& RefCSPose, const FBoneContainer& Bones, bool bLeft, const FVector& OutwardMesh, const FVector& DownMesh, const FVector& ForwardMesh) const;
 	void ApplyGripHand(FCSPose<FCompactPose>& CSPose, FCSPose<FCompactPose>& RefCSPose, const FBoneContainer& Bones, const FVector& OutwardMesh, const FVector& DownMesh, const FVector& ForwardMesh) const;
@@ -115,12 +161,22 @@ private:
 	float ArmRestAdductionRight = 0.f;
 	float ArmRestForwardDegrees = 0.f;
 	float ElbowRestBendDegrees = 0.f;
+	bool bRestArmByShape = false;
+	float RestElbowShapeDegrees = 14.f;
+	float RestArmOutDegrees = 2.5f;
+	float RestForearmTrailShare = 0.5f;
 	// The share of a full run the arms are at (ArmRunSpread over the gait's RunArmSpreadShare).
 	float RunArmSpreadFull = 0.1f;
 	// Copied from the fists in PreUpdate: how a blade carried at a run is held (UAedirFistArms::CarriedBladeRun*).
 	float CarriedBladeRunSwingShare = 1.f;
 	float CarriedBladeRunElbowShare = 1.f;
 	float CarriedBladeRunWristDownDegrees = 0.f;
+	// Copied from the fists in PreUpdate: how far a free hand is tipped towards the thumb with the elbow's bend.
+	float RestWristThumbwardShare = 0.f;
+	// Copied from the fists in PreUpdate: how far each empty hand not in use in the fight stance is held in a fist.
+	float EmptyHandFist[2] = { 0.f, 0.f };
+	// The fist each hand's fingers close to: the gait's, or the unused empty hand's in the fight stance.
+	float FingerFist(int32 Slot) const;
 	float CarriedBladeRunSteadyShare = 0.f;
 	float CarriedBladeRunSteadySeconds = 0.3f;
 	// Where each hand has been of late in mesh space, followed always, so a carried blade's hand is steadied towards it.
@@ -188,6 +244,115 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Gait|Fist")
 	float FistCurlSignRight = -1.f;
+
+	// A weapon arm's forearm turns about itself at most this far from the way it lies at rest on the upper arm, either way,
+	// as a person's does (0: as far as the hand asks).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Fist", meta=(ClampMin="0", ClampMax="180", Units="deg"))
+	float ForearmTwistMostDegrees = 125.f;
+
+	// ...eased in from this share of that on, so it slows to its end instead of stopping there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Fist", meta=(ClampMin="0", ClampMax="0.99"))
+	float ForearmTwistSoftFromShare = 0.75f;
+
+	// ...and turns about itself no faster than this, in degrees a second (0: at once).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Fist", meta=(ClampMin="0"))
+	float ForearmTwistDegreesPerSecond = 1200.f;
+
+	// No joint of the arm turns faster than this in the pose (degrees a second: X the collarbone, Y the shoulder, Z the
+	// elbow with the forearm's turn about itself; then the wrist): a jump in the pose is never handed to the muscles. Set too
+	// low, a fast cut's blade comes round behind the hand instead of with it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Arms")
+	FVector ArmJointMostDegreesPerSecond = FVector(300.f, 700.f, 800.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Arms", meta=(ClampMin="1"))
+	float HandJointMostDegreesPerSecond = 1800.f;
+
+	// The same for an arm that has the strength to carry what it swings (bArmCarryOneHand, bArmCarryTwoHands), and how fast
+	// its forearm turns about itself (as ForearmTwistDegreesPerSecond).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Arms")
+	FVector ArmJointCarryDegreesPerSecond = FVector(400.f, 1400.f, 2400.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Arms", meta=(ClampMin="1"))
+	float HandJointCarryDegreesPerSecond = 3000.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Arms", meta=(ClampMin="1"))
+	float ForearmTwistCarryDegreesPerSecond = 3000.f;
+
+	// Held with a weapon and the upper arm no higher than level, the elbow folds no more than this far round either side of its
+	// own way (degrees), the shoulder turning the upper arm about its length for the rest...
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Fist", meta=(ClampMin="0", ClampMax="179", Units="deg"))
+	float ArmedElbowFreeLowDegrees = 15.f;
+
+	// ...going over to the fists' wider band (ElbowHingeFreeDegrees) as the upper arm rises from X to Y degrees over level,
+	// where turning it all the way would wring it about itself.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Fist")
+	FVector2D ArmedElbowFreeRiseMinMax = FVector2D(20.f, 50.f);
+
+	// A blade's point off to a side of where it aims is brought back by the wrist only while the blade lies near level: not at
+	// all where this share (X) of its length or less is level, all of it from Y on, evenly between.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Fist")
+	FVector2D BladeSideLevelShareMinMax = FVector2D(0.2f, 0.9f);
+
+	// With a weapon in both hands the second arm finds its own way to the grip: its hand may go round the grip from the first
+	// one's mirror freely this far, at a growing cost past it...
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0", ClampMax="180", Units="deg"))
+	float GripRollFreeDegrees = 60.f;
+
+	// ...and at most this far either way (0: the hand keeps to the mirror's hold).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0", ClampMax="180", Units="deg"))
+	float GripRollMostDegrees = 110.f;
+
+	// How quickly the hand shifts round the grip, and the elbow round the line from the shoulder to the wrist (critically
+	// damped springs, Hz).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0.1", Units="Hz"))
+	float GripRollHz = 2.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0.1", Units="Hz"))
+	float GripElbowHz = 5.f;
+
+	// The second wrist's bend and the turn of its forearm that cost nothing; past them the arm looks for another way.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0", ClampMax="90", Units="deg"))
+	float GripBendFreeDegrees = 35.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0", ClampMax="120", Units="deg"))
+	float GripTurnFreeDegrees = 50.f;
+
+	// The furthest the second forearm turns about itself for the hold.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="1", ClampMax="150", Units="deg"))
+	float GripForearmTurnMostDegrees = 90.f;
+
+	// The second wrist bends to the hold as asked up to X, eased in to never past Y; past that the hand lies aslant on the grip.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand")
+	FVector2D GripWristBendDegreesMinMax = FVector2D(35.f, 60.f);
+
+	// The way the second elbow hangs when nothing asks it elsewhere (ahead, out to its own side, down), how much it holds to
+	// it, and how much an upper arm drawn in across the chest costs.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand")
+	FVector GripElbowNaturalWay = FVector(-0.1f, 0.65f, 0.75f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0"))
+	float GripElbowNaturalWeight = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0"))
+	float GripElbowInWeight = 1.f;
+
+	// How clearly better another way must be before the second arm leaves the one it has.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0"))
+	float GripKeepWeight = 0.15f;
+
+	// The body the second arm keeps clear of, for shoulders GripShoulderWidthCm apart: half the trunk's width and depth, and
+	// how far the arm stays from the blade and the first forearm.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="1", Units="cm"))
+	float GripShoulderWidthCm = 36.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0", Units="cm"))
+	float GripTrunkHalfWidthCm = 17.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0", Units="cm"))
+	float GripTrunkHalfDepthCm = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0", Units="cm"))
+	float GripArmClearCm = 9.f;
 
 protected:
 	virtual void NativeInitializeAnimation() override;

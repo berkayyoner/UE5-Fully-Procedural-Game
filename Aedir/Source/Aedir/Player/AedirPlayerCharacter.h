@@ -9,6 +9,29 @@
 #include "AedirPlayerCharacter.generated.h"
 
 class UAedirWeatherEffectsComponent;
+class UGroomComponent;
+
+// A groom grown on the player's face beside the hair (a beard, the brows, the fine down of the cheeks): the strands and
+// their binding to the face, and the bone of the face it lies over, where a helmet covering that spot hides it.
+USTRUCT(BlueprintType)
+struct FAedirFaceGroom
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Look")
+	FSoftObjectPath Groom;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Look")
+	FSoftObjectPath Binding;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Look")
+	FName CoverBone = TEXT("FACIAL_C_Jaw");
+
+	// How many times as wide as the groom asset draws them its strands are drawn. MetaHuman's face hairs are a tenth of a
+	// millimetre wide and fall under a pixel at speaking distance, where they would read as a shadow on the skin.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Look", meta=(ClampMin="0.1", ClampMax="20"))
+	float WidthScale = 1.f;
+};
 class UCameraComponent;
 class USpringArmComponent;
 class UAedirMenuSubsystem;
@@ -29,6 +52,25 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float ThirdPersonArmLength = 150.f;
+
+	// The crouch key crouches at once. Let go after a tap the body stays crouched and the next tap stands it up; held longer
+	// it crouches only while held. Off, it always crouches only while the key is held.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
+	bool bCrouchToggle = true;
+
+	// The crouch key let go within this long of being pressed is a tap (s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0.05", Units="s"))
+	float CrouchTapSeconds = 0.3f;
+
+	// The jump key let go within this long of being pressed jumps, at the moment it is let go; held longer, the body lets its
+	// hold go and lies down on the ground for as long as the key stays held, and does not jump (s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0.05", Units="s"))
+	float JumpTapSeconds = 0.18f;
+
+	// A press of the thrust key shorter than this is a tap, which turns the thrust on or off; held longer, with a weapon it
+	// keeps the guard (s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat", meta=(ClampMin="0.05", Units="s"))
+	float ThrustTapSeconds = 0.25f;
 
 	// The mouse wheel moves the camera between these distances.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
@@ -159,6 +201,12 @@ public:
 	// under a body that has got up), leaves the view where it was in the world and eases it over from there.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera")
 	float CameraTeleportCm = 10.f;
+
+	// Turned faster than this many times the most the body turns itself (its moving or on-the-spot turn rate, whichever is
+	// more) in a frame, as when the capsule is set facing the way the hips do on getting up, the view's pivot is likewise left
+	// where it was in the world and eased over, not swung round with the capsule. A share of a rate: alike at any fps.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Camera", meta=(ClampMin="1"))
+	float CameraTeleportTurnShare = 2.f;
 
 	FVector CameraRelative = FVector::ZeroVector;
 	FVector CameraPelvisBaseline = FVector::ZeroVector;
@@ -358,12 +406,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Look")
 	FSoftObjectPath HairBinding = FSoftObjectPath(TEXT("/Game/Grooms/SC_Hairstyle_Male_11/GB_AedirMan_Hairstyle11.GB_AedirMan_Hairstyle11"));
 
+	// The face's own hair, grown beside the hair and coloured as it is: a few days' stubble on the jaw and the upper lip,
+	// thick brows and the fine down of the cheeks, as a grown man's face has.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Look")
+	TArray<FAedirFaceGroom> FaceGrooms;
+
 	// The look of the hair's strands, coloured by HairMelanin and HairRedness; it takes the place of the groom's own.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Look")
 	FSoftObjectPath HairMaterial = FSoftObjectPath(TEXT("/Game/Grooms/Male_ClassicCrewCut/Male_ClassicCrewCut/Materials/MI_Hair.MI_Hair"));
 
-	// Under a helmet the hair is not drawn: it would stand out through the metal.
+	// Under a helmet the hair is not drawn: it would stand out through the metal. The face's grooms go each by the spot
+	// they lie over.
 	void UpdateHairUnderHelmet();
+
+	// The face's grooms as grown at begin play, one component each, in the order of FaceGrooms.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UGroomComponent>> FaceGroomParts;
+	TArray<FName> FaceGroomCoverBones;
 	FTimerHandle HairHelmetTimer;
 
 	// Bare-handed fighting, rebuilt step by step (see UAedirFistArms).
@@ -373,6 +432,10 @@ public:
 	// Holding one's breath on N: time slowed to half, playing alone only (see UAedirSlowMotionComponent).
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|SlowMotion")
 	TObjectPtr<class UAedirSlowMotionComponent> SlowMotion;
+
+	// Z: the photo camera, flying free near the body while the game is paused (see UAedirOrbitCameraComponent).
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Camera")
+	TObjectPtr<class UAedirOrbitCameraComponent> PhotoOrbit;
 
 	// The eyes: blood in them reddens the view, one put out blackens its half, both blind (see UAedirEyeComponent).
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Eyes")
@@ -392,6 +455,7 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void PossessedBy(AController* NewController) override;
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void CalcCamera(float DeltaTime, struct FMinimalViewInfo& OutResult) override;
 
 	// Dev: for this many seconds, how far the camera's pivot and view move with the body, logged at the end ([CameraWatch]),
 	// with and without what the upper back gives.
@@ -421,10 +485,39 @@ public:
 	// and the fastest of each with when ([BodyWatch]).
 	UFUNCTION(Exec)
 	void BodyWatch(float Seconds = 3.f);
+
+	// Dev: how each groom on the face stands now ([HairProbe]): shown or hidden, its bounds and where they sit against the
+	// head, the LOD it draws at, and per group the geometry, strand width, LOD screen sizes and the material it wears.
+	UFUNCTION(Exec)
+	void HairProbe();
+
+	// Dev: every face groom's strands drawn this many times as wide as its asset makes them, and at this LOD (-1 lets
+	// the screen size choose), to see whether short strands are there at all ([HairProbe]).
+	UFUNCTION(Exec)
+	void FaceHairTry(float WidthScale = 1.f, int32 ForcedLOD = -1);
+
+	// Dev: the body and the face written to Saved/<File>.json ([BodyDump]): every point (cm), the bone that moves it most,
+	// the triangles and the bones' places, to measure the built shape (girths, breadths) rather than the targets it was
+	// built to. In its rest pose (arms out, the mesh's own frame) unless Posed, then as drawn now in the actor's frame
+	// (x right, y forward, z up from the feet).
+	UFUNCTION(Exec)
+	void BodyDump(const FString& File = TEXT("BodyDump"), bool bPosed = false);
+
+	// Dev: the hair swapped for another groom and its binding to this face (content paths), to look at a haircut without
+	// changing the default; "none" takes the hair off ([HairTry]).
+	UFUNCTION(Exec)
+	void HairTry(const FString& GroomPath, const FString& BindingPath = TEXT(""));
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
 	// Server only. Applies the chosen race and posts the starter quest.
 	void HandleTalkPressed();
+	// The right hand's key on a follower (Npc/AedirFollowerOrders.cpp): true when the press or release was meant for one.
+	bool PressFollowerKey();
+	bool ReleaseFollowerKey();
+	void UpdateFollowerKey(float DeltaSeconds);
+	void OpenFollowerMenu(AAedirNpc* Npc, bool bOrdersOnly);
+	TWeakObjectPtr<AAedirNpc> FollowerKeyNpc;
+	float FollowerKeySeconds = 0.f;
 	void SendGuestCharacter();
 	void StoreGuestCharacterNow();
 	FTimerHandle GuestStoreTimer;
@@ -518,9 +611,13 @@ public:
 	UFUNCTION(Exec)
 	void ShowStats();
 
-	// Push 0.5: shove the balance forward, 1 and above knocks the body down.
+	// Push [strength 0-1] [forward|back|left|right] [cm/s]: a shove at the trunk the way given (see the dev command).
 	UFUNCTION(Exec)
-	void Push(float Strength);
+	void Push(const FString& Args);
+
+	// Lean <cm/s2> [forward|back|left|right] [seconds]: the trunk drawn steadily over with no blow (see the dev command).
+	UFUNCTION(Exec)
+	void Lean(const FString& Args);
 
 	UFUNCTION(Exec)
 	void Knockdown(const FString& Args);
@@ -629,6 +726,9 @@ public:
 	// SeverMe <bone>: cuts off the player's limb at that bone at once.
 	UFUNCTION(Exec)
 	void SeverMe(const FString& Bone);
+	// NpcGuard <aim across> <aim up> [two] | off: the nearest other body holds its weapon still in guard there.
+	UFUNCTION(Exec)
+	void NpcGuard(const FString& Args);
 
 	// BloodCount: logs how many drops of blood are in the world.
 	UFUNCTION(Exec)
@@ -727,17 +827,21 @@ public:
 	void HeadCamera();
 
 	// PhotoToggle [real seconds]: the photo camera on or off, as Z; given seconds, it goes off again after that many real
-	// seconds (time all but stands still with it up, so nothing waiting on the game's time would).
+	// seconds.
 	UFUNCTION(Exec)
 	void PhotoToggle(float RealSeconds);
 
-	// Puts the free camera up and takes this many pictures this many real seconds apart while its time all but stands still.
+	// Puts the photo camera up and takes this many pictures this many real seconds apart.
 	UFUNCTION(Exec)
 	void PhotoShots(int32 Count, float RealSeconds);
 
 	// The mouse as the player moves it, through the same handlers: this much axis value a second, for this long.
 	UFUNCTION(Exec)
 	void MouseInput(float ValueX, float ValueY, float Seconds);
+
+	// MouseWheel <notches>: the wheel turned that far (forward positive), sent in as the mouse sends it.
+	UFUNCTION(Exec)
+	void MouseWheel(float Notches);
 
 	// Where the view looks and where the camera stands against the head.
 	UFUNCTION(Exec)
@@ -834,6 +938,17 @@ public:
 	UFUNCTION(Exec)
 	void FistButton(int32 LeftButton, int32 Down);
 
+	// Presses (1) or lets go (0) the crouch key (left Ctrl) as the player would.
+	UFUNCTION(Exec)
+	void CrouchKey(int32 Down);
+
+	// Presses (1) or lets go (0) the jump key (Space) as the player would: a tap jumps, held it lies the body down.
+	UFUNCTION(Exec)
+	void JumpKey(int32 Down);
+
+	// Whether the held jump key is lying the body down.
+	bool IsLyingDownByKey() const { return bJumpLyingDown; }
+
 	// Takes the one-handed blade in the right hand in both hands (1) or back in one (0).
 	UFUNCTION(Exec)
 	void TwoHand(int32 On);
@@ -907,11 +1022,12 @@ public:
 	UFUNCTION(Exec)
 	void BreakLimb(int32 Limb, int32 Near = 0, int32 Level = 3);
 
-	// The free (photo) camera is flying instead of the body's own view.
+	// The photo camera is going round the body instead of the body's own view.
 	bool IsPhotoCamera() const { return bPhotoCamera; }
 
 	// V is held: the camera goes round the body while the body keeps its way.
 	bool IsOrbitHeld() const { return bOrbitHeld; }
+	FRotator GetOrbitOffset() const { return OrbitOffset; }
 
 	// Logs how high above the ground the hands, elbows, head and knees of the nearest other body are, to see a fallen body
 	// lie slack or stay stiff.
@@ -973,6 +1089,13 @@ public:
 
 	UFUNCTION(Exec)
 	void AssetCheck(const FString& Paths);
+
+	// How far off a follower looked at takes the right hand's key, and how long it is held to open the orders instead of a talk.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Followers", meta=(ClampMin="0", Units="cm"))
+	float FollowerOrderRangeCm = 600.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Followers", meta=(ClampMin="0", Units="s"))
+	float FollowerOrderHoldSeconds = 0.4f;
 
 	// The living creature in the middle of the view, if any.
 	AAedirCreature* FindLookTarget(float MaxDistance) const;
@@ -1174,16 +1297,13 @@ public:
 	float GetSenseDarkness() const { return SenseDarkness; }
 
 	// Hurt, below HurtFromHealthShare of its health, the edges of the view go red, up to HurtEdgeMaxAlpha with no health
-	// left, and the heart is heard beating, low and soft: from HeartBpmMinMax's least to its most beats a minute and
-	// HeartVolumeMinMax's least to its most loud as the health goes. Dead, it stops.
+	// left, and the heart is heard beating, low and soft, with the beats of the body's own heart (see the wounds'
+	// HeartBpmMinMax) and HeartVolumeMinMax's least to its most loud as the health goes. Dead, it stops.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Hurt", meta=(ClampMin="0.05", ClampMax="1"))
 	float HurtFromHealthShare = 0.6f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Hurt", meta=(ClampMin="0", ClampMax="1"))
 	float HurtEdgeMaxAlpha = 0.5f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Hurt")
-	FVector2D HeartBpmMinMax = FVector2D(64.f, 120.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Hurt")
 	FVector2D HeartVolumeMinMax = FVector2D(0.06f, 0.25f);
@@ -1206,7 +1326,8 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<class USoundWaveProcedural> HeartWave;
 	TArray<uint8> HeartBeatPcm;
-	double NextHeartBeatSeconds = 0.0;
+	// The last beat of the body's heart that was heard (world time).
+	double HeardHeartBeat = -1.0;
 	double LastHeartBeatSeconds = -100.0;
 	float HurtShare = 0.f;
 	bool bHeartBeating = false;
@@ -1227,9 +1348,15 @@ private:
 	float OrbitTurnedDegrees = 0.f;
 	float OrbitHeldSeconds = 0.f;
 	bool bHeadCamera = false;
-	// Z: the photo camera, as Half Sword's C: the camera comes off the body and flies free (mouse to look, WASD to move, E up,
-	// Q down, Shift faster, wheel for the speed) until Z again. Playing alone time all but stops; with others it runs on.
+	// Z: the photo camera: the world stops on that frame and the view flies free near the body (mouse to look, keys to fly)
+	// until Z again (see UAedirOrbitCameraComponent).
 	bool bPhotoCamera = false;
+	// The keys held as the photo camera came out, to hear the ones let go while the game was paused.
+	TArray<FKey> KeysDownAtPhoto;
+	// The walking keys still down as the photo camera went back: each flew the camera, and walks the body only once pressed anew.
+	TArray<FKey> FlownKeys;
+	// Whether this walking key is down and was pressed for the body, not for the photo camera.
+	bool IsWalkKeyDown(const APlayerController* PlayerController, const FKey& Key);
 	bool bNoclip = false;
 	FTimerHandle BladeWatchTimer;
 	float BladeWatchLeft = 0.f;
@@ -1250,13 +1377,6 @@ private:
 	void SetNoclip(bool bOn);
 	UFUNCTION(Server, Reliable)
 	void ServerSetNoclip(bool bOn);
-	float PhotoArmLengthCm = 250.f;
-	FVector FreeCameraLocation = FVector::ZeroVector;
-	FRotator FreeCameraRotation = FRotator::ZeroRotator;
-	// Where the mouse has turned the free camera to; the camera turns after it smoothly.
-	FRotator FreeCameraTargetRotation = FRotator::ZeroRotator;
-	float FreeCameraSpeedCm = 300.f;
-	void UpdatePhotoCamera();
 
 	bool HasHandsUp() const;
 	void HandlePointPressed();
@@ -1266,6 +1386,8 @@ private:
 	void HandleJournalPressed();
 	void HandleMapPressed();
 	void HandleSkillsPressed();
+	// U: the wait dial.
+	void HandleWaitPressed();
 	void HandlePausePressed();
 	void OpenMenuCategory(int32 Category);
 	UAedirMenuSubsystem* GetMenuSubsystem();
@@ -1295,8 +1417,18 @@ private:
 	void HandleRunReleased();
 	void HandleCrouchPressed();
 	void HandleCrouchReleased();
+	// The crouch key is down and its press was heard: when that was, and whether the body was crouched already.
+	bool bCrouchKeyHeard = false;
+	bool bCrouchedBeforePress = false;
+	double CrouchPressTime = 0.0;
 	void HandleJumpPressed();
 	void HandleJumpReleased();
+	// Forgets a press of the jump key still held: it neither jumps nor lies down any more, and a lying down begun stops.
+	void DropJumpKey();
+	// The jump key is down and may still be a tap; held past one it lies the body down; the timer that tells the two apart.
+	bool bJumpKeyHeard = false;
+	bool bJumpLyingDown = false;
+	FTimerHandle JumpHoldTimer;
 	// An empty hand whose button is held is fought with by the rebuilt fists.
 	bool UsesFistArms(EAedirHand Hand) const;
 	void HandleLeftGuardPressed();
@@ -1354,6 +1486,8 @@ private:
 	double ThrustPressedAt = 0.0;
 	bool bThrustWasOn = false;
 	bool bThrustLatched = false;
+	// The thrust key went down with a weapon in the stance: it keeps the guard while held.
+	bool bThrustKeyGuards = false;
 	void EndLatchedThrust();
 
 	// Turns the weapon in the hand that holds one: over on its haft, reversed, or held by the blade while half-swording.

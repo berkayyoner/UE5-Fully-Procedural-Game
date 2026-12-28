@@ -110,6 +110,10 @@ struct AEDIR_API FAedirBloodStain
 	UPROPERTY()
 	float ShedTime = 0.f;
 
+	// How far down the cloth it has crept (cm).
+	UPROPERTY()
+	float RunCm = 0.f;
+
 	// The wound it came from, while worn by the one bleeding, so the same wound soaks the same stain.
 	UPROPERTY()
 	uint8 WoundId = 0;

@@ -1,10 +1,13 @@
 #include "Audio/AedirUISoundSubsystem.h"
 
 #include "Aedir.h"
+#include "AudioDevice.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirCreatureTypes.h"
 #include "Creature/AedirStatsComponent.h"
+#include "Engine/AssetManager.h"
 #include "Engine/Engine.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -13,11 +16,36 @@
 #include "Kismet/GameplayStatics.h"
 #include "Settings/AedirSettingsSubsystem.h"
 #include "Sound/SoundBase.h"
+#include "Sound/SoundSubmix.h"
 #include "UI/AedirJournalSubsystem.h"
 
 namespace
 {
 	TAutoConsoleVariable<int32> CVarAedirUiSoundLog(TEXT("aedir.UiSoundLog"), 0, TEXT("Log every menu, item and event sound played (1)."));
+
+	// The game's whole output (the main submix) recorded to a WAV, to measure the mix: "aedir.RecordMix 1" starts,
+	// "aedir.RecordMix 0 <name>" stops and writes Saved/BouncedWavFiles/<name>.wav. Only with an audio device (no -nosound).
+	FAutoConsoleCommandWithWorldAndArgs AedirRecordMixCommand(TEXT("aedir.RecordMix"),
+		TEXT("Record the game's whole sound output: 1 starts, 0 <name> stops and writes Saved/BouncedWavFiles/<name>.wav."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			FAudioDevice* Device = World ? World->GetAudioDeviceRaw() : nullptr;
+			if (!Device || Args.IsEmpty())
+			{
+				UE_LOG(LogAedir, Display, TEXT("[MixRecord] no audio device or no argument"));
+				return;
+			}
+			USoundSubmix& Main = Device->GetMainSubmixObject();
+			if (Args[0] == TEXT("1"))
+			{
+				Main.StartRecordingOutput(Device, 600.f);
+				UE_LOG(LogAedir, Display, TEXT("[MixRecord] started at %.3f"), Device->GetAudioClock());
+				return;
+			}
+			const FString Name = Args.IsValidIndex(1) ? Args[1] : TEXT("AedirMix");
+			Main.StopRecordingOutput(Device, EAudioRecordingExportType::WavFile, Name, FPaths::ProjectSavedDir() / TEXT("BouncedWavFiles"));
+			UE_LOG(LogAedir, Display, TEXT("[MixRecord] stopped at %.3f -> %s.wav"), Device->GetAudioClock(), *Name);
+		}));
 
 	// A skill that rises more than this at once was set (a race chosen, a game loaded), not learned: it is not heard.
 	constexpr int32 UISoundSkillJumpPoints = 5;
@@ -60,9 +88,89 @@ void UAedirUISoundSubsystem::PlayItem(const AAedirCreature* Creature, const AAed
 	}
 }
 
+void UAedirUISoundSubsystem::PlayWear(const AAedirCreature* Creature, const AAedirItemActor* Item)
+{
+	PlayWornChange(Creature, Item, true);
+}
+
+void UAedirUISoundSubsystem::PlayTakeOff(const AAedirCreature* Creature, const AAedirItemActor* Item)
+{
+	PlayWornChange(Creature, Item, false);
+}
+
+void UAedirUISoundSubsystem::PlayWornChange(const AAedirCreature* Creature, const AAedirItemActor* Item, bool bPutOn)
+{
+	if (!Creature || !Item || !Creature->IsPlayerControlled() || !Creature->IsLocallyControlled())
+	{
+		return;
+	}
+	UWorld* World = Creature->GetWorld();
+	UAedirUISoundSubsystem* Sounds = World ? World->GetSubsystem<UAedirUISoundSubsystem>() : nullptr;
+	if (!Sounds)
+	{
+		return;
+	}
+	// Worn on the feet: shoes or boots. Cloth or leather: clothing. Mail and plate keep the sound of being taken up or
+	// put down.
+	const EAedirItemSoundKind Kind = UAedirUISoundTable::GetItemKind(Item);
+	if (Item->ArmorAttachBone.ToString().StartsWith(TEXT("foot")))
+	{
+		Sounds->PlayNow(bPutOn ? EAedirUISound::WearShoes : EAedirUISound::TakeOffShoes, 1.f, *Item->GetName());
+	}
+	else if (Kind == EAedirItemSoundKind::Clothing || Kind == EAedirItemSoundKind::LightArmour)
+	{
+		Sounds->PlayNow(bPutOn ? EAedirUISound::WearClothing : EAedirUISound::TakeOffClothing, 1.f, *Item->GetName());
+	}
+	else
+	{
+		Sounds->PlayNow(UAedirUISoundTable::GetItemSound(Kind, bPutOn), 1.f, *Item->GetName());
+	}
+}
+
+void UAedirUISoundSubsystem::PlayRelease(const AAedirCreature* Creature, const AAedirItemActor* Item)
+{
+	if (!Creature || !Item || !Creature->IsPlayerControlled() || !Creature->IsLocallyControlled())
+	{
+		return;
+	}
+	UWorld* World = Creature->GetWorld();
+	if (UAedirUISoundSubsystem* Sounds = World ? World->GetSubsystem<UAedirUISoundSubsystem>() : nullptr)
+	{
+		Sounds->PlayNow(EAedirUISound::ItemRelease, 1.f, *Item->GetName());
+	}
+}
+
 bool UAedirUISoundSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
 {
 	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+void UAedirUISoundSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (InWorld.GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	const UAedirUISoundTable& Table = UAedirUISoundTable::Get();
+	TArray<FSoftObjectPath> Paths;
+	for (int32 Index = 0; Index < static_cast<int32>(EAedirUISound::Count); ++Index)
+	{
+		if (const FAedirUISoundEntry* Entry = Table.Find(static_cast<EAedirUISound>(Index)))
+		{
+			for (const TSoftObjectPtr<USoundBase>& Take : Entry->Takes)
+			{
+				if (!Take.IsNull())
+				{
+					Paths.AddUnique(Take.ToSoftObjectPath());
+				}
+			}
+		}
+	}
+	if (!Paths.IsEmpty())
+	{
+		TakesPreload = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths));
+	}
 }
 
 TStatId UAedirUISoundSubsystem::GetStatId() const
@@ -138,10 +246,14 @@ void UAedirUISoundSubsystem::PlayNow(EAedirUISound Sound, float VolumeScale, con
 	LastPlayed[Index] = Now;
 
 	const float Pitch = FMath::FRandRange(Entry->PitchMinMax.X, Entry->PitchMinMax.Y);
-	const float Volume = Entry->Volume * Table.MasterVolume * FMath::Max(VolumeScale, 0.f) * UAedirSettingsSubsystem::GetValues().EffectsVolume;
+	const float Jitter = Entry->VolumeJitterDb > 0.f ? FMath::Pow(10.f, FMath::FRandRange(-Entry->VolumeJitterDb, Entry->VolumeJitterDb) / 20.f) : 1.f;
+	const float Volume = Jitter * Entry->Volume * Table.GetGroupGain(Sound) * Table.MasterVolume * FMath::Max(VolumeScale, 0.f) * UAedirSettingsSubsystem::GetValues().EffectsVolume;
 	USoundBase* SoundAsset = Options[Chosen];
-	UE_CLOG(CVarAedirUiSoundLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[UISound] %s take %d volume %.2f pitch %.3f -> %s%s%s"),
-		UAedirUISoundTable::GetName(Sound), Chosen, Volume, Pitch, *SoundAsset->GetName(), *Why ? TEXT(" for ") : TEXT(""), Why);
+	// Logged on the sound engine's own clock, the one the mix recording (aedir.RecordMix) runs on.
+	const FAudioDevice* Device = GetWorld()->GetAudioDeviceRaw();
+	const double AudioClock = Device ? Device->GetAudioClock() : Now;
+	UE_CLOG(CVarAedirUiSoundLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[UISound] %.3f %s take %d volume %.2f pitch %.3f -> %s%s%s"),
+		AudioClock, UAedirUISoundTable::GetName(Sound), Chosen, Volume, Pitch, *SoundAsset->GetName(), *Why ? TEXT(" for ") : TEXT(""), Why);
 	UGameplayStatics::PlaySound2D(GetWorld(), SoundAsset, Volume, Pitch, 0.f, nullptr, nullptr, true);
 }
 

@@ -50,6 +50,7 @@ void SAedirDialogue::Construct(const FArguments& InArgs)
 	Npc = InArgs._Npc;
 	Player = InArgs._Player;
 	OnClose = InArgs._OnClose;
+	bOrdersOnly = InArgs._OrdersOnly;
 
 	const AAedirNpc* Other = Npc.Get();
 	const AAedirPlayerCharacter* Me = Player.Get();
@@ -99,7 +100,7 @@ void SAedirDialogue::Construct(const FArguments& InArgs)
 			SNew(SBox).WidthOverride(DialogueSpeechWidth)
 			[
 				SAssignNew(SpeechText, STextBlock)
-				.Text(Other && Me ? Other->GetGreeting(Me) : FText::GetEmpty())
+				.Text(Other && Me && !bOrdersOnly ? Other->GetGreeting(Me) : FText::GetEmpty())
 				.Font(AedirUIStyle::LightFont(DialogueSpeechFontSize))
 				.ColorAndOpacity(AedirUIStyle::IvoryBright)
 				.ShadowOffset(FVector2D(1.5f, 1.5f))
@@ -171,6 +172,10 @@ void SAedirDialogue::RebuildTopics()
 	if (const AAedirNpc* Other = Npc.Get(); Other && Player.IsValid())
 	{
 		Other->BuildTopics(Player.Get(), Topics);
+		if (bOrdersOnly)
+		{
+			Topics.RemoveAll([](const FAedirDialogueTopic& Topic) { return !Topic.bOrder; });
+		}
 	}
 	Selected = FMath::Clamp(Selected, 0, FMath::Max(Topics.Num() - 1, 0));
 
@@ -319,7 +324,11 @@ FReply SAedirDialogue::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& I
 	}
 	if (Key == EKeys::Enter || Key == EKeys::E || Key == EKeys::SpaceBar)
 	{
-		Choose(Selected);
+		// The key that opened this, still held down, chooses nothing.
+		if (!InKeyEvent.IsRepeat())
+		{
+			Choose(Selected);
+		}
 		return FReply::Handled();
 	}
 	return FReply::Unhandled();

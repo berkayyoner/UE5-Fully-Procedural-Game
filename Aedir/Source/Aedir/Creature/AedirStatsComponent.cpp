@@ -6,14 +6,8 @@
 
 namespace
 {
-	// The senses come back this long after the last blow, at this many points a second, quicker on one's feet; one knocked
-	// senseless wakes with this many back.
-	constexpr float StatsConsciousnessQuietSeconds = 3.f;
 	// The strength of an ordinary grown man, which the body's proportions are laid out for.
 	constexpr float StatsUsualStrength = 10.f;
-	constexpr float StatsConsciousnessRegen = 9.f;
-	constexpr float StatsConsciousnessOutRegen = 6.f;
-	constexpr float StatsConsciousnessWakeAt = 35.f;
 	constexpr float StatsHungerSeconds = 2400.f;
 	constexpr float StatsThirstSeconds = 1500.f;
 	constexpr float StatsNeedRunSpeed = 500.f;
@@ -153,16 +147,16 @@ void UAedirStatsComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		Consciousness = 0.f;
 		if (KnockoutSecondsLeft <= 0.f)
 		{
-			Consciousness = StatsConsciousnessWakeAt;
+			Consciousness = ConsciousnessWakeAt;
 			bKnockedOut = !bHasWits;
-			ConsciousnessQuietSeconds = StatsConsciousnessQuietSeconds;
+			ConsciousnessQuietSeconds = ConsciousnessBackAfterSeconds;
 			UE_LOG(LogAedir, Log, TEXT("[Senses] %s comes round from the knock to the head."), *GetNameSafe(GetOwner()));
 		}
 	}
-	else if (Consciousness < 100.f && ConsciousnessQuietSeconds >= StatsConsciousnessQuietSeconds)
+	else if (Consciousness < 100.f && ConsciousnessQuietSeconds >= ConsciousnessBackAfterSeconds)
 	{
-		Consciousness = FMath::Min(Consciousness + DeltaTime * (bKnockedOut ? StatsConsciousnessOutRegen : StatsConsciousnessRegen), 100.f);
-		if (bKnockedOut && bHasWits && Consciousness >= StatsConsciousnessWakeAt)
+		Consciousness = FMath::Min(Consciousness + DeltaTime * (bKnockedOut ? ConsciousnessOutRegenPerSecond : ConsciousnessRegenPerSecond), 100.f);
+		if (bKnockedOut && bHasWits && Consciousness >= ConsciousnessWakeAt)
 		{
 			bKnockedOut = false;
 			UE_LOG(LogAedir, Log, TEXT("[Senses] %s comes round."), *GetNameSafe(GetOwner()));
@@ -313,6 +307,12 @@ void UAedirStatsComponent::SetBloodCapacity(float NewCapacity)
 	}
 }
 
+void UAedirStatsComponent::GetRestNeedLossPerSecond(float& OutHunger, float& OutThirst)
+{
+	OutHunger = 100.f / StatsHungerSeconds;
+	OutThirst = 100.f / StatsThirstSeconds;
+}
+
 void UAedirStatsComponent::SetNeeds(float NewHunger, float NewThirst)
 {
 	Hunger = FMath::Clamp(NewHunger, 0.f, 100.f);
@@ -445,7 +445,7 @@ float UAedirStatsComponent::ApplyDamage(float Amount, EAedirHarm Harm)
 	}
 
 	HealthQuietSeconds = 0.f;
-	const float Floor = bKnock ? MaxHealth * KnockHealthFloor : 0.f;
+	const float Floor = bKnock ? MaxHealth * KnockHealthFloor : Harm == EAedirHarm::Blow ? MaxHealth * BlowHealthFloor : 0.f;
 	const float AppliedDamage = FMath::Min(Amount, FMath::Max(Health - Floor, 0.f));
 	Health -= AppliedDamage;
 	if (bKnock)
@@ -713,6 +713,10 @@ float UAedirStatsComponent::GetStrengthGrowth() const
 
 float UAedirStatsComponent::GetBulkScale() const
 {
+	if (bBulkFromShape)
+	{
+		return 1.f;
+	}
 	const float Range = StrengthMax - StrengthMin;
 	const float Alpha = Range > 0.f ? FMath::Clamp((Strength - StrengthMin) / Range, 0.f, 1.f) : 0.f;
 	return FMath::Lerp(MinBulkScale, MaxBulkScale, Alpha);

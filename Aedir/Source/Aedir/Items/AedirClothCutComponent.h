@@ -61,6 +61,24 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0, ClampMax=1))
 	float BraiesSoakShare = 0.9f;
 
+	// A limb cut off cuts through what is worn over the cut line: a ring of SeverRingCuts slits round the limb where the
+	// cloth crosses the line (within SeverRingBandCm of it and SeverRingMostCm of the joint), each SeverRingOverlap times
+	// its share of the way round so they meet, gaping SeverCutHalfWidthCm; the part beyond goes with the limb.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=3, ClampMax=16))
+	int32 SeverRingCuts = 8;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0.2))
+	float SeverRingBandCm = 2.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=1))
+	float SeverRingMostCm = 14.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=1))
+	float SeverRingOverlap = 1.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothCut", meta=(ClampMin=0.05))
+	float SeverCutHalfWidthCm = 1.2f;
+
 	// The cuts and the blood of the braies, which stay on the body.
 	UPROPERTY(ReplicatedUsing=OnRep_Braies)
 	TArray<FAedirClothCut> BraiesCuts;
@@ -74,6 +92,12 @@ public:
 private:
 	UFUNCTION()
 	void HandleWounded(EAedirWoundType Type, FName Bone, float Severity);
+
+	UFUNCTION()
+	void HandleSevered(FName Bone, FVector PlanePoint, FVector PlaneNormal);
+
+	// The ring of slits a cut line (in the bind pose) leaves in a piece's cloth; none where its cloth does not cross it.
+	void RingCuts(const USkinnedMeshComponent* Cloth, const FVector& Where, const FVector& Out, TArray<FAedirClothCut>& Cuts) const;
 
 	UFUNCTION()
 	void OnRep_Braies();

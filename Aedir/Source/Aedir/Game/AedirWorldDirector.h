@@ -23,6 +23,10 @@ namespace AedirWorldDirector
 	// on the highest hill, a cave in a hillside, rock outcrops, fallen trees, a campfire and torches.
 	AEDIR_API void AddScenery(UWorld* World);
 
+	// The test level, at every start: every weapon, every garment and every piece of armour of the catalog laid on the
+	// ground near where the player starts, each kind in its own tidy rows, so any of them can be picked up and worn.
+	AEDIR_API void LayOutDemoArmoury(UWorld* World);
+
 	// The height of the water's surface at a point, if the point is in the water.
 	AEDIR_API bool GetWaterSurface(const UWorld* World, const FVector& Point, float& OutZ);
 }

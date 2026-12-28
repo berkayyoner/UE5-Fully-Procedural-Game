@@ -139,8 +139,8 @@ private:
 
 	TArray<FAedirSettingOption> Options;
 	float MasterVolume = 1.f;
-	// NVIDIA Image Scaling sharpening of the final picture, through the NIS plugin's console variables when it is loaded.
-	bool bNISSharpening = false;
+	// NVIDIA Image Scaling sharpening of the final picture, through the NIS plugin's console variables when it is loaded. On at 0.5 on first launch; NIS is a plain shader pass, so it runs on any GPU vendor.
+	bool bNISSharpening = true;
 	float NISSharpness = 0.5f;
 	int32 SavedMonitor = INDEX_NONE;
 	bool bWorldReadyApplied = false;

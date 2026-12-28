@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
@@ -123,6 +123,11 @@ private:
 
 	UPROPERTY(Transient)
 	TMap<FSoftObjectPath, TObjectPtr<UObject>> LoadedAssets;
+
+	// The step cues of every kind of ground and gait, the water rings and the footprint's material, loaded in the background
+	// as the body begins, so its first step on a new ground does not stop the game to read them from disk; held for as
+	// long as the body is.
+	TSharedPtr<struct FStreamableHandle> StepPreload;
 
 	float FootWetness[2] = { 0.f, 0.f };
 	float PreviousLift[2] = { 0.f, 0.f };

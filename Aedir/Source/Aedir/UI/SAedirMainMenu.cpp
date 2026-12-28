@@ -17,6 +17,8 @@
 namespace
 {
 	constexpr int32 MainMenuMaxSaves = 8;
+	// Continue, Load and the save pickers of Co-op stay hidden until saves are real; the demo always starts fresh.
+	constexpr bool bMainMenuShowSaves = false;
 	const TCHAR* const MainMenuDefaultAddress = TEXT("127.0.0.1");
 
 	const TCHAR* const MainMenuCredits = TEXT("AEDIR\n\nA game of the two moons.\n\nMade by Berkay Oner.\nBuilt in Unreal Engine.\nScanned models and sound from the Medieval Village sample by Epic Games and Quixel Megascans.\n\nArmour: Free - Male Armour -4- Game Ready by KaanTezcan, CC BY 4.0, cut and fitted to the body of this game.\nSwords and axes: Atris swords and Atris axes by Petr Luchko.\nTrees: Quixel Megaplants. Grass and flowers: Interactive Open World Foliage by Project Nature. Blood: Vefects.");
@@ -97,20 +99,20 @@ void SAedirMainMenu::BuildRows()
 	switch (Page)
 	{
 	case EPage::Root:
-		if (!Saves.IsEmpty())
+		if (bMainMenuShowSaves && !Saves.IsEmpty())
 		{
 			const FString Newest = Saves[0].Slot;
 			Rows.Add({ TEXT("Continue"), [Sessions, Newest]() { if (Sessions) { Sessions->StartFromSave(Newest, false); } } });
 		}
-		Rows.Add({ TEXT("New Game"), [Sessions]() { if (Sessions) { Sessions->StartFromSave(FString(), false); } } });
-		if (!Saves.IsEmpty())
+		Rows.Add({ TEXT("Play Demo"), [Sessions]() { if (Sessions) { Sessions->StartFromSave(FString(), false); } } });
+		if (bMainMenuShowSaves && !Saves.IsEmpty())
 		{
 			Rows.Add({ TEXT("Load"), [this]() { GoTo(EPage::Load); } });
 		}
 		Rows.Add({ TEXT("Co-op"), [this]() { GoTo(EPage::Coop); } });
 		Rows.Add({ TEXT("Credits"), [this]() { GoTo(EPage::Credits); } });
 		Rows.Add({ TEXT("Settings"), [this]() { OnSettings.ExecuteIfBound(); } });
-		Rows.Add({ TEXT("Exit"), [this]() { GoTo(EPage::ExitConfirm); } });
+		Rows.Add({ TEXT("Quit"), [this]() { GoTo(EPage::ExitConfirm); } });
 		break;
 
 	case EPage::Load:
@@ -119,8 +121,18 @@ void SAedirMainMenu::BuildRows()
 		break;
 
 	case EPage::Coop:
-		Rows.Add({ TEXT("Host"), [this]() { GoTo(EPage::HostPick); } });
-		Rows.Add({ TEXT("Join"), [this]() { GoTo(EPage::JoinPick); } });
+		if (bMainMenuShowSaves)
+		{
+			Rows.Add({ TEXT("Host"), [this]() { GoTo(EPage::HostPick); } });
+			Rows.Add({ TEXT("Join"), [this]() { GoTo(EPage::JoinPick); } });
+		}
+		else
+		{
+			// Without saves the host opens the demo for friends at once, and a guest goes straight to the address.
+			Note = TEXT("Host opens the demo for friends to join. Join connects to a host's address.");
+			Rows.Add({ TEXT("Host"), [Sessions]() { if (Sessions) { Sessions->StartFromSave(FString(), true); } } });
+			Rows.Add({ TEXT("Join"), [this]() { PickedSlot.Reset(); GoTo(EPage::JoinAddress); } });
+		}
 		Rows.Add({ TEXT("Back"), [this]() { GoBack(); } });
 		break;
 
@@ -152,7 +164,7 @@ void SAedirMainMenu::BuildRows()
 
 	case EPage::ExitConfirm:
 		Note = TEXT("Leave the game?");
-		Rows.Add({ TEXT("Exit to Desktop"), [this]()
+		Rows.Add({ TEXT("Quit to Desktop"), [this]()
 		{
 			UWorld* Current = World.Get();
 			UKismetSystemLibrary::QuitGame(Current, Current ? Current->GetFirstPlayerController() : nullptr, EQuitPreference::Quit, false);
@@ -247,7 +259,7 @@ void SAedirMainMenu::GoBack()
 		GoTo(EPage::Coop);
 		break;
 	case EPage::JoinAddress:
-		GoTo(EPage::JoinPick);
+		GoTo(bMainMenuShowSaves ? EPage::JoinPick : EPage::Coop);
 		break;
 	default:
 		GoTo(EPage::Root);

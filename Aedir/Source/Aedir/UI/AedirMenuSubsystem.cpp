@@ -11,6 +11,7 @@
 #include "Camera/CameraComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "EngineUtils.h"
+#include "Creature/AedirStatsComponent.h"
 #include "Npc/AedirNpc.h"
 #include "Weather/AedirWeatherManager.h"
 #include "Engine/Engine.h"
@@ -26,6 +27,8 @@
 #include "UI/SAedirMenu.h"
 #include "UI/SAedirPauseMenu.h"
 #include "UI/SAedirRadialMenu.h"
+#include "UObject/UObjectGlobals.h"
+#include "Framework/Application/SlateApplication.h"
 
 namespace
 {
@@ -218,7 +221,7 @@ void UAedirMenuSubsystem::OpenMap()
 	}
 }
 
-void UAedirMenuSubsystem::OpenDialogue(AAedirNpc* Npc)
+void UAedirMenuSubsystem::OpenDialogue(AAedirNpc* Npc, bool bOrdersOnly)
 {
 	APlayerController* PlayerController = PrepareToOpen();
 	if (!PlayerController || !Npc)
@@ -230,22 +233,32 @@ void UAedirMenuSubsystem::OpenDialogue(AAedirNpc* Npc)
 	DialogueWidget = SNew(SAedirDialogue)
 		.Npc(TWeakObjectPtr<AAedirNpc>(Npc))
 		.Player(TWeakObjectPtr<AAedirPlayerCharacter>(Player))
+		.OrdersOnly(bOrdersOnly)
 		.OnClose(FSimpleDelegate::CreateUObject(this, &UAedirMenuSubsystem::CloseMenu));
 	GEngine->GameViewport->AddViewportWidgetContent(DialogueWidget.ToSharedRef(), MenuZOrder);
 
-	// The game runs on; only the two talking move.
+	// The whole world runs on, a fight too.
 	BeginUIMode(PlayerController, DialogueWidget.ToSharedRef(), false);
 
 	if (Player)
 	{
 		Player->MoveLocal(FVector2D::ZeroVector);
 		DialogueNpc = Npc;
+		// The orders alone are given at a glance: the view stays the player's own and the follower goes on with what it does.
+		if (bOrdersOnly)
+		{
+			return;
+		}
 		// The view turns to the one spoken to.
 		const FRotator Toward = (Npc->GetPawnViewLocation() - Player->GetPawnViewLocation()).Rotation();
 		PlayerController->SetControlRotation(FRotator(FMath::Clamp(Toward.Pitch, -20.f, 20.f), Toward.Yaw, 0.f));
 		Npc->BeginConversation(Player);
 		Npc->Speak(Npc->GetGreeting(Player));
-		FreezeWorldFor(Npc, Player);
+		// In a fight the view stays behind the player, who may have to break off and defend themself.
+		if (Npc->IsFighting())
+		{
+			return;
+		}
 
 		// As in Skyrim the view comes in over the shoulder onto the face of the one spoken to.
 		// The face itself, wherever the head is, not where the eyes would be on a body of standard height.
@@ -267,57 +280,16 @@ void UAedirMenuSubsystem::OpenDialogue(AAedirNpc* Npc)
 	}
 }
 
-void UAedirMenuSubsystem::FreezeWorldFor(const AActor* Speaker, const AActor* Listener)
+void UAedirMenuSubsystem::UpdateDialogue()
 {
-	ThawWorld();
-	UWorld* World = GetWorld();
-	if (!World || World->GetNetMode() != NM_Standalone)
+	// The world runs on through a talk: one of the two dead, down or turned on the other ends it.
+	const ULocalPlayer* Local = GetLocalPlayer();
+	const APlayerController* Controller = DialogueWidget.IsValid() && Local ? Local->GetPlayerController(GetWorld()) : nullptr;
+	const AAedirPlayerCharacter* Player = Controller ? Cast<AAedirPlayerCharacter>(Controller->GetPawn()) : nullptr;
+	if (Player && (!DialogueNpc.IsValid() || !DialogueNpc->CanTalkTo(Player) || (Player->Stats && Player->Stats->IsDead())))
 	{
-		return;
+		CloseMenu();
 	}
-
-	// Every other living thing and the sky stop where they are; their bodies keep standing on their own muscles.
-	for (TActorIterator<AActor> It(World); It; ++It)
-	{
-		AActor* Actor = *It;
-		if (Actor == Speaker || Actor == Listener || !(Actor->IsA<AAedirCreature>() || Actor->IsA<AAedirWeatherManager>()))
-		{
-			continue;
-		}
-		if (Actor->IsActorTickEnabled())
-		{
-			Actor->SetActorTickEnabled(false);
-			FrozenActors.Add(Actor);
-		}
-		for (UActorComponent* Component : Actor->GetComponents())
-		{
-			if (Component && Component->IsComponentTickEnabled())
-			{
-				Component->SetComponentTickEnabled(false);
-				FrozenComponents.Add(Component);
-			}
-		}
-	}
-}
-
-void UAedirMenuSubsystem::ThawWorld()
-{
-	for (const TWeakObjectPtr<AActor>& Actor : FrozenActors)
-	{
-		if (Actor.IsValid())
-		{
-			Actor->SetActorTickEnabled(true);
-		}
-	}
-	for (const TWeakObjectPtr<UActorComponent>& Component : FrozenComponents)
-	{
-		if (Component.IsValid())
-		{
-			Component->SetComponentTickEnabled(true);
-		}
-	}
-	FrozenActors.Reset();
-	FrozenComponents.Reset();
 }
 
 void UAedirMenuSubsystem::OpenMainMenu()
@@ -328,7 +300,6 @@ void UAedirMenuSubsystem::OpenMainMenu()
 		CloseMenu();
 		CloseCharacterCreation();
 	}
-	ThawWorld();
 	bPausedByMenu = false;
 
 	const ULocalPlayer* Local = GetLocalPlayer();
@@ -401,7 +372,6 @@ void UAedirMenuSubsystem::CloseMenu()
 		const TSharedRef<SAedirDialogue> ClosingDialogue = DialogueWidget.ToSharedRef();
 		DialogueWidget.Reset();
 		RemoveUIWidget(ClosingDialogue);
-		ThawWorld();
 		if (DialogueNpc.IsValid())
 		{
 			DialogueNpc->EndConversation();
@@ -558,8 +528,35 @@ bool UAedirMenuSubsystem::IsCharacterCreationOpen() const
 	return CreationWidget.IsValid();
 }
 
+void UAedirMenuSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	PreLoadMapHandle = FCoreUObjectDelegates::PreLoadMap.AddUObject(this, &UAedirMenuSubsystem::HandlePreLoadMap);
+}
+
+void UAedirMenuSubsystem::HandlePreLoadMap(const FString& MapName)
+{
+	if (!MainMenuWidget.IsValid())
+	{
+		return;
+	}
+	CloseMainMenu();
+	const ULocalPlayer* Local = GetLocalPlayer();
+	if (APlayerController* PlayerController = Local ? Local->GetPlayerController(GetWorld()) : nullptr)
+	{
+		PlayerController->SetInputMode(FInputModeGameOnly());
+		PlayerController->SetShowMouseCursor(false);
+	}
+	if (GEngine && GEngine->GameViewport)
+	{
+		FSlateApplication::Get().SetAllUserFocusToGameViewport();
+	}
+}
+
 void UAedirMenuSubsystem::Deinitialize()
 {
+	FCoreUObjectDelegates::PreLoadMap.Remove(PreLoadMapHandle);
+	CloseMainMenu();
 	if (GEngine && GEngine->GameViewport)
 	{
 		if (MenuWidget.IsValid())

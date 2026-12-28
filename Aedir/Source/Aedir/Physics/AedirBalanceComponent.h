@@ -14,6 +14,10 @@ class UCharacterMovementComponent;
 class UAedirStatsComponent;
 class UPrimitiveComponent;
 class UPhysicalAnimationComponent;
+class UAedirCombatComponent;
+class UAedirInteractionComponent;
+class UAedirGaitComponent;
+class UAedirFistArms;
 class USkeletalMeshComponent;
 
 // How a body that is down gets back on its feet, which depends on how it lies.
@@ -167,6 +171,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
 	float StumbleWalkSpeed = 300.f;
 
+	// A shove walks the capsule the way the balance went (the old stumble walk). Off, the capsule is walked by nobody: the
+	// body moves and the capsule follows it (bCapsuleFollowsBody), and the feet step after it as the weight has them.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture")
+	bool bShoveWalksCapsule = true;
+
+	// The capsule is drawn after the trunk where the trunk goes faster than it, CapsuleFollowPerSecond of the difference a
+	// second, once that is past CapsuleFollowFromSpeed: the body leads and the capsule (and the steps with it) follows,
+	// rather than holding it back.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture")
+	bool bCapsuleFollowsBody = false;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0"))
+	float CapsuleFollowPerSecond = 6.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", Units="CentimetersPerSecond"))
+	float CapsuleFollowFromSpeed = 30.f;
+
 	// The hurried walk dies away over this long after the blow that started it, however long the balance takes to come
 	// back, so a hard blow throws the body a few steps, not across the field: slowly at first, then quickly.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
@@ -261,6 +280,28 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
 	float FallLooseArmKeep = 0.5f;
 
+	// Falling awake, the arms' springs are not dropped: they keep at least FallArmSpringShare of their standing strength,
+	// weakened with the balance lost down to FallArmSpringLeastShare of that with none left, so a hurt body still keeps its
+	// hand on its wound, or reaches out to catch itself, all the way down.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
+	float FallArmSpringShare = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
+	float FallArmSpringLeastShare = 0.5f;
+
+	// Staggering or falling, each elbow's (and wrist's) turn against the arm above it is damped at this rate (per second),
+	// as the joint's own stiffness does: the forearm does not swing and jerk about on a loosened arm.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0"))
+	float ElbowFallDampingPerSecond = 14.f;
+
+	// The same for the neck's and the head's turn against the part under them, so the head goes with the trunk as one chain.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0"))
+	float NeckFallDampingPerSecond = 12.f;
+
+	// How shaken the body is (handed to the muscles, see HeadPostureShakenShare) eases in at once and out over this long.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0.05", Units="s"))
+	float ShakenEaseOutSeconds = 0.6f;
+
 	// Starting to get up, the muscles go from what they keep lying awake to all of it over this long, eased in and out, so
 	// the body tightens into getting up little by little instead of stiffening in one frame.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.05", Units="s"))
@@ -289,6 +330,20 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0.05", Units="s"))
 	float KnockoutSlackSeconds = 1.f;
+
+	// Knocked out from a folded pose (kneeling or crouched in surrender, or crouching), the muscles keep no more than this of
+	// their hold and let it go over FoldedKnockoutSlackSeconds: held at FaintTone, the folded legs were driven to the lying
+	// pose hard enough to snap open and throw the body up off the ground.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
+	float FoldedKnockoutTone = 0.1f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0.05", Units="s"))
+	float FoldedKnockoutSlackSeconds = 0.35f;
+
+	// Knocked out on its feet (not from a folded pose) the body slumps: the knees go and it sinks toward its seat as the
+	// muscles let go, instead of falling over stiff.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down")
+	bool bKnockoutSlumps = true;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
 	float BloodFaintBelowShare = 0.5f;
@@ -410,6 +465,39 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance", meta=(ClampMin="30", ClampMax="150"))
 	float DownElbowBendDegrees = 85.f;
 
+	// The body's own elbow joints let the forearm bend some 60 degrees backwards (they bend as far either way of their
+	// middle). Each elbow is stopped here instead, in every state, living, lying or dead: bent back no further than
+	// ElbowStopDegreesMinMax.X past straight, nor folded past .Y, measured along the elbow's own fold. Past either end the
+	// forearm's turn on is taken off and it is brought back inside at ElbowStopReturnPerSecond.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Arms")
+	bool bElbowStop = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Arms")
+	FVector2D ElbowStopDegreesMinMax = FVector2D(-5.f, 150.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Arms", meta=(ClampMin="0"))
+	float ElbowStopReturnPerSecond = 12.f;
+
+	// The stop comes on over this many degrees past either end, not at once, so an arm hanging near straight does not chatter on it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Arms", meta=(ClampMin="0.1"))
+	float ElbowStopSoftDegrees = 4.f;
+
+	// A person's arm, for the log of turns past it (aedir.ArmAngleLog): the elbow bent back past .X or folded past .Y
+	// (degrees along its fold), bent sideways off its fold more than ElbowSideMostDegrees, the upper arm reaching back
+	// behind the chest more than ShoulderBackMostDegrees past straight down the side, the hand bent off the forearm more
+	// than WristMostDegrees.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Arms")
+	FVector2D ElbowHumanDegreesMinMax = FVector2D(-12.f, 160.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Arms")
+	float ElbowSideMostDegrees = 35.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Arms")
+	float ShoulderBackMostDegrees = 65.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Arms")
+	float WristMostDegrees = 90.f;
+
 	// A fist (or a hand) driven into something fixed, a wall, a tree, a rock, standing: it sounds as a fist on a forearm
 	// from this speed on, the slow take up to the middle of these two and the hard one past it (cm/s); it is hurt past the
 	// harmless speed, the wound this share of the blow's energy and this much damage for each cm/s past it; and it springs
@@ -469,6 +557,30 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Fist", meta=(ClampMin="0"))
 	float HeadKnockWoundShare = 0.55f;
 
+	// A head is hurt by something fixed from this speed on (cm/s), slower than a fist: the weight of the body leaning into
+	// it comes to a stop on the brow (HeadKnockCrushKg behind it, not a fist's FistWorldWoundKg).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Fist", meta=(ClampMin="0", Units="cm/s"))
+	float HeadKnockHarmlessSpeed = 150.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Fist", meta=(ClampMin="0", Units="kg"))
+	float HeadKnockCrushKg = 12.f;
+
+	// Each hard knock on something fixed also crushes the place that struck it, as blows on one place of a body do (the
+	// wound component's crush: the skin splits and bleeds after a few, the flesh is crushed, a bad one cracks the bone):
+	// this share of the knock's energy (half the weight behind it times its speed squared), times how hard the thing is,
+	// stone and metal, wood, earth (0 to 1; a soft thing gives and spares the hand).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Fist", meta=(ClampMin="0"))
+	float FistWorldCrushShare = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Fist", meta=(ClampMin="0", ClampMax="1"))
+	float KnockHardStone = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Fist", meta=(ClampMin="0", ClampMax="1"))
+	float KnockHardWood = 0.75f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Fist", meta=(ClampMin="0", ClampMax="1"))
+	float KnockHardEarth = 0.25f;
+
 	// A body already lying on the ground takes this share of the push of a blow or a kick a standing one would: it has
 	// the ground under it and nothing to be thrown off, so it is shoved, not sent flying.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Down", meta=(ClampMin="0", ClampMax="1"))
@@ -510,54 +622,98 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance", meta=(ClampMin="0", ClampMax="1"))
 	float FallTipBelowBalance = 0.5f;
 
-	// Going over, the legs give and the hips sink, faster and faster: below SinkFromBalance of its balance they drop with up
-	// to SinkGravityShare of a fall's pull (all of it at no balance left, as the balance lost between to the power
-	// SinkLossPower); the body goes down once the hips have sunk FallSinkCm (for a body of size 1). Its balance coming back,
-	// the drop is taken hold of at SinkRecoverBrake a second; back above SinkFromBalance the hips rise again at SinkRiseSpeed
-	// (cm/s).
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Sink", meta=(ClampMin="0", ClampMax="1"))
-	float SinkFromBalance = 0.6f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Sink", meta=(ClampMin="0", ClampMax="1"))
-	float SinkGravityShare = 0.9f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Sink", meta=(ClampMin="0.5"))
-	float SinkLossPower = 1.2f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Sink", meta=(ClampMin="0"))
-	float SinkRecoverBrake = 2.f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Sink")
-	float FallSinkCm = 48.f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Sink")
-	float SinkRiseSpeed = 60.f;
-
-	// How far the hips have sunk under a lost balance or a weight gone past the feet, in the world's cm.
-	float GetBalanceSinkCm() const { return SinkCm + SettleSinkNow + ToppleSinkCm; }
-
-	// The weight past the edge of the feet is the body going over, and the further past the faster (judged with both feet
-	// down: while one steps, as it was when it went up): beyond ToppleFreeCm,
-	// for every cm further out the hips tip that way by ToppleTipDegreesPerSecondPerCmMinMax and sink by
-	// ToppleSinkCmPerSecondPerCmMinMax (X just past the edge, Y at ToppleFallOutsideCm, in between by the distance), and from
-	// ToppleStepFromCm out a foot steps after it. Brought back over the feet, the hips straighten at
-	// ToppleTipReturnDegreesPerSecond and come up again at SinkRiseSpeed. Not brought back within ToppleCatchSecondsMinMax
-	// (Y just past the edge, X at ToppleFallOutsideCm), ToppleFallOutsideCm or more past the edge for ToppleFallConfirmSeconds,
-	// or sunk FallSinkCm, the body falls. All distances for a body of size 1.
+	// Going over is never moved by hand: the spring that carries the hips (and the trunk's upright hold, and the legs under
+	// them) weakens, and the weight itself tips and lowers the body. The hold is lost for the weight past the edge of the
+	// feet (judged with both feet down: while one steps, as it was when it went up), beyond ToppleFreeCm, at
+	// StandHoldWeakenPerSecondPerCmMinMax of it a second for every cm further out (X just past the edge, Y at
+	// ToppleFallOutsideCm, in between by the distance), and from ToppleStepFromCm out a foot steps after it. Below
+	// SinkFromBalance of its balance it is lost too, StandHoldBalanceWeakenPerSecond a second at no balance left (as the
+	// balance lost between to the power SinkLossPower). Back over the feet with the balance there, it comes back at
+	// StandHoldRecoverPerSecond. All distances for a body of size 1.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", Units="cm"))
 	float ToppleFreeCm = 2.f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple")
-	FVector2D ToppleTipDegreesPerSecondPerCmMinMax = FVector2D(2.0, 5.0);
+	// Going on its own legs faster than this (not staggered, stumbling or just struck), the weight against the feet is not
+	// read as going over: a walker's or runner's weight is always ahead of the feet it stands on, and the capture point
+	// (which counts where the swing foot lands) judges the fall there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", Units="cm/s"))
+	float ToppleSelfMovingSpeed = 60.f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", ClampMax="45"))
-	float ToppleTipMaxDegrees = 25.f;
+	// Standing on its own feet with nothing having struck, shoved or staggered it, a body swinging its own trunk and arms
+	// (punching, winding up, turning) is not falling while its real weight is this far or more inside the edge of its feet:
+	// the capture point then neither asks for a catch step nor takes the hold off the hips. Steps and the hold's give come
+	// from the real weight against the real feet.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(Units="cm"))
+	float CaptureOwnInsideCm = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple")
+	FVector2D StandHoldWeakenPerSecondPerCmMinMax = FVector2D(0.03, 0.08);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0"))
-	float ToppleTipReturnDegreesPerSecond = 40.f;
+	float StandHoldBalanceWeakenPerSecond = 1.2f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple")
-	FVector2D ToppleSinkCmPerSecondPerCmMinMax = FVector2D(1.5, 4.0);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", ClampMax="1"))
+	float SinkFromBalance = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0.5"))
+	float SinkLossPower = 1.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0"))
+	float StandHoldRecoverPerSecond = 1.5f;
+
+	// A blow takes this share of the balance it costs off the hold at once, so the body gives under it and sways back as the
+	// hold returns.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", ClampMax="3"))
+	float StandHoldBlowShare = 1.6f;
+
+	// Worn (hurt and tired, 0 to 1) and with its senses knocked low, a blow takes that much more off the hold: up to
+	// 1 + HitHoldWornGain times worn out, and 1 + HitHoldDazedGain times with no senses left.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0"))
+	float HitHoldWornGain = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0"))
+	float HitHoldDazedGain = 1.5f;
+
+	// A hard blow to the body (belly, chest, the small of the back) of BodyBlowJoulesMinMax.X or more as it lands doubles the
+	// body over and drives it back: the hold on the hips gives BodyBlowHoldDropMinMax (X at the least such blow, Y at
+	// BodyBlowJoulesMinMax.Y and over), the trunk folds over toward where the blow came from at BodyBlowFoldDegreesPerSecond
+	// (as much of it), and it staggers for BodyBlowStaggerSecondsMinMax; the hips pushed back past the feet bring the catch
+	// steps back by the weight's rule.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger")
+	FVector2D BodyBlowJoulesMinMax = FVector2D(14.0, 45.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger")
+	FVector2D BodyBlowHoldDropMinMax = FVector2D(0.12, 0.45);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0"))
+	float BodyBlowFoldDegreesPerSecond = 220.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(Units="s"))
+	FVector2D BodyBlowStaggerSecondsMinMax = FVector2D(0.4, 1.1);
+
+	// Just struck, the hold comes back only BlowHoldRecoverShare as fast, rising to its full pace over BlowHoldRecoverSeconds
+	// after the blow: blow after blow the wobble builds instead of being gone within a frame or two.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0", ClampMax="1"))
+	float BlowHoldRecoverShare = 0.15f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0", Units="s"))
+	float BlowHoldRecoverSeconds = 1.2f;
+
+	// With its senses below ConsciousHoldFrom (a share of them) the hold on the hips comes back no further than down to
+	// ConsciousHoldLeast with none left: a dazed body wobbles and staggers under what a clear one would stand.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0", ClampMax="1"))
+	float ConsciousHoldFrom = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0", ClampMax="1"))
+	float ConsciousHoldLeast = 0.55f;
+
+	// The least of the hold left, the hips and the trunk's upright hold at that share of their pull; the legs and the rest of
+	// the trunk keep StandHoldLegsKeepShare of their strength at none.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", ClampMax="1"))
+	float StandHoldMin = 0.03f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", ClampMax="1"))
+	float StandHoldLegsKeepShare = 0.1f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", Units="cm"))
 	float ToppleStepFromCm = 3.f;
@@ -565,11 +721,303 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="1", Units="cm"))
 	float ToppleFallOutsideCm = 22.f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple")
-	FVector2D ToppleCatchSecondsMinMax = FVector2D(0.35, 1.2);
+	// The body goes down (lets go into its fall) once the hips have really sunk FallSinkCm under where the pose has them, or
+	// the trunk has really tipped FallTipDegrees off the pose's: by then it is already seen going over.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="1", Units="cm"))
+	float FallSinkCm = 30.f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="1", ClampMax="90", Units="Degrees"))
+	float FallTipDegrees = 40.f;
+
+	// A blow hard enough to fell the body takes the hold away at once (to StandHoldMin) and throws the body the way it went:
+	// it folds and goes over by its own weight, and lets go into its fall as any toppling body does. Not gone over within
+	// FelledMostSeconds, it lets go then. Only a body knocked senseless or killed drops limp at once.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0.1", Units="s"))
+	float FelledMostSeconds = 0.9f;
+
+	// The balance, the hold on the hips and whether the body goes over are worked out in steps of this many a second, however
+	// fast the frames come, so a blow turns out the same at 25 frames a second as at 60.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="30", ClampMax="480", Units="Hz"))
+	float BalanceStepHz = 120.f;
+
+	// A push sent as the body lets go lands this long after, and never in the frame it let go.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Topple", meta=(ClampMin="0", Units="s"))
-	float ToppleFallConfirmSeconds = 0.08f;
+	float ToppleDelaySeconds = 0.04f;
+
+	// The capture point: where the weight is falling to, the centre of mass carried on by how fast it really moves for the time
+	// a body of its height takes to fall over (CoM + v * sqrt(h / g)), less as much of that speed along the body's own going
+	// as the going has (the next step catches that, and a body lagging its going is not falling back). How far it lies past the feet
+	// (beyond CaptureFreeCm, standing, and up to CaptureMovingFreeCm more at CaptureMovingSpeed and over, since walking is a
+	// fall caught every step) is how badly the balance is lost. No hold carries a body whose weight is falling past its feet:
+	// from X of CaptureHoldOutCmMinMax past them the hold on the hips and the trunk goes, down to CaptureHoldLeast at Y, as
+	// fast as CaptureHoldDropPerSecond, and the body really tips that way. Less than X past them (a stop from a walk, a sword
+	// swung up) a step catches it with the hold whole. The speed of the body's own arms does not count: it moves them knowing
+	// it. All distances for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture")
+	bool bCapturePointBalance = true;
+
+	// Half the width of the ground a foot stepping out to catch the weight will stand on, counted with the feet while the
+	// step is on its way, for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0"))
+	float CatchFootHalfCm = 8.f;
+
+	// The weight is judged where it would be if the holds that no ground gives (the hips to the capsule, the trunk upright
+	// in the world) let go: their turning force over the body's weight, this share of it, eased over this long, and no more
+	// than this far for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture")
+	bool bCaptureHoldMoment = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", ClampMax="2"))
+	float CaptureHoldMomentShare = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", Units="s"))
+	float CaptureHoldMomentSeconds = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0"))
+	float CaptureHoldMomentMostCm = 80.f;
+
+	// The holds' turn only tells how far the weight would go on over once it is really past the feet: over the feet the
+	// legs stand under it, and what the holds pull there is the legs and the hips straining against each other, not weight
+	// held up (counted in full it judged a body standing over its feet 13-69 cm off them, took its hold, sank its hips,
+	// and the sunk hips strained the more). It counts for no more than this many times what the weight, carried on by its
+	// speed, is past the feet (aedir.HoldMomentOut 0 counts it in full).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0"))
+	float CaptureHoldMomentPerOut = 1.f;
+
+	// Walking on under its own keys (no blow, no stumble), this share of the hold moment counts: the hips pulling the body
+	// along with the capsule, round a turn most of all, is the walk itself and not a weight held up (counted in full it
+	// sank the hips and left a foot behind on every turn of the view).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", ClampMax="1"))
+	float CaptureHoldMomentWalkingShare = 0.f;
+
+	// The share of it counted while the body stands in the fight stance (a mouse button held) with no blow or stumble on it:
+	// the arms winding up and swinging a weapon wrench the trunk hard, but the planted feet take that, and counted in full it
+	// threw the hold off a body standing still and tipped it over.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", ClampMax="1"))
+	float CaptureHoldMomentStanceShare = 0.f;
+
+	// Coming to a stop on its own after the keys are let go (no blow, no stumble), the walking share counts while its own
+	// going is still faster than this: the hips held to a capsule that brakes harder than legs could are that stop, not a
+	// weight held up. Counted in full, a sideways run let go of judged the weight 15-60 cm past the feet with it over them,
+	// the hold gave and the body fell (aedir.HoldMomentStopping 0 counts it in full).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", Units="cm/s"))
+	float CaptureHoldMomentStoppingSpeed = 20.f;
+
+	// Standing, a step the body takes (setting its feet for the fight stance and out of it, round a turn, or a calm step to
+	// catch its weight) is as controlled as a walking one: the weight over the one foot left down takes no balance. It did,
+	// and the step meant to catch the weight cost balance itself and threw a body standing still into a stumble and over.
+	// Under a blow or in a stumble the weight off the feet still counts; a weight really falling still drops the hold.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
+	bool bOwnStepKeepsBalance = true;
+
+	// How long the hips take to firm up to their walking hold once walking on under its own keys, and to go soft again
+	// on a blow, a stumble, a fall or letting go of the keys.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance", meta=(ClampMin="0", Units="s"))
+	float HipWalkEaseSeconds = 0.3f;
+
+	// Only the going the body made itself (walking on, or slowing after it at its braking) is taken off the capture point's
+	// speed; a shove that drags the capsule along counts in full. Off until the gait takes stopping steps: stopped from a
+	// run, the capsule brakes sooner than the body and the run's own speed would be read as a fall.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture")
+	bool bCaptureSelfGoingOnly = false;
+
+	// Slowing after the keys are let go, the body's own going falls at least this fast, whatever the movement's braking.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0"))
+	float CaptureSelfBrakeLeast = 400.f;
+
+	// After the physics was held still (the photo camera) the capture point waits this long before it counts again, while
+	// the bodies put back settle.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", Units="s"))
+	float CaptureAfterPauseSeconds = 0.25f;
+
+	// For this long after a blow or a shove the body is caught unready: the hold goes from X of CaptureBlowHoldOutCmMinMax
+	// past the feet, down to CaptureHoldLeast at Y, instead of CaptureHoldOutCmMinMax.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", Units="s"))
+	float CaptureAfterBlowSeconds = 2.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture")
+	FVector2D CaptureBlowHoldOutCmMinMax = FVector2D(6.0, 20.0);
+
+	// Staggering from a blow, all the body's speed counts, the capsule's too: it is the shove carrying it, not its own going.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture")
+	bool bCaptureStaggerCounts = true;
+
+	// How much of the body's real speed carries the capture point on.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", ClampMax="2"))
+	float CaptureVelocityShare = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", Units="cm"))
+	float CaptureFreeCm = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", Units="cm"))
+	float CaptureMovingFreeCm = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="1"))
+	float CaptureMovingSpeed = 300.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(Units="cm"))
+	FVector2D CaptureHoldOutCmMinMax = FVector2D(10.0, 24.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", ClampMax="1"))
+	float CaptureHoldLeast = 0.04f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0.1"))
+	float CaptureHoldDropPerSecond = 6.f;
+
+	// The hips tip (CaptureLeanDegreesMinMax) and turn (CaptureTurnDegreesMinMax) toward the side the weight falls to, from
+	// X of CaptureLeanOutCmMinMax past the feet to Y, so the body is seen going over that way as the feet hurry after it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(Units="cm"))
+	FVector2D CaptureLeanOutCmMinMax = FVector2D(1.0, 16.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(Units="Degrees"))
+	FVector2D CaptureLeanDegreesMinMax = FVector2D(3.0, 22.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(Units="Degrees"))
+	FVector2D CaptureTurnDegreesMinMax = FVector2D(2.0, 14.0);
+
+	// Catch steps: from X of CaptureStepOutCmMinMax past the feet a foot steps out toward the capture point, calm; by Y the
+	// steps come as quick and long as they get (the urgency the gait sizes and times them by).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(Units="cm"))
+	FVector2D CaptureStepOutCmMinMax = FVector2D(2.0, 16.0);
+
+	// The check (aedir.TrailCheck): a frame with the capture point more than CaptureCheckOutCm past the feet while the hold
+	// is above CaptureCheckHold is a body held up by no force a body has, and counts as a fault.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", Units="cm"))
+	float CaptureCheckOutCm = 20.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Capture", meta=(ClampMin="0", ClampMax="1"))
+	float CaptureCheckHold = 0.5f;
+
+	// Lying down on purpose (the crouch key held): the hold that carries the hips goes down to LieDownHoldLeast over
+	// LieDownSecondsMinMax (X rested and whole, Y worn out or hurt), the hips sink and fold, a hand goes out to the ground
+	// from LieDownHandFromShare of the way, and the body settles down onto the ground under the same hold, not dropped.
+	// Let go before LieDownCommitShare of the way, the hold comes back at LieDownReturnPerSecond and it stands up again;
+	// past it, it goes on down.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(Units="s"))
+	FVector2D LieDownSecondsMinMax = FVector2D(2.4, 1.6);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(ClampMin="0", ClampMax="1"))
+	float LieDownHoldLeast = 0.05f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(ClampMin="0", ClampMax="1"))
+	float LieDownHandFromShare = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(ClampMin="0", ClampMax="1"))
+	float LieDownCommitShare = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(ClampMin="0.1"))
+	float LieDownReturnPerSecond = 1.5f;
+
+	// All the way down and still not let into its physics this long after (on its knees from a mortal wound nothing else
+	// lets it go), the body goes down into its physics. On its knees from a mortal wound (stage 3 on) it cannot begin to lie
+	// down: the wound has it go down when it does.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(ClampMin="0", Units="s"))
+	float LieDownMostSeconds = 2.f;
+
+	// Where the hand goes down: out to the side of the hips and ahead of them, for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(Units="cm"))
+	float LieDownHandSideCm = 30.f;
+	// Down at the end of lying down, the muscles let the body the last of the way for this long, slowing every part
+	// against where it goes by LieSettleSlowPerSecond at first and less and less after.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(ClampMin="0", Units="s"))
+	float LieSettleSeconds = 1.2f;
+
+	// Getting up with one hand kept up for its button or what it holds, after this long getting no further up the other
+	// hand comes down too: getting up wins over the fist.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", Units="s"))
+	float HoistOneHandStallSeconds = 1.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(ClampMin="0"))
+	float LieSettleSlowPerSecond = 8.f;
+	// Settling, the joints narrow from the living room to the limp one in steps this far apart.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(ClampMin="0.01", Units="s"))
+	float LieLimitStepSeconds = 0.05f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|LieDown", meta=(Units="cm"))
+	float LieDownHandForwardCm = 20.f;
+
+	// Starts (true) or stops (false) lying down on purpose.
+	void SetLyingDown(bool bWant);
+
+	// Dev: draw the trunk steadily over with this acceleration (cm/s2, world) for this long, with no blow.
+	void SetDevLean(const FVector& AccelWorld, float Seconds);
+	// How far through lying down on purpose the body is, 0 standing to 1 down.
+	// How far into lying down the body is; just laid down it stays folded as it was while it settles, letting go slowly.
+	float GetLieDownShare() const { return bIsRagdoll && LieSettleLeft > 0.f ? FMath::SmoothStep(0.f, 1.f, LieSettleLeft / FMath::Max(LieSettleSeconds, 0.05f)) : LieDownShare; }
+
+	// How far the capture point lies past the feet, beyond the free margin, for a body of size 1; and where it is.
+	float GetCaptureOutCm() const { return CaptureOutCm; }
+	FVector GetCapturePointWorld() const { return CapturePointWorld; }
+	int32 GetCaptureFaults() const { return CaptureFaults; }
+
+	// How much of the hold that carries the hips is left, 1 all of it.
+	float GetStandHold() const { return StandHold; }
+	// Dev: one line on what holds the hips up standing (the hold, what the capture lets it keep, the holds' turn read as
+	// the weight off the feet), for the low-hips log.
+	FString DescribeStandHold() const;
+	FString DescribeHold() const;
+
+	// How far the hips are set lower by the pose while the body finds its feet after getting up, in the world's cm.
+	float GetBalanceSinkCm() const { return SettleSinkNow + BlowSink; }
+
+	// A blow gives the body way instead of dropping it (aedir.BlowGive). How hard one is goes from the lightest at
+	// BlowGiveJoulesMinMax.X to the hardest at .Y (joules as they land). What it takes off the hold drains out of it over
+	// BlowDrainSecondsMinMax (Y for the lightest, X for the hardest), starting and ending softly; blows add up.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive")
+	FVector2D BlowGiveJoulesMinMax = FVector2D(8.0, 90.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive")
+	FVector2D BlowDrainSecondsMinMax = FVector2D(0.12, 0.4);
+
+	// The hips sink under it by BlowSinkCmMinMax (the lightest to the hardest) with the knees giving, this
+	// much more or less for a blow on the legs or the head, never past BlowSinkMostCm however many come. They go down over
+	// about BlowSinkInSeconds, and what is left of it goes by half every BlowSinkHalfSeconds. For a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive")
+	FVector2D BlowSinkCmMinMax = FVector2D(3.0, 15.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0"))
+	float BlowSinkLegShare = 1.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0"))
+	float BlowSinkHeadShare = 0.7f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0", Units="cm"))
+	float BlowSinkMostCm = 26.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0.02", Units="s"))
+	float BlowSinkInSeconds = 0.22f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0.05", Units="s"))
+	float BlowSinkHalfSeconds = 0.45f;
+
+	// A blow that fells it: the hold runs out over FellSecondsMinMax (Y just hard enough, X twice that and over) and the body
+	// is driven over with FellShoveShare of the shove; the rest its own weight does. Only one on the head FellAtOnceHeadTimes
+	// as hard as fells a body takes the hold and the full shove at once.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive")
+	FVector2D FellSecondsMinMax = FVector2D(0.25, 0.5);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0", ClampMax="1"))
+	float FellShoveShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="1"))
+	float FellAtOnceHeadTimes = 2.5f;
+
+	// The hold carries the hips and the legs. The trunk's muscles go after it once less than GiveTrunkBelowHold is left, down
+	// to GiveTrunkLeast, all of the way in GiveTrunkSeconds at the quickest; the neck's go after the trunk's, down to
+	// GiveNeckLeast in GiveNeckSeconds. They come back the same way as the hold does.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0.01", ClampMax="1"))
+	float GiveTrunkBelowHold = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0", ClampMax="1"))
+	float GiveTrunkLeast = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0.01", Units="s"))
+	float GiveTrunkSeconds = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0", ClampMax="1"))
+	float GiveNeckLeast = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|BlowGive", meta=(ClampMin="0.01", Units="s"))
+	float GiveNeckSeconds = 0.25f;
 
 	// Where the weight settles over the feet as the body stands is learnt over ComSettleSeconds while it is steady. The hips
 	// tip after the weight gone off from there however it got there: more than ComLeanFromCm off, ComLeanDegreesPerCm for
@@ -592,6 +1040,33 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Weight")
 	float ComLeanWalkSpeed = 60.f;
+
+	// Staggering or falling (a blow's stagger, a stumble, felled, or the hold on the hips given below StaggerTiltBelowHold or
+	// the balance below StaggerTiltBelowBalance; never in a stance or standing steady), the hips tip toward where the weight
+	// is off the middle of the feet, as the feet are left behind under a body going over: StaggerTiltDegreesPerCm for every
+	// cm past StaggerTiltDeadZoneCm, at most StaggerTiltMaxDegrees, along that way. The tip comes and goes at
+	// StaggerTiltSmoothingSpeed (per second), back to nothing once the body is steady again.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0", Units="deg"))
+	float StaggerTiltDegreesPerCm = 1.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0", Units="deg"))
+	float StaggerTiltMaxDegrees = 22.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0", Units="cm"))
+	float StaggerTiltDeadZoneCm = 3.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0.1"))
+	float StaggerTiltSmoothingSpeed = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0", ClampMax="1"))
+	float StaggerTiltBelowHold = 0.85f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0", ClampMax="1"))
+	float StaggerTiltBelowBalance = 0.7f;
+
+	// The tilt comes in and goes out eased over this long as the staggering starts and ends, never switched on in one frame.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Stagger", meta=(ClampMin="0.05", Units="s"))
+	float StaggerTiltBlendSeconds = 0.35f;
 
 	// After the body has moved or shifted its feet, where the weight settles is taken afresh for this long, so a step
 	// that ends a little off is a new stance, not the weight gone off.
@@ -670,6 +1145,24 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
 	float BlowSlackReturnSeconds = 0.2f;
 
+	// The part struck, and what hangs from it, is carried a little along with the blow (aedir.BlowCarry): at
+	// BlowCarrySpeedShare of the blow's speed, between these two (cm/s), its muscles down by BlowCarrySlack for
+	// BlowCarrySlackSeconds so they do not stop it at once. A trunk takes BlowCarryTrunkShare of it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0"))
+	float BlowCarrySpeedShare = 0.12f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
+	FVector2D BlowCarrySpeedMinMax = FVector2D(20.0, 160.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))
+	float BlowCarryTrunkShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="0.95"))
+	float BlowCarrySlack = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", Units="s"))
+	float BlowCarrySlackSeconds = 0.12f;
+
 	// The part struck (the trunk, the head or an arm) goes slacker still than the rest: by BlowPartSlackShare of what it has
 	// left for BlowPartSlackSeconds at a push of BlowSoftFullPush (in proportion, up to BlowSlackMaxScale times, as above),
 	// taking hold again over BlowPartReturnSeconds, so the blow is seen where it landed.
@@ -693,6 +1186,25 @@ public:
 	// it takes ImpactDamagePerSpeed of health for each cm/s past it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
 	float ImpactHarmlessSpeed = 380.f;
+
+	// A part meets the ground only as fast as it was going into it the frame before, and this much more (cm/s): the push
+	// the physics gives a part found inside the ground, after a long frame or a teleport, is no speed it came at.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0"))
+	float ImpactApproachSlackCmPerSecond = 100.f;
+
+	// Put somewhere at once (lifted out of the ground, put back in its pose after a long frame), the body hurts nothing it
+	// meets for this long (s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", Units="s"))
+	float ImpactAfterTeleportSeconds = 0.15f;
+
+	// After a thing is put in or taken from either hand, or the hands go onto or off a two-handed grip, the posed hands
+	// move to their new places over some frames: for this long that is not read as a swing to drive the arms in (s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Swing", meta=(ClampMin="0", Units="s"))
+	float SwingHeldChangeGraceSeconds = 0.5f;
+
+	// A frame longer than this is a hitch: the hand's move over it is not read as a swing (s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Swing", meta=(ClampMin="0.02", Units="s"))
+	float SwingReadLongestFrameSeconds = 0.25f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
 	float ImpactWoundShare = 0.8f;
@@ -842,6 +1354,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Upright")
 	float UprightDyingShare = 0.45f;
 
+	// A body stands as strongly as its Strength over this, kept within UprightStrengthShareMinMax: a weak one sags more under
+	// its own weight and gives sooner.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Upright", meta=(ClampMin="1"))
+	float UprightStrengthRef = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Upright")
+	FVector2D UprightStrengthShareMinMax = FVector2D(0.6f, 1.f);
+
 	// Bled out, the spring that carries the hips and every muscle go slack: from BloodSlackFromShare of the blood down to
 	// none, eased, they keep down to BloodSlackStrengthShare of their strength (on top of what lost health takes).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Upright", meta=(ClampMin="0.05", ClampMax="1"))
@@ -852,6 +1372,127 @@ public:
 
 	// How much of their strength the muscles keep for the blood left (see BloodSlackFromShare), 1 with enough of it.
 	float GetBloodStrength() const;
+
+	// A mortal wound: a cut through the skin into the muscle (at least MortalCutDeepShareMin deep, or to the bone, and
+	// MortalCutLeastSeverity bad) on one of MortalWoundBones: the throat and the belly only (a cut on an arm, the shoulder or
+	// the groin is held with one hand, the other side's). On a limb in MortalRootBones (none by default) only within
+	// MortalRootReachCm of the joint with the trunk counts. The body lets
+	// go of what it holds and presses both hands to it; an NPC gives up the fight. Its strength drains with its blood:
+	// staggering at once, bent over the wound from MortalBendBloodShare of its blood, on one knee from MortalOneKneeBloodShare,
+	// on both from MortalBothKneesBloodShare, down on its side from MortalSideBloodShare, each stage held at least
+	// MortalStageLeastSeconds. Its stand hold keeps MortalHoldShareMinMax.Y of its strength staggering, down to .X on both knees.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound")
+	bool bMortalWounds = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound")
+	TArray<FName> MortalWoundBones = { TEXT("neck_01"), TEXT("neck_02"), TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"), TEXT("pelvis") };
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound")
+	TArray<FName> MortalRootBones;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", Units="cm"))
+	float MortalRootReachCm = 14.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalCutDeepShareMin = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalCutLeastSeverity = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalBendBloodShare = 0.9f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalOneKneeBloodShare = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalBothKneesBloodShare = 0.7f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalSideBloodShare = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", Units="s"))
+	float MortalStageLeastSeconds = 2.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound")
+	FVector2D MortalHoldShareMinMax = FVector2D(0.45f, 0.85f);
+
+	// How fast the stand hold follows the stage, a share a second.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0.01"))
+	float MortalHoldEaseRate = 0.5f;
+
+	// Gone down on its side: the sideways shove (cm/s) it goes over with, away from the wound so the hands stay on it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", Units="cm/s"))
+	float MortalSideToppleSpeed = 220.f;
+
+	// It goes over this long after the stage starts: the trunk has come up out of the bend and leans away from the wound.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", Units="s"))
+	float MortalSideLeanSeconds = 1.2f;
+
+	// And this share of it back, against the bend over the wound that would take it onto its face.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalSideToppleBackShare = 0.6f;
+
+	// Going down from both knees (aedir.MortalSag): what holds the trunk and the hips eases out over MortalSagSecondsMinMax
+	// (Y with as much blood as the stage starts at, X with none), down to MortalSagHoldLeast of the hold and MortalSagWaistLeast
+	// of the waist's muscle. The body sags and tips over the way its own weight goes, with no shove; it is let go for good
+	// once it has gone over, or after MortalSagMostSeconds with the hold all out.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound")
+	FVector2D MortalSagSecondsMinMax = FVector2D(2.0, 3.5);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalSagHoldLeast = 0.05f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalSagWaistLeast = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", Units="s"))
+	float MortalSagMostSeconds = 2.5f;
+
+	// Lying with the wound under it, it rolls over (as one giving up rolls onto its back, at SurrenderRollDegrees) until the
+	// wound faces this far up.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="-1", ClampMax="1"))
+	float MortalRollWoundUp = 0.4f;
+
+	// Seconds after going down before it starts to roll the wound up.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", Units="s"))
+	float MortalRollAfterSeconds = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound")
+	bool bMortalNpcGivesUp = true;
+
+	// The stage (see GetMortalStage) from which an NPC gives up: at once by default, so it stops fighting.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="1", ClampMax="5"))
+	int32 MortalNpcGivesUpStage = 1;
+
+	// The fastest a mortally wounded body goes on its feet, in cm/s: a stagger, not a run.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", Units="cm/s"))
+	float MortalMostWalkSpeed = 110.f;
+
+	// Pressed by the hands, a wound bleeds this much less: MortalPressBleedCut with both hands on it, ClutchPressBleedCut
+	// with one (as a wound held in passing). A hand counts in full within PressNearCmMinMax.X of the place, not at all from .Y.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalPressBleedCut = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float ClutchPressBleedCut = 0.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|MortalWound")
+	FVector2D PressNearCmMinMax = FVector2D(10.f, 20.f);
+
+	// The mortal wound's number, or INDEX_NONE; its stage: 0 none, 1 staggering, 2 bent over it, 3 on one knee, 4 on both
+	// knees, 5 down on its side.
+	int32 GetMortalWoundId() const { return MortalWoundId; }
+	int32 GetMortalStage() const { return MortalStage; }
+	bool IsMortallyWounded() const { return MortalWoundId != INDEX_NONE; }
+	// How far the hold has eased out going down from both knees, 0 to 1, and whether it goes down that way at all.
+	float GetMortalSag() const { return FMath::SmoothStep(0.f, 1.f, MortalSag); }
+	static bool IsMortalSagOn();
+	// The side the mortal wound is on: -1 the left, 1 the right.
+	float GetMortalSide() const { return MortalSide; }
+
+	// How much less the wound of that number bleeds for the hands pressed on it now, 0 to MortalPressBleedCut.
+	float GetWoundPressShare(uint8 WoundId) const;
 
 	// Hips pushed this far off where the legs carry them start to cost balance, all of it per second at the second distance,
 	// and faster for a weak body.
@@ -1087,6 +1728,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
 	float HoistHandReachSeconds = 0.6f;
 
+	// Deciding to get up, a hurt body first gathers itself for HoistGatherPauseSeconds with nothing moving, then goes into the
+	// start of getting up eased over HoistGatherSeconds (at the least). A hand that holds a wound comes off it eased over
+	// HoistHandLeaveSeconds, from when it starts for the ground, and only then is put down.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", Units="s"))
+	float HoistGatherPauseSeconds = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.05", Units="s"))
+	float HoistGatherSeconds = 0.9f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.05", Units="s"))
+	float HoistHandLeaveSeconds = 0.9f;
+
 	// The second hand goes down this long after the first; both palms are turned flat to the ground at HoistPalmHz.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
 	float HoistSecondHandLateSeconds = 0.18f;
@@ -1138,6 +1791,59 @@ public:
 	// The hips are turned at this pace to face the way the body will stand: the head's way face down, the feet's on the back.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
 	float HoistTurnHz = 1.f;
+
+	// Getting up the hips, the belly and the chest are rolled about the line of the spine to where the step has the belly:
+	// down at first lying face down, up on the back, and round to the way the body will stand as the trunk comes up. As
+	// quick as a spring of HoistRollHz, never faster than HoistRollMostDegreesPerSecond, and before the hands bear by
+	// HoistRollEarlyShare of it. (Read off the line between the thighs, which points anywhere with the body on its side, the
+	// turn spun it like a top, and nothing kept it from rolling over as it was hauled up: aedir.GetUpSteady 0 for that.)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", Units="Hz"))
+	float HoistRollHz = 1.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="1"))
+	float HoistRollMostDegreesPerSecond = 120.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="1"))
+	float HoistRollEarlyShare = 0.8f;
+
+	// The turning force the arms and legs can roll the body with against the ground, at the most (Nm, for a whole body).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0"))
+	float HoistRollMostNm = 140.f;
+
+	// The body gets up where its hips are, not where they lay at first: slid or pushed off further than this from where the
+	// step has them, the step comes along (on the ground at once, before HoistAnchorGroundSteps; later only when it has
+	// waited on them for HoistAnchorStallSeconds, closing HoistAnchorFollowPerSecond of the rest). Left behind, the hips
+	// 40 cm aside held the first step up for good, on the flat ground.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", Units="cm"))
+	float HoistAnchorSlackCm = 9.f;
+
+	// X face down, Y on the back.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
+	FVector2D HoistAnchorGroundSteps = FVector2D(1.0, 2.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", Units="s"))
+	float HoistAnchorStallSeconds = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0"))
+	float HoistAnchorFollowPerSecond = 4.f;
+
+	// A try that failed is followed by a rest (X after the first, Y after HoistCarefulAfterFails of them in one fall), and
+	// the next goes the more carefully: slower, down to HoistCarefulPace of the pace, and by then at least as steady as
+	// HoistCarefulSteady and as strong as HoistCarefulStrength. A worn body tipped over the same way again and again.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(Units="s"))
+	FVector2D HoistRetryRestSecondsMinMax = FVector2D(0.5, 1.4);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="1"))
+	int32 HoistCarefulAfterFails = 2;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.1", ClampMax="1"))
+	float HoistCarefulPace = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="1"))
+	float HoistCarefulSteady = 0.85f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="1"))
+	float HoistCarefulStrength = 0.8f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
 	float HoistDoneHeightShare = 0.8f;
@@ -1255,6 +1961,29 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.05", ClampMax="1"))
 	float HoistOverFeetSteps = 0.5f;
 
+	// Getting up, from step GetUpOverFeetFromStep on (over the next step), the rise is one pull of the hips up and over the
+	// feet: the hips go no higher than GetUpOffFeetHipsCm while the whole weight is GetUpOverFeetFreeCm + GetUpOverFeetRangeCm
+	// or more off the middle of the feet, up to what the step has them at within GetUpOverFeetFreeCm (for a 95 cm hip
+	// height). The trunk leans over toward the feet GetUpTrunkTiltPerCm for every cm the weight is off them, at most
+	// GetUpTrunkTiltMaxDegrees, upright once over them.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", ClampMax="4"))
+	float GetUpOverFeetFromStep = 2.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", Units="cm"))
+	float GetUpOverFeetFreeCm = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="1", Units="cm"))
+	float GetUpOverFeetRangeCm = 25.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", Units="cm"))
+	float GetUpOffFeetHipsCm = 40.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", Units="deg"))
+	float GetUpTrunkTiltPerCm = 1.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0", Units="deg"))
+	float GetUpTrunkTiltMaxDegrees = 40.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0"))
 	float HoistFootSpringPerSecondSq = 1200.f;
 
@@ -1328,6 +2057,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.1", Units="s"))
 	float HoistStallSeconds = 2.f;
 
+	// The check (aedir.TrailCheck): a body getting up that comes on neither through the moves nor up with its hips for this
+	// long is stuck there, and counts as a fault.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp", meta=(ClampMin="0.5", Units="s"))
+	float GetUpCheckSeconds = 4.f;
+
 	// Getting up the body stands on what it has on the ground, and is only as steady as its lift and strength: struck or
 	// worn, the chest leaning off where the step has it is drawn on over by its weight (HoistTipShare of what gravity would
 	// do to it there), and the trunk is held up the less, down to HoistUnsteadyHoldShare. The walking keys lean it back:
@@ -1392,6 +2126,9 @@ public:
 	float GetHoistHandReach(int32 Side) const;
 	// Hauled up and about to stand, the hands are still the ground's until the body is on its feet: one let go to a wound
 	// then was carried over half-way into the standing pose and flung out and back.
+	// Getting up, how much of its hold on a wound a hand still keeps (1 all, eased to 0 over HoistHandLeaveSeconds).
+	float GetHoistHandStay(int32 Side) const;
+
 	bool IsHandGoingDown(int32 Side) const
 	{
 		return bHoisting ? GetHoistHandReach(Side) > 0.f : (bHoistFinished && bIsRagdoll && Side != HoistFreeHand && HoistFreeHand != AedirBothHands) || IsGettingUp();
@@ -1426,6 +2163,11 @@ public:
 	// the bend lies. 0 keeps the asset's.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
 	float KneeExtraBendDegrees = 40.f;
+
+	// Put somewhere else at once (a teleport, a save loaded), no catch step goes after the weight for this long, while the
+	// body arrives over its feet.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance", meta=(ClampMin="0", Units="s"))
+	float JumpArriveSeconds = 0.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|GetUp")
 	float KneeBendTwistSign = -1.f;
@@ -1545,11 +2287,51 @@ public:
 	UPROPERTY(Replicated, VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Balance")
 	float StaggerSeconds = 0.f;
 
+	// How far the holds no ground gives are carrying the weight off where it is, eased.
+	FVector CaptureHoldShift = FVector::ZeroVector;
+	// How long the capture point still waits after the physics went on again.
+	float CaptureSettleLeft = 0.f;
+	// The capsule's going the body made itself, in cm/s.
+	float SelfGoingSpeed = 0.f;
+	// The raw readings behind it, for the capture log.
+	FVector RawHold = FVector::ZeroVector;
+	FVector RawFootTorque = FVector::ZeroVector;
+	FVector RawHipPull = FVector::ZeroVector;
+
+	// The dev lean: how hard and how long is left.
+	FVector DevLeanAccel = FVector::ZeroVector;
+	float DevLeanSeconds = 0.f;
+
+	// When the last blow or shove from outside came, in world seconds.
+	double LastBlowTime = -100.0;
+
+	// What let the capture point count or not on the last sample, for the capture log.
+	FString CaptureGates;
+
+	// The body's own components the weight is judged with every frame, found once; and the points and outlines of the feet,
+	// kept so a sample makes no new arrays.
+	void FindOwnComponents();
+	bool bOwnComponentsFound = false;
+	TWeakObjectPtr<UAedirCombatComponent> OwnCombat;
+	TWeakObjectPtr<UAedirInteractionComponent> OwnInteraction;
+	TWeakObjectPtr<UAedirGaitComponent> OwnGait;
+	TWeakObjectPtr<UAedirFistArms> OwnFistArms;
+	// Per body of the mesh, in its order: the bone's index (or none) and whether it is of the body's own arms, read once for
+	// the physics asset the bodies were made from.
+	TArray<int32> SampleBoneIndex;
+	TArray<bool> SampleOwnArm;
+	TWeakObjectPtr<const UObject> SampleBodiesAsset;
+	TArray<FVector2D> SampleSupportPoints;
+	TArray<FVector2D> SampleHull;
+	TArray<FVector2D> SampleCatchPoints;
+	TArray<FVector2D> SampleCatchHull;
+
 	// Remaining seconds of daze from head hits. Server writes it, clients read it.
 	UPROPERTY(Replicated, VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Balance")
 	float DazeSeconds = 0.f;
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -1585,6 +2367,16 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="Aedir|Balance")
 	float GetBalance() const;
+	// An arm left to itself (nothing held, no fight stance, reach, grip, press on a wound or punch) counts as free for
+	// aedir.BodySoftness: so over ArmFreeInSeconds, and no more within ArmFreeOutSeconds of anything asked of it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Softness", meta=(ClampMin="0.01", Units="s"))
+	float ArmFreeInSeconds = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Softness", meta=(ClampMin="0.01", Units="s"))
+	float ArmFreeOutSeconds = 0.03f;
+
+	// How far the weight is inside the edge of the feet, in cm; less than 0 past it.
+	float GetComEdgeCm() const { return ComEdgeCm; }
 
 	// A leg is gone: this body does not get up again.
 	void SetLegLost() { bLegLost = true; }
@@ -1715,6 +2507,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
 	float ArmAgainstReachCm = 8.f;
 
+	// A blade held in the hand stopped against something (a tree, another blade) holds the arm off as surely: anything this
+	// near its length (cm), from this share of the way out from the grip, counts.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance")
+	float HeldAgainstReachCm = 4.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance", meta=(ClampMin="0", ClampMax="1"))
+	float HeldAgainstFromShare = 0.15f;
+
+	// An arm far off its pose is caught against its joints only while it does not come on towards the pose: a hand going
+	// after a fast pose at this speed or more (cm/s) towards it is only behind it, not caught.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance", meta=(ClampMin="0"))
+	float ArmTrapFollowCmPerSecond = 40.f;
+
+	// Just let into its physics, a body's arms are still finding their pose: none is caught for this long (s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance", meta=(ClampMin="0", Units="s"))
+	float ArmTrapSpawnSeconds = 1.f;
+
 	// A blow does not push all at once: HitPushNowShare of it lands at once and the rest keeps pushing over
 	// HitPushSpreadSeconds after it, falling off, so the body is seen carried on by it. The whole push is HitPushScale of
 	// what the blow's weight and speed give.
@@ -1734,6 +2543,21 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
 	float HeadSwayDampingRatio = 0.55f;
+
+	// The neck resisting (aedir.NeckFirm): the head takes this many times the push of any other part, its muscles keep at
+	// least NeckFirmLeast of their hold through a blow, and its sway comes back damped by NeckFirmDampingRatio, no further
+	// than NeckFirmMostDegrees.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0"))
+	float NeckFirmHeadShare = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0", ClampMax="1"))
+	float NeckFirmLeast = 0.45f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="0.1"))
+	float NeckFirmDampingRatio = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit", meta=(ClampMin="5", Units="deg"))
+	float NeckFirmMostDegrees = 50.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|Hit")
 	float HeadSwayDegreesPerSecondPerPush = 2.f;
@@ -1784,6 +2608,29 @@ private:
 	// Whether a dying body has already let go of what it held.
 	bool bDroppedOnDeath = false;
 	bool bDroppedSenseless = false;
+	// The mortal wound: which, the stage, how long in it, the hold share eased to it, the side it is on (-1 left, 1 right),
+	// whether the player's walking keys are held off, and whether the hands let go of what they held and it gave up.
+	int32 MortalWoundId = INDEX_NONE;
+	int32 MortalStage = 0;
+	float MortalStageFor = 0.f;
+	float MortalHoldShare = 1.f;
+	// How far the hold has eased out going down (0 to 1, even in time) and how long it has been all out.
+	float MortalSag = 0.f;
+	float MortalSagFullFor = 0.f;
+	// How free each arm is now (see ArmFreeInSeconds).
+	float ArmFreeNow[2] = { 0.f, 0.f };
+	float MortalSide = 1.f;
+	bool bMortalInputOff = false;
+	// The controller whose move input was shut off on the knees (the ignore is a count on that controller): the same one is
+	// given it back, even if another has taken the body since or the body leaves play.
+	TWeakObjectPtr<AController> MortalInputController;
+	bool bMortalLetGo = false;
+	bool bMortalCrouchOff = false;
+	bool bMortalCouldCrouch = true;
+	double NextMortalLogTime = 0.0;
+	void UpdateMortalWound(float DeltaTime);
+	void SetMortalInputOff(bool bOff);
+	void SetMortalCrouchOff(bool bOff);
 	void SetBalance(float NewBalance);
 	void AddLeanDirection(const FVector& WorldDirection, float Magnitude);
 public:
@@ -1795,6 +2642,36 @@ private:
 
 	// Hands the body control what the body is down: dead, senseless or awake, and how much muscle it keeps.
 	void UpdateDownMuscles(float DeltaTime);
+	// Staggering or falling, the elbows' and wrists' turn against the arm above them is damped (ElbowFallDampingPerSecond).
+	void DampElbows(float DeltaTime);
+	// Logs the neck and the head against the chest, and the face's head against the body's (aedir.HeadLog).
+	void LogHeadOnNeck() const;
+	// Each elbow kept inside a person's range of bend (bElbowStop), and the arms' turns past a person's logged (aedir.ArmAngleLog).
+	void StopElbows(float DeltaTime);
+	// Each arm's elbow fold axis in its upper arm's frame, and the chest's front in its own, read once from the rest pose.
+	bool ReadArmFrames();
+	bool bArmFramesRead = false;
+	FVector ElbowFoldInUpperArm[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	FVector ChestFrontInChest = FVector::ZeroVector;
+	int32 ArmBadFrames = 0;
+	float StaggerTiltWeight = 0.f;
+	// The shake log (aedir.ShakeLog): each hand's and foot's motion through a stagger or fall, its slow part taken off.
+	void LogShake(float DeltaTime);
+	FVector ShakeSlow[4];
+	FVector ShakeSpinSlow[4];
+	FVector ShakeLastVelocity[4];
+	FVector ShakeLastAccel[4];
+	double ShakeSum[4][3] = {};
+	int32 ShakeFrames = 0;
+	float ShakeEpisodeSeconds = 0.f;
+	// The standing hips' shake (aedir.PelvisJitterLog): their motion above the shake log's cut, over windows of a few seconds.
+	FVector JitterSlow = FVector::ZeroVector;
+	FVector JitterSpinSlow = FVector::ZeroVector;
+	double JitterSum[2] = {};
+	int32 JitterFrames = 0;
+	float JitterSeconds = 0.f;
+	int32 ArmCheckedFrames = 0;
+	float ShakenShare = 0.f;
 	float GetWakeStrength() const { return FMath::Square(FMath::Clamp(WakeShare, 0.f, 1.f)); }
 	// How much of the muscle it keeps lying awake the body has while it falls and lands (FallLooseShare), 1 once it has lain
 	// a while, is hauling itself up, or stands.
@@ -1831,6 +2708,8 @@ private:
 	void EnterRagdoll(float MinimumSeconds);
 	void UpdatePelvisLean(float DeltaTime);
 	void UpdateStumbleWalk(float DeltaTime);
+	// The capsule drawn after the trunk where the trunk runs ahead of it (bCapsuleFollowsBody).
+	void UpdateCapsuleFollow(float DeltaTime);
 	bool bStumbling = false;
 	double StumbleBlowTime = -100.0;
 	FVector RecoveryWatchFrom = FVector::ZeroVector;
@@ -1838,6 +2717,7 @@ private:
 	bool bFallStruck = false;
 	float HitRecoveryScale = 1.f;
 	float BlowSoftness = 0.f;
+	float HipWalkShare = 0.f;
 	double BlowSoftUntil = -100.0;
 	// The struck part's own slack: the trunk, the head, the left arm and the right arm.
 	float PartSoftness[4] = { 0.f, 0.f, 0.f, 0.f };
@@ -1847,11 +2727,22 @@ private:
 	float RecoveryWatchLowest = 1.f;
 	TMap<FName, double> LastPartImpactTime;
 	TArray<TPair<FVector, FVector>> HeldBodyMotion;
-	void HurtPartOnImpact(FName Bone, const FVector& NormalImpulse, const FHitResult& Hit);
+	void HurtPartOnImpact(FName Bone, const FVector& NormalImpulse, const FHitResult& Hit, bool bFromApproach = false);
 	void RunIntoWall(const FVector& OwnerVelocity, const FHitResult& Hit, class UAedirStatsComponent* StatsComponent, float Athletism);
 	// Lying loose, each part is watched for being stopped short against the ground or something fixed.
 	void WatchPartImpacts();
 	TArray<FVector> LastPartVelocity;
+
+	// Until when (world seconds) the body, just put somewhere at once, hurts nothing it meets.
+	double PartImpactQuietUntil = 0.0;
+
+	// What each hand held the frame before, for the speed of its swing: a thing just put in the hand is no swing.
+	TWeakObjectPtr<const AActor> SwingHeldLast[2];
+
+	// The two-handed grip the frame before, and how long the swing's speed is still not read after either hand's thing
+	// or the grip changed (s).
+	float SwingGripLast = 0.f;
+	float SwingReadGraceLeft = 0.f;
 	double NextStumbleLogTime = 0.0;
 	double NextHipsLogTime = 0.0;
 	void UpdateHitSway(float DeltaTime);
@@ -1912,10 +2803,30 @@ private:
 	bool bHoisting = false;
 	// How far along the steps of getting up the body is: 0 lying, 1 at the first step, and on.
 	float HoistProgress = 0.f;
+	// Getting up with one hand kept up: the furthest step reached, and how long it has got no further.
+	float HoistOneHandBest = 0.f;
+	float HoistOneHandStallFor = 0.f;
+	// Got no further with one hand up: both are down for the rest of this getting up.
+	bool bHoistBothHandsDown = false;
 	// The way the head lay from the hips when the body started getting up, flat.
 	FVector HoistHeadward = FVector::ForwardVector;
 	float HoistGroundZ = 0.f;
 	float HoistTrailLogged = 0.f;
+	// The belly's way in the hips', the belly's and the chest's own frames.
+	FVector HoistBellyLocal[3] = { FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector };
+	// The tries that failed in the fall that began at HoistFailsFall, and when the next may start.
+	int32 HoistFails = 0;
+	double HoistFailsFall = -1.0;
+	double HoistRetryAt = 0.0;
+	// When the body of this fall was first able to get up, for the log.
+	double HoistAbleSince = 0.0;
+	// The most the hips turned about the upright (deg/s), how far in all (deg), the fastest the head went and the hips'
+	// belly side has rolled off where it is wanted, over this try: for the log.
+	float HoistYawMost = 0.f;
+	float HoistYawTurned = 0.f;
+	float HoistHeadMost = 0.f;
+	float HoistRollOff = 0.f;
+	float GetHoistCareful() const { return FMath::Clamp(static_cast<float>(HoistFails) / static_cast<float>(FMath::Max(HoistCarefulAfterFails, 1)), 0.f, 1.f); }
 	float HoistStepWaited = 0.f;
 	bool bHoistFinished = false;
 	float HoistDrive = 0.f;
@@ -1931,6 +2842,9 @@ private:
 	// Gone out on its feet: whether it bled out (the legs first) or was knocked out (all at once, slowly), and how long ago.
 	bool bFaintBloodless = false;
 	float FaintToneFor = -1.f;
+	// The tone and the let-go time of the faint going on (from a folded pose less and sooner).
+	float FaintToneNow = 0.7f;
+	float FaintSlackSecondsNow = 1.f;
 	float HoistDoneFor = 0.f;
 	float HoistRestFor = 0.f;
 	float HoistHeldSeconds = 0.f;
@@ -2112,7 +3026,9 @@ private:
 	float ArmPhysicsBlend = 1.f;
 	float LegPhysicsBlend = 0.f;
 	void ApplyMotorGroup(int32 GroupIndex, float Strength);
-	void SampleCenterOfMass();
+	// Read every frame, so a short catch of the weight past the feet is seen alike at any frame rate; bCadence marks the
+	// reads a tenth of a second apart, that count down the distrust after a teleport.
+	void SampleCenterOfMass(float SinceLast, bool bCadence);
 	void AddFootSupportPoints(FName FootBone, FName BallBone, TArray<FVector2D>& OutPoints) const;
 	void SampleProtectiveReflex();
 	void SmoothProtectiveReflex(float DeltaTime);
@@ -2126,10 +3042,17 @@ private:
 	void MulticastBoneImpulse(FName Bone, FVector Impulse, FVector Location);
 
 	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastBlowCarry(FName Bone, FVector Velocity);
+
+	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastTopple(FVector TopVelocity);
 	void ApplyTopple(const FVector& TopVelocity);
 	FVector PendingTopple = FVector::ZeroVector;
 	int32 PendingToppleFrames = 0;
+	float PendingToppleLeft = 0.f;
+	// Time not yet worked out in balance steps.
+	float BalanceStepCarry = 0.f;
+	void StepBalance(float DeltaTime);
 
 	UFUNCTION()
 	void OnCapsuleHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComponent, FVector NormalImpulse, const FHitResult& Hit);
@@ -2184,36 +3107,96 @@ private:
 	float LastProtectiveReflexAlpha = 0.f;
 
 	FRotator CurrentLean = FRotator::ZeroRotator;
+	// The hips' tip after the weight off the middle of the feet while staggering or falling (pitch, roll), smoothed.
+	FRotator StaggerTilt = FRotator::ZeroRotator;
+	bool bStaggerTilting = false;
 	float TimeBelowThreshold = 0.f;
-	float SinkCm = 0.f;
 	// Just hauled up: how far below the standing pose the hips were when handed over, how far below it the pose has them
 	// now, how long since, and whether the body is held still until it stands.
 	float SettleSinkStart = -1.f;
 	float SettleSinkNow = 0.f;
+	// The blows' give: hold still to drain, how fast it goes, over how long; the hips' sink, its speed and where it is bound;
+	// the trunk's and the neck's share of their muscles; and how long felled, over how long, from which hold.
+	float HoldOwed = 0.f;
+	float HoldOwedSpeed = 0.f;
+	float HoldDrainSeconds = 0.2f;
+	float BlowSink = 0.f;
+	float BlowSinkSpeed = 0.f;
+	float BlowSinkWanted = 0.f;
+	float GiveTrunk = 1.f;
+	float GiveNeck = 1.f;
+	float FelledFor = 0.f;
+	float FellSeconds = 0.f;
+	float FelledFromHold = 1.f;
 	float SettleElapsed = 0.f;
 	bool bSettleHolding = false;
 	void UpdateSettle(float DeltaTime);
-	float SinkSpeed = 0.f;
-	float SinkLastBalance = 1.f;
-	double NextSinkLogTime = 0.0;
-	void UpdateBalanceSink(float DeltaTime);
+	// The hold that carries the hips weakening and coming back (see StandHoldWeakenPerSecondPerCmMinMax), and whether the
+	// body has gone over far enough to let go into its fall.
+	void UpdateStandHold(float DeltaTime);
+	bool HasToppledOver() const;
+	// How far the hips have really sunk under where the pose has them (cm, for a body of size 1), and how far the trunk is
+	// really tipped off the pose's (degrees).
+	void ReadToppledBody(float& OutSunkCm, float& OutTippedDegrees) const;
 	// For aedir.BalanceLog: one line a frame of the weight against the feet, what holds the body and how it falls; how long
 	// the weight has been past the edge of the feet, and the balance the weight and the recovery took and gave this frame.
 	void LogBalanceFrame(float DeltaTime);
+	// Dev (aedir.HoldLog, 1 the player, 2 everybody): every frame, how far the weight is past the feet, how much of the hold
+	// that carries the hips is left, how far the hips give off where the pose has them, how high they are over the ground
+	// and how far the trunk is tipped, standing and going down alike.
+	void LogHold() const;
+	void LogLag() const;
+	// What a blow takes off the hold: at once, or drained (aedir.BlowGive), Force 0 to 1 against one that fells.
+	void TakeHold(float Amount, float Force);
+	// One even step of the hold draining, the hips sinking and the trunk and the neck going after the hold.
+	void StepBlowGive(float DeltaTime);
+	void LogBlowGive() const;
+	// For aedir.BlowCarryLog: how far the struck part went along with the blow, off its pose, over the next 0.4 s.
+	void WatchBlowCarry();
+	FName CarryBone;
+	FVector CarryWay = FVector::ZeroVector;
+	FVector CarryOff = FVector::ZeroVector;
+	double CarrySince = -1.0;
+	float CarryMost = 0.f;
+	float CarryMostAt = 0.f;
+	float CarrySpeed = 0.f;
 	// The weight past the feet: how far beyond ToppleFreeCm (for a body of size 1) and which way in the world, sampled with
 	// the centre of mass; how far the hips have tipped and sunk for it, and for how long it has been out, and far out.
 	void UpdateTopple(float DeltaTime);
-	float GetToppleCatchSeconds() const;
 	float ToppleOutCm = 0.f;
 	FVector ToppleWay = FVector::ZeroVector;
-	float ToppleTipDegrees = 0.f;
-	FVector2D ToppleTipWayLocal = FVector2D::ZeroVector;
-	float ToppleSinkCm = 0.f;
+	// The capture point, how far past the feet it is, which way, and the hold it leaves.
+	FVector CapturePointWorld = FVector::ZeroVector;
+	float CaptureOutCm = 0.f;
+	FVector CaptureWay = FVector::ZeroVector;
+	float CaptureHoldTarget = 1.f;
+	float CaptureHeldSeconds = 0.f;
+	int32 CaptureFaults = 0;
+	// Lying down on purpose: wanted, and how far through it.
+	bool bWantsLieDown = false;
+	// How long the body has been all the way down lying down without going into its physics.
+	float LieDownFullSeconds = 0.f;
+	float LieDownShare = 0.f;
+	// How long the muscles still let the body down after it lay down.
+	float LieSettleLeft = 0.f;
+	// Time to the next narrowing of the joints while settling.
+	float LieLimitStepLeft = 0.f;
+	// Watching a body getting up for coming on.
+	float GetUpWatchProgress = 0.f;
+	float GetUpWatchHipsZ = 0.f;
+	float GetUpWatchSeconds = 0.f;
+	int32 GetUpFaults = 0;
+	// How much of its hold the spring that carries the hips has left for the weight past the feet and the balance lost (1 all).
+	float StandHold = 1.f;
+	// Felled by a blow and going over: how long yet before it lets go whatever, and how long it stays down then.
+	bool bFelled = false;
+	float FelledLeft = 0.f;
+	float FelledDownSeconds = 0.f;
 	float ToppleOutSeconds = 0.f;
-	float ToppleFarSeconds = 0.f;
 	// After a teleport or the body put back in its pose, how long yet and how many samples yet the weight is
 	// not judged against the feet.
 	void DistrustCenterOfMass();
+	float JumpArriveLeft = 0.f;
 	bool IsCenterOfMassTrusted() const;
 	float ComDistrustSeconds = 0.f;
 	int32 ComDistrustSamples = 0;
@@ -2229,11 +3212,13 @@ private:
 
 	// Where the slow drift of a standing body is, and what sets one body's drift apart from another's.
 	float SwayClock = 0.f;
-	float SwaySeed = FMath::FRandRange(0.f, 100.f);
+	float SwaySeed = 0.f;
 
 	// Balance a blow took beyond what there was to lose. A stumbling body has to win this back before it stands again.
 	float StumbleDebt = 0.f;
 	double RagdollStartTime = 0.0;
+	// The fall (by when it went down) whose gathering pause before getting up is already done: begun again, it goes on at once.
+	double GatheredForFall = -1.0;
 	float CurrentRagdollMinSeconds = 0.f;
 	float LastFallSpeed = 0.f;
 	float PelvisRestHeight = 0.f;

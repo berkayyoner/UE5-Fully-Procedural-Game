@@ -33,8 +33,6 @@ namespace
 	constexpr int32 NpcThreatenLoss = 15;
 	constexpr int32 NpcGiftGain = 10;
 	constexpr int32 NpcAttackLoss = 35;
-	// How far off the friends of one who is attacked come to their help.
-	constexpr float NpcRallyRangeCm = 2500.f;
 	constexpr int32 NpcHelpsFrom = 10;
 	constexpr int32 NpcFollowsFrom = -20;
 	constexpr float NpcComplimentSeconds = 120.f;
@@ -57,7 +55,7 @@ namespace
 	constexpr int32 NpcFetchReachTries = 2;
 
 	const TCHAR* const NpcRumours[] = {
-		TEXT("At noon the moons cross and the light goes thin. The old folk still shut their doors until it passes."),
+		TEXT("At noon the day moon crosses the sun and the light goes thin. The old folk still shut their doors until it passes."),
 		TEXT("They say Sol's first children still stand in the deep woods, and that they lean towards whoever walks past."),
 		TEXT("A trader swore the well water ran warm for three days. Cali's mark, he said. I drank it anyway."),
 		TEXT("Bandits have taken to the high ground round here. They keep their backs to each other and their blades out."),
@@ -183,14 +181,25 @@ void AAedirNpc::Tick(float DeltaSeconds)
 		return;
 	}
 	UpdateChatter(DeltaSeconds);
-	if (TalkPartner.IsValid())
+	const bool bFighting = IsFighting();
+	// A fight ends a talk between two people of the world; one with a player goes on through it, the body fighting on.
+	if (TalkPartner.IsValid() && !TalkPartner->IsPlayerControlled() && (bFighting || IsWatchingFight()))
+	{
+		ChatPartner.IsValid() ? EndChat() : EndConversation();
+	}
+	if (TalkPartner.IsValid() && !bFighting)
 	{
 		UpdateConversation(DeltaSeconds);
 		return;
 	}
 	UpdateWeaponReadiness(DeltaSeconds);
-	if (Combat && Combat->HasAITarget())
+	if (bFighting)
 	{
+		UpdateOwnWeapon(DeltaSeconds);
+		if (UpdateOrderInFight(DeltaSeconds))
+		{
+			return;
+		}
 		// A weapon or a piece of armour lying much nearer than the foe is gone for, the fight left waiting.
 		UpdateFightLoot(DeltaSeconds);
 		Combat->SetAIStandAside(bFightLoot && FetchItem);
@@ -200,13 +209,16 @@ void AAedirNpc::Tick(float DeltaSeconds)
 		}
 		return;
 	}
-	if (bFightLoot)
+	bFightLoot = false;
+	bKeepsOrder = false;
+	bCalledBack = false;
+	if (Combat)
 	{
-		bFightLoot = false;
-		if (Combat)
-		{
-			Combat->SetAIStandAside(false);
-		}
+		Combat->SetAIStandAside(false);
+	}
+	if (UpdateWatching(DeltaSeconds))
+	{
+		return;
 	}
 	if (IsLooter() && UpdateCorpseLoot(DeltaSeconds))
 	{
@@ -366,10 +378,15 @@ void AAedirNpc::UpdateFightLoot(float DeltaSeconds)
 		return;
 	}
 	const float FoeDistance = static_cast<float>(FVector::Dist2D(Foe->GetActorLocation(), GetActorLocation()));
-	// Gone for already: given up once the foe is nearer than it, or it is had.
+	// Gone for already: given up once the foe is nearer than it, or it is had. Its own weapon it goes on for with the foe at it.
+	const bool bRearms = !HasWeapon() && MayRearm();
 	if (bFightLoot)
 	{
 		const AAedirItemActor* Item = FetchItem.Get();
+		if (bRearms && Item == OwnWeapon.Get())
+		{
+			return;
+		}
 		if (!Item || Item->Holder == this || FoeDistance < static_cast<float>(FVector::Dist2D(Item->GetActorLocation(), GetActorLocation())))
 		{
 			if (Item && Item->Holder != this)
@@ -388,11 +405,16 @@ void AAedirNpc::UpdateFightLoot(float DeltaSeconds)
 	FightLootTimer = 0.5f;
 	AAedirItemActor* Best = nullptr;
 	float BestDistance = FoeDistance * FightLootShare;
+	if (bRearms && HasLainLongEnough(OwnWeapon.Get()))
+	{
+		Best = OwnWeapon.Get();
+		BestDistance = static_cast<float>(FVector::Dist2D(Best->GetActorLocation(), GetActorLocation()));
+	}
 	for (TActorIterator<AAedirItemActor> It(GetWorld()); It; ++It)
 	{
 		AAedirItemActor* Item = *It;
 		const float Distance = static_cast<float>(FVector::Dist2D(Item->GetActorLocation(), GetActorLocation()));
-		if (Distance < BestDistance && AAedirItemActor::IsPickable(Item) && HasLainLongEnough(Item) && LacksItem(Item) && CanSeeItem(Item))
+		if (!(bRearms && Best) && Distance < BestDistance && AAedirItemActor::IsPickable(Item) && !Item->ActorHasTag(AAedirItemActor::ArmouryTag) && HasLainLongEnough(Item) && LacksItem(Item) && CanSeeItem(Item))
 		{
 			Best = Item;
 			BestDistance = Distance;
@@ -516,7 +538,7 @@ void AAedirNpc::UpdateItemSearch(float DeltaSeconds)
 		AAedirItemActor* Item = *It;
 		const double* GivenUpAt = ItemsGivenUp.Find(Item);
 		const double Distance = FVector::DistSquared(Item->GetActorLocation(), GetActorLocation());
-		if (Distance < BestDistance && AAedirItemActor::IsPickable(Item) && HasLainLongEnough(Item) && LacksItem(Item) && (!GivenUpAt || Now > *GivenUpAt + NpcItemGiveUpSeconds) && CanSeeItem(Item))
+		if (Distance < BestDistance && AAedirItemActor::IsPickable(Item) && !Item->ActorHasTag(AAedirItemActor::ArmouryTag) && HasLainLongEnough(Item) && LacksItem(Item) && (!GivenUpAt || Now > *GivenUpAt + NpcItemGiveUpSeconds) && CanSeeItem(Item))
 		{
 			Best = Item;
 			BestDistance = Distance;
@@ -631,7 +653,7 @@ void AAedirNpc::UpdateFetch(float DeltaSeconds)
 		return;
 	}
 	++FetchReaches;
-	UE_LOG(LogAedir, Log, TEXT("%s reaches for %s, try %d"), *NpcName.ToString(), *Item->ItemName.ToString(), FetchReaches);
+	UE_LOG(LogAedir, Log, TEXT("%s reaches for %s, try %d%s"), *NpcName.ToString(), *Item->ItemName.ToString(), FetchReaches, Item->ActorHasTag(AAedirItemActor::ArmouryTag) ? TEXT(" (laid out for the player)") : TEXT(""));
 	Interaction->StartReachForItem(FreeHand, Item);
 }
 
@@ -664,6 +686,8 @@ void AAedirNpc::GiveUpFetch()
 	{
 		UE_LOG(LogAedir, Log, TEXT("%s gives up on %s at %.0f cm, %d reaches, stuck %.1f s"), *NpcName.ToString(), *FetchItem->ItemName.ToString(), FVector::Dist2D(FetchItem->GetActorLocation(), GetActorLocation()), FetchReaches, WayStuckSeconds);
 		ItemsGivenUp.Add(FetchItem.Get(), GetWorld()->GetTimeSeconds());
+		// One that could not be had is not followed at once by the next thing lying about: its day comes first for a while.
+		ItemSearchTimer = static_cast<float>(NpcItemGiveUpSeconds);
 	}
 	ClearFetch();
 }
@@ -697,6 +721,8 @@ void AAedirNpc::OrderGoTo(AAedirPlayerCharacter* Player, const FVector& Where)
 	Leader = Player;
 	Order = EAedirNpcOrder::GoingTo;
 	GoToGoal = Where;
+	SetPost(Where);
+	bCalledBack = false;
 	BestWayDistance = BIG_NUMBER;
 	WayStuckSeconds = 0.f;
 }
@@ -708,6 +734,7 @@ void AAedirNpc::OrderFetch(AAedirPlayerCharacter* Player, AAedirItemActor* Item)
 		return;
 	}
 	ClearFetch();
+	bHasPost = false;
 	Leader = Player;
 	Order = EAedirNpcOrder::Following;
 	FetchItem = Item;
@@ -901,6 +928,23 @@ void AAedirNpc::UpdateOrders(float DeltaSeconds)
 		break;
 	}
 
+	case EAedirNpcOrder::Waiting:
+		// Drawn off its post by a fight or a shove, it goes back.
+		if (!bHasPost)
+		{
+			SetPost(GetActorLocation());
+		}
+		bReturnsToPost = FVector::Dist2D(GetActorLocation(), PostLocation) > (bReturnsToPost ? NpcGoToStopCm : FollowerPostSlackCm);
+		if (bReturnsToPost)
+		{
+			FollowTo(PostLocation, NpcGoToStopCm, NpcFollowRunCm, DeltaSeconds);
+		}
+		else
+		{
+			SetWantsToRun(false);
+		}
+		break;
+
 	default:
 		break;
 	}
@@ -920,7 +964,9 @@ void AAedirNpc::ChangeRelationship(const FString& PlayerKey, int32 Delta)
 		Found = &Relationships.AddDefaulted_GetRef();
 		Found->PlayerKey = PlayerKey;
 	}
-	Found->Value = FMath::Clamp(Found->Value + Delta, -100, 100);
+	// Toward another of the world it is told apart from the liking they began with, and may outweigh all of it.
+	const int32 Most = PlayerKey.StartsWith(TEXT("Npc:")) ? 200 : 100;
+	Found->Value = FMath::Clamp(Found->Value + Delta, -Most, Most);
 }
 
 FText AAedirNpc::GetStandingText(const FString& PlayerKey) const
@@ -935,7 +981,13 @@ FText AAedirNpc::GetStandingText(const FString& PlayerKey) const
 
 bool AAedirNpc::CanTalkTo(const AAedirCreature* Other) const
 {
-	return Other && Role_Npc != EAedirNpcRole::Enemy && Stats && !Stats->IsDead() && !(Balance && Balance->IsRagdoll()) && !IsEnemyOf(Other) && !(Combat && Combat->HasAITarget());
+	return Other && Role_Npc != EAedirNpcRole::Enemy && Stats && !Stats->IsDead() && !(Balance && Balance->IsRagdoll()) && !IsEnemyOf(Other)
+		&& (!IsFighting() || (Role_Npc == EAedirNpcRole::Follower && Combat->GetAITarget() != Other));
+}
+
+bool AAedirNpc::IsFighting() const
+{
+	return Combat && Combat->HasAITarget();
 }
 
 FText AAedirNpc::GetGreeting(const AAedirPlayerCharacter* Player) const
@@ -973,9 +1025,10 @@ void AAedirNpc::BuildTopics(const AAedirPlayerCharacter* Player, TArray<FAedirDi
 	Add(NSLOCTEXT("AedirNpc", "WhoAreYou", "Tell me about yourself."), Biography);
 
 	// A follower answers to orders.
+	const int32 FirstOrder = OutTopics.Num();
 	if (Role_Npc == EAedirNpcRole::Follower)
 	{
-		if (Order != EAedirNpcOrder::Following)
+		if (Order != EAedirNpcOrder::Following || IsFighting())
 		{
 			Standing >= NpcFollowsFrom
 				? Add(NSLOCTEXT("AedirNpc", "Follow", "Follow me."), NSLOCTEXT("AedirNpc", "FollowYes", "Lead on. I'll watch your back."), EAedirNpcAction::Follow, true)
@@ -992,6 +1045,10 @@ void AAedirNpc::BuildTopics(const AAedirPlayerCharacter* Player, TArray<FAedirDi
 		if (Order != EAedirNpcOrder::Routine)
 		{
 			Add(NSLOCTEXT("AedirNpc", "Part", "We should part ways for now."), NSLOCTEXT("AedirNpc", "PartYes", "As you say. You know where to find me."), EAedirNpcAction::PartWays, true);
+		}
+		for (int32 Index = FirstOrder; Index < OutTopics.Num(); ++Index)
+		{
+			OutTopics[Index].bOrder = true;
 		}
 	}
 
@@ -1051,6 +1108,8 @@ void AAedirNpc::PerformAction(AAedirPlayerCharacter* Player, EAedirNpcAction Act
 			ClearFetch();
 			Order = EAedirNpcOrder::Following;
 			Leader = Player;
+			bHasPost = false;
+			bCalledBack = IsFighting();
 		}
 		break;
 
@@ -1059,6 +1118,7 @@ void AAedirNpc::PerformAction(AAedirPlayerCharacter* Player, EAedirNpcAction Act
 		{
 			ClearFetch();
 			Order = EAedirNpcOrder::Waiting;
+			SetPost(GetActorLocation());
 		}
 		break;
 
@@ -1066,6 +1126,7 @@ void AAedirNpc::PerformAction(AAedirPlayerCharacter* Player, EAedirNpcAction Act
 		if (Role_Npc == EAedirNpcRole::Follower)
 		{
 			ClearFetch();
+			bHasPost = false;
 			Order = EAedirNpcOrder::Routine;
 			Leader = nullptr;
 		}
@@ -1146,41 +1207,25 @@ void AAedirNpc::OnAttackedBy(AAedirCreature* Attacker)
 	{
 		EndChat();
 	}
+	// A blow meant for someone else that caught one of its own side is no quarrel.
+	const AAedirNpc* AttackerNpc = Cast<AAedirNpc>(Attacker);
+	if (AttackerNpc && IsFriendOf(Attacker) && !(AttackerNpc->Combat && AttackerNpc->Combat->GetAITarget() == this))
+	{
+		return;
+	}
 	if (Attacker->IsPlayerControlled())
 	{
 		RemarkOnBlow();
 	}
 
-	if (const APlayerController* AttackerController = Cast<APlayerController>(Attacker->GetController()))
+	const FString AttackerKey = GetPersonKey(Attacker);
+	if (!AttackerKey.IsEmpty())
 	{
-		ChangeRelationship(UAedirSaveSubsystem::MakePlayerKey(AttackerController), -NpcAttackLoss);
+		ChangeRelationship(AttackerKey, -NpcAttackLoss);
 	}
 	if (Combat)
 	{
 		Combat->SetAIGrudge(Attacker);
 	}
-
-	// Those on the victim's side who see or hear it do not stand by: they take up the fight against the attacker, unless the
-	// attacker is one of their own.
-	UWorld* World = GetWorld();
-	const UAedirGroupSubsystem* Groups = World ? World->GetSubsystem<UAedirGroupSubsystem>() : nullptr;
-	if (!Groups)
-	{
-		return;
-	}
-	for (TActorIterator<AAedirNpc> It(World); It; ++It)
-	{
-		AAedirNpc* Friend = *It;
-		if (Friend == this || Friend == Attacker || !Friend->Combat || (Friend->Stats && Friend->Stats->IsDead())
-			|| FVector::DistSquared(Friend->GetActorLocation(), GetActorLocation()) > FMath::Square(NpcRallyRangeCm))
-		{
-			continue;
-		}
-		const bool bOnVictimsSide = Friend->GroupId == GroupId || Groups->GetRelation(Friend->GroupId, GroupId) == EAedirRelation::Ally;
-		const bool bOnAttackersSide = Friend->GroupId == Attacker->GroupId;
-		if (bOnVictimsSide && !bOnAttackersSide && (Friend->Combat->CanNotice(this) || Friend->Combat->CanNotice(Attacker)))
-		{
-			Friend->Combat->SetAIGrudge(Attacker);
-		}
-	}
+	TellWitnesses(this, Attacker);
 }

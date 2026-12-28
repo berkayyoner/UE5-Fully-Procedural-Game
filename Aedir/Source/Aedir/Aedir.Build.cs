@@ -25,6 +25,7 @@ public class Aedir : ModuleRules
 			"DynamicWind",
 			"Landscape",
 			"ProceduralMeshComponent",
+			"NavigationSystem",
 			"HairStrandsCore",
 			"DeveloperSettings",
 			"NetCore",
@@ -43,6 +44,10 @@ public class Aedir : ModuleRules
 			"RenderCore",
 			"RHI"
 		});
+
+		// The morph tools (Dev/AedirMorphTools) write morph targets and moved vertices (normals recomputed) through the
+		// skeletal mesh's description, an editor-only path.
+		PrivateDependencyModuleNames.AddRange(new string[] { "MeshDescription", "SkeletalMeshDescription", "StaticMeshDescription" });
 
 		// NVIDIA frame generation tells which multiples the card can draw; its plugin is only there on Windows.
 		if (Target.Platform == UnrealTargetPlatform.Win64)

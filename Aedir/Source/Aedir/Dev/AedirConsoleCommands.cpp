@@ -7,6 +7,8 @@
 #include "Creature/AedirStatsComponent.h"
 #include "Dev/AedirDevTools.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
 #include "Game/AedirEntities.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Items/AedirCatalogItem.h"
@@ -22,7 +24,7 @@ namespace
 	constexpr float ConsoleSpawnAheadCm = 160.f;
 	constexpr float ConsoleSpawnUpCm = 60.f;
 
-	const TCHAR* const ConsoleVerbs[] = { TEXT("help"), TEXT("player.additem"), TEXT("additem"), TEXT("player.removeitem"), TEXT("removeitem"), TEXT("spawn"), TEXT("placeatme"), TEXT("player.placeatme"), TEXT("enable"), TEXT("disable"), TEXT("delete"), TEXT("markfordelete"), TEXT("prid"), TEXT("kill"), TEXT("moveto"), TEXT("player.moveto"), TEXT("getpos"), TEXT("setscale"), TEXT("player.setav"), TEXT("player.getav"), TEXT("player.setstats"), TEXT("player.addstats"), TEXT("player.removestats"), TEXT("tgm"), TEXT("sw"), TEXT("setweather"), TEXT("settime"), TEXT("showinventory"), TEXT("player.showinventory") };
+	const TCHAR* const ConsoleVerbs[] = { TEXT("help"), TEXT("player.additem"), TEXT("additem"), TEXT("player.removeitem"), TEXT("removeitem"), TEXT("spawn"), TEXT("placeatme"), TEXT("player.placeatme"), TEXT("enable"), TEXT("disable"), TEXT("delete"), TEXT("markfordelete"), TEXT("prid"), TEXT("kill"), TEXT("moveto"), TEXT("player.moveto"), TEXT("getpos"), TEXT("setscale"), TEXT("player.setav"), TEXT("player.getav"), TEXT("player.setstats"), TEXT("player.addstats"), TEXT("player.removestats"), TEXT("tgm"), TEXT("tdetect"), TEXT("notseen"), TEXT("ignoreplayer"), TEXT("setrelation"), TEXT("disarm"), TEXT("sw"), TEXT("setweather"), TEXT("settime"), TEXT("showinventory"), TEXT("player.showinventory") };
 	const TCHAR* const ConsoleRefVerbs[] = { TEXT("enable"), TEXT("disable"), TEXT("delete"), TEXT("markfordelete"), TEXT("kill"), TEXT("moveto"), TEXT("player.moveto"), TEXT("getpos"), TEXT("setscale") };
 
 	void ConsoleReport(const FString& Message)
@@ -136,12 +138,52 @@ namespace
 		ConsoleReport(FString::Printf(TEXT("Removed %d %s."), Removed, *Base.ToString()));
 	}
 
+	// The people put into the world by spawn, in order: #1 is the first of them.
+	TArray<TWeakObjectPtr<AAedirNpc>>& ConsoleSpawnedPeople()
+	{
+		static TArray<TWeakObjectPtr<AAedirNpc>> People;
+		return People;
+	}
+
+	// Someone of the world by reference id, by #number as spawned, by the name they go by or by the actor's own.
+	AAedirNpc* ConsoleFindNpc(const AAedirPlayerCharacter* Player, const FString& Word)
+	{
+		if (Word.StartsWith(TEXT("#")))
+		{
+			const int32 Index = FCString::Atoi(*Word.Mid(1)) - 1;
+			return ConsoleSpawnedPeople().IsValidIndex(Index) ? ConsoleSpawnedPeople()[Index].Get() : nullptr;
+		}
+		for (TActorIterator<AAedirNpc> It(Player->GetWorld()); It; ++It)
+		{
+			if (It->GetName() == Word || It->NpcName.ToString().StartsWith(Word))
+			{
+				return *It;
+			}
+		}
+		uint32 Ref = 0;
+		const UAedirEntitySubsystem* Entities = Player->GetWorld()->GetSubsystem<UAedirEntitySubsystem>();
+		return Entities && AedirEntities::ParseHex(Word, Ref) ? Cast<AAedirNpc>(Entities->FindByRef(Ref)) : nullptr;
+	}
+
+	void ConsoleSetRelation(const AAedirPlayerCharacter* Player, const TArray<FString>& Words)
+	{
+		AAedirNpc* Npc = Words.IsValidIndex(1) ? ConsoleFindNpc(Player, Words[1]) : nullptr;
+		const AAedirCreature* Other = Words.IsValidIndex(3) ? static_cast<const AAedirCreature*>(ConsoleFindNpc(Player, Words[3])) : Player;
+		if (!Npc || !Other || !Words.IsValidIndex(2) || !Words[2].IsNumeric())
+		{
+			ConsoleReport(TEXT("Usage: setrelation <npc> <-100 to 100> [other npc], each by ref id, name or #number as spawned"));
+			return;
+		}
+		Npc->SetRelationshipTo(Other, FCString::Atoi(*Words[2]));
+		ConsoleReport(FString::Printf(TEXT("%s thinks %d of %s."), *Npc->NpcName.ToString(), Npc->GetRelationshipTo(Other), Other == Player ? TEXT("you") : *AedirEntities::DisplayNameOfActor(Other)));
+	}
+
 	void ConsoleSpawn(AAedirPlayerCharacter* Player, const TArray<FString>& Words)
 	{
 		const FName Base = Words.IsValidIndex(1) ? AedirEntities::FindBaseName(Words[1]) : NAME_None;
 		if (Base.IsNone() || Base == FName(TEXT("Player")))
 		{
-			ConsoleReport(TEXT("Usage: spawn <BaseID or name> [amount] [strength] [aggression 0-100]. Type help for the list."));
+			ConsoleReport(TEXT("Usage: spawn <BaseID or name> [amount] [strength|-] [aggression 0-100|-] [items...]. Type help for the list."));
 			return;
 		}
 
@@ -172,8 +214,20 @@ namespace
 				const bool bFollower = Base == FName(TEXT("NpcFollower"));
 				// Everyone gets a name of their own, and what they are when it says nothing else.
 				static const TCHAR* const Names[] = { TEXT("Hedda"), TEXT("Orvan"), TEXT("Brisk"), TEXT("Maelis"), TEXT("Tull"), TEXT("Vessa"), TEXT("Garrick"), TEXT("Ilse"), TEXT("Dovan"), TEXT("Runa"), TEXT("Calder"), TEXT("Neve") };
-				const FString Given = Names[FMath::RandRange(0, UE_ARRAY_COUNT(Names) - 1)];
-				const FString Name = bEnemy ? Given + TEXT(" the Bandit") : bFollower ? Given + TEXT(" the Sellsword") : Given;
+				// A name nobody in the world has yet, as relations and saves know people by it; with all of them taken, a numbered one.
+				const FString By = bEnemy ? TEXT(" the Bandit") : bFollower ? TEXT(" the Sellsword") : TEXT("");
+				TSet<FString> Taken;
+				for (TActorIterator<AAedirNpc> It(World); It; ++It)
+				{
+					Taken.Add(It->NpcName.ToString());
+				}
+				const int32 First = FMath::RandRange(0, UE_ARRAY_COUNT(Names) - 1);
+				FString Name;
+				for (int32 Try = 0; Name.IsEmpty() || Taken.Contains(Name); ++Try)
+				{
+					const int32 Round = Try / UE_ARRAY_COUNT(Names);
+					Name = Names[(First + Try) % UE_ARRAY_COUNT(Names)] + By + (Round > 0 ? FString::Printf(TEXT(" %d"), Round + 1) : FString());
+				}
 				Npc->InitNpc(bEnemy ? EAedirNpcRole::Enemy : bFollower ? EAedirNpcRole::Follower : EAedirNpcRole::Neutral, FText::FromString(Name), FText::FromString(TEXT("Nobody you would have heard of.")));
 				// The strength and the aggression asked for; left out, it keeps the strength it has and an aggression of chance.
 				if (Words.IsValidIndex(3) && Words[3].IsNumeric() && Npc->Stats)
@@ -184,11 +238,47 @@ namespace
 				{
 					Npc->SetAggression(FCString::Atof(*Words[4]) * 0.01f);
 				}
+				// Every word after the aggression is an item it is given: armour and clothes are worn, weapons go into the hands
+				// (right first), anything else onto the belt. "-" for the strength or the aggression keeps them as they are.
+				int32 NextBelt = 0;
+				for (int32 Word = 5; Word < Words.Num(); ++Word)
+				{
+					const FName ItemId = AedirEntities::FindBaseName(Words[Word]);
+					const FAedirItemDef* Def = ItemId.IsNone() ? nullptr : UAedirItemCatalog::Find(ItemId);
+					AAedirCatalogItem* Item = Def ? AAedirCatalogItem::SpawnCatalogItem(World, ItemId, FTransform(Facing, Where)) : nullptr;
+					if (!Item || !Npc->Interaction)
+					{
+						ConsoleReport(FString::Printf(TEXT("  %s is not an item; left out"), *Words[Word]));
+						if (Item)
+						{
+							Item->Destroy();
+						}
+						continue;
+					}
+					bool bGiven = false;
+					if (Def->ItemClass == EAedirItemClass::Armor)
+					{
+						bGiven = Npc->Interaction->EquipImmediate(EAedirHand::Left, Item) && Npc->Interaction->WearItem(Item, EAedirHand::Left);
+					}
+					else if (Def->ItemClass == EAedirItemClass::Weapon)
+					{
+						bGiven = Npc->Interaction->EquipImmediate(EAedirHand::Right, Item) || (!Def->bTwoHanded && Npc->Interaction->EquipImmediate(EAedirHand::Left, Item));
+					}
+					while (!bGiven && NextBelt < 6)
+					{
+						bGiven = Npc->Interaction->HolsterImmediate(NextBelt++, Item);
+					}
+					if (!bGiven)
+					{
+						ConsoleReport(FString::Printf(TEXT("  %s could not be given; left on the ground"), *Words[Word]));
+					}
+				}
 				Spawned = Npc;
+				ConsoleSpawnedPeople().Add(Npc);
 			}
 			if (Spawned)
 			{
-				ConsoleReport(TEXT("Spawned ") + ConsoleDescribe(Spawned));
+				ConsoleReport(TEXT("Spawned ") + ConsoleDescribe(Spawned) + (Spawned->IsA<AAedirNpc>() ? FString::Printf(TEXT("  #%d"), ConsoleSpawnedPeople().Num()) : FString()));
 			}
 		}
 	}
@@ -461,7 +551,7 @@ namespace
 		{ TEXT("player.getav"), TEXT("player.getav <stat>  shows a stat") },
 		{ TEXT("player.setav"), TEXT("player.setav <stat> <value>  sets strength, athletics, hunger or thirst") },
 		{ TEXT("player.showinventory"), TEXT("player.showinventory  lists what is carried") },
-		{ TEXT("spawn"), TEXT("spawn <base id or name> [amount] [strength] [aggression 0-100]  puts things in front of you (placeatme); an NPC without an aggression gets one at random") },
+		{ TEXT("spawn"), TEXT("spawn <base id or name> [amount] [strength|-] [aggression 0-100|-] [items...]  puts things in front of you (placeatme); an NPC without an aggression gets one at random; items after it are worn (armour, clothes), held (weapons) or put on its belt") },
 		{ TEXT("enable"), TEXT("enable [ref id]  shows the selected thing again") },
 		{ TEXT("disable"), TEXT("disable [ref id]  hides the selected thing") },
 		{ TEXT("delete"), TEXT("delete [ref id]  removes the selected thing (markfordelete)") },
@@ -471,6 +561,11 @@ namespace
 		{ TEXT("setscale"), TEXT("setscale <scale>  resizes the selected thing") },
 		{ TEXT("prid"), TEXT("prid <ref id>  selects a thing by its reference id") },
 		{ TEXT("tgm"), TEXT("tgm  god mode on or off") },
+		{ TEXT("tdetect"), TEXT("tdetect  the others stop seeing you, or see you again (also notseen [1|0])") },
+		{ TEXT("notseen"), TEXT("notseen <1|0>  the others stop seeing you (1) or see you again (0); tdetect toggles the same") },
+		{ TEXT("ignoreplayer"), TEXT("ignoreplayer [1|0]  the same as tdetect: the others leave you alone") },
+		{ TEXT("setrelation"), TEXT("setrelation <npc> <-100 to 100> [other npc]  what someone (ref id, name or #number as spawned) thinks of you, or of the other; above 50 is a close friend, who steps into fights") },
+		{ TEXT("disarm"), TEXT("disarm <npc>  what someone (ref id, name or #number as spawned) holds falls out of their hands") },
 		{ TEXT("setweather"), TEXT("setweather <Sunny|ExtraSunny|Cloudy|Rainy|Stormy|Thunderstorm|Snowy>  changes the weather (sw)") },
 		{ TEXT("settime"), TEXT("settime <hour> [minute]  puts the clock at that time of day, 0-23 and 0-59") },
 		{ TEXT("noclip"), TEXT("noclip  fly through everything, Space up, Ctrl down, Shift faster; again to land (tcl)") },
@@ -734,6 +829,36 @@ void AedirConsoleCommands::Run(AAedirPlayerCharacter* Player, const FString& Lin
 	else if (Verb == TEXT("player.setav"))
 	{
 		ConsoleSetAv(Player, Words);
+	}
+	else if (Verb == TEXT("tdetect") || Verb == TEXT("notseen") || Verb == TEXT("ignoreplayer"))
+	{
+		// The others stop seeing the player, or see them again: a toggle, or "notseen 1"/"notseen 0".
+		if (IConsoleVariable* NotSeen = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.NotSeen")))
+		{
+			const int32 Wanted = Words.IsValidIndex(1) ? (FCString::Atoi(*Words[1]) != 0 ? 1 : 0) : (NotSeen->GetInt() != 0 ? 0 : 1);
+			NotSeen->Set(Wanted, ECVF_SetByConsole);
+			ConsoleReport(Wanted != 0 ? TEXT("The others no longer see you.") : TEXT("The others see you again."));
+		}
+	}
+	else if (Verb == TEXT("setrelation"))
+	{
+		ConsoleSetRelation(Player, Words);
+	}
+	else if (Verb == TEXT("disarm"))
+	{
+		const AAedirNpc* Npc = Words.IsValidIndex(1) ? ConsoleFindNpc(Player, Words[1]) : nullptr;
+		if (!Npc || !Npc->Interaction)
+		{
+			ConsoleReport(TEXT("Usage: disarm <npc>, by ref id, name or #number as spawned"));
+			return;
+		}
+		// Both hands, twice over: a weapon held in both is let go of by one after the other.
+		for (int32 Times = 0; Times < 2; ++Times)
+		{
+			Npc->Interaction->DropHeld(EAedirHand::Left);
+			Npc->Interaction->DropHeld(EAedirHand::Right);
+		}
+		ConsoleReport(FString::Printf(TEXT("%s is disarmed."), *Npc->NpcName.ToString()));
 	}
 	else if (Verb == TEXT("tgm"))
 	{

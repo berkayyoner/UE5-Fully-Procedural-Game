@@ -42,7 +42,7 @@ namespace AedirClothMarks
 			const FAedirBloodStain& Stain = Stains[Slot];
 			Texels[Slot] = FLinearColor(Stain.Where.X, Stain.Where.Y, Stain.Where.Z, Stain.Radius);
 			Texels[Slots + Slot] = FLinearColor(FMath::Max(Stain.Amount, 0.05f), FMath::Clamp((Now - Stain.ShedTime) / FMath::Max(DrySeconds, 0.01f), 0.f, 1.f),
-				RunCm * Stain.Amount, static_cast<float>(Stain.Seed));
+				FMath::Max(RunCm, Stain.RunCm) * Stain.Amount, static_cast<float>(Stain.Seed));
 		}
 		// The newest cuts, when there are more than are drawn.
 		const int32 CutCount = FMath::Min(Cuts.Num(), CutSlots);

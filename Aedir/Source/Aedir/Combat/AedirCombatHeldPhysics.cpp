@@ -13,10 +13,12 @@
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "Physics/AedirBalanceComponent.h"
 #include "Physics/AedirBodyControlComponent.h"
+#include "Wounds/AedirWoundComponent.h"
 
 namespace
 {
 	TAutoConsoleVariable<int32> CVarAedirHeldWeight(TEXT("aedir.HeldWeight"), 1, TEXT("Let the weight of a held weapon pull on the hand."));
+	TAutoConsoleVariable<int32> CVarAedirGripSteady(TEXT("aedir.GripSteady"), 1, TEXT("The second hand's turn on a weapon follows the pose's at a steady pace and its own wrist yields to the grip (1), or follows the pose's every frame against a wrist as firm as the first's (0)."));
 	TAutoConsoleVariable<int32> CVarAedirGripHold(TEXT("aedir.GripHold"), 1, TEXT("The second hand on a weapon closes on it the carrying hand's way round and is held to it in its turn too (1), or turns about it with its own elbow and is held only in place (0)."));
 	TAutoConsoleVariable<int32> CVarAedirGripJoint(TEXT("aedir.GripJoint"), 1, TEXT("Hold the second hand on a weapon with a physical joint."));
 
@@ -143,6 +145,11 @@ void UAedirCombatComponent::ReleaseGripJoint()
 	}
 	GripJoint.Reset();
 	GripJointStrain = 0.f;
+	bGripTurnHeld = false;
+	if (UAedirBodyControlComponent* Muscles = Creature ? Creature->FindComponentByClass<UAedirBodyControlComponent>() : nullptr)
+	{
+		Muscles->SetSecondHand(-1);
+	}
 }
 
 void UAedirCombatComponent::UpdateGripJoint(float DeltaTime)
@@ -161,7 +168,9 @@ void UAedirCombatComponent::UpdateGripJoint(float DeltaTime)
 	// where the pose puts it too.
 	const UAedirFistArms* Fists = Creature ? Creature->FindComponentByClass<UAedirFistArms>() : nullptr;
 	const AAedirItemActor* FistBlade = GetHeldItem(EAedirHand::Right);
-	if (!bGrip && Fists && FistBlade && FistBlade->GetRootComponent() && Fists->IsArmed(EAedirHand::Right) && Fists->GetGripAlpha() > 0.f)
+	static const IConsoleVariable* Guard = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.LostArmGuard"));
+	const bool bLeftHandThere = (Guard && Guard->GetInt() == 0) || !(Creature && Creature->Wounds && Creature->Wounds->HasUselessHand(true));
+	if (!bGrip && bLeftHandThere && Fists && FistBlade && FistBlade->GetRootComponent() && Fists->IsArmed(EAedirHand::Right) && Fists->GetGripAlpha() > 0.f)
 	{
 		const FTransform InHand = FistBlade->GetRootComponent()->GetRelativeTransform();
 		BladeInPrimary = InHand.GetRotation().GetAxisX();
@@ -263,7 +272,13 @@ void UAedirCombatComponent::UpdateGripJoint(float DeltaTime)
 	GripJoint->SetLinearDriveParams(GripJointStiffness * Alpha, GripJointDamping * Alpha, 0.f);
 	// In its turn too: the second hand is held to the carrying one as the pose has the two of them, closed on the handle the
 	// same way round, so it neither turns about the handle nor lies crooked on it.
-	const UAedirBodyControlComponent* Muscles = Creature->FindComponentByClass<UAedirBodyControlComponent>();
+	UAedirBodyControlComponent* Muscles = Creature->FindComponentByClass<UAedirBodyControlComponent>();
+	const bool bSteady = CVarAedirGripSteady.GetValueOnGameThread() != 0;
+	// The second hand's own wrist gives to the grip, which holds it in its turn on the handle.
+	if (Muscles)
+	{
+		Muscles->SetSecondHand(bSteady ? (OtherHand == EAedirHand::Left ? 0 : 1) : -1);
+	}
 	const FTransform PrimaryPose = Muscles ? Muscles->GetPoseTransform(PrimaryBone) : FTransform::Identity;
 	const FTransform OtherPose = Muscles ? Muscles->GetPoseTransform(OtherBone) : FTransform::Identity;
 	if (CVarAedirGripHold.GetValueOnGameThread() == 0)
@@ -272,7 +287,20 @@ void UAedirCombatComponent::UpdateGripJoint(float DeltaTime)
 	}
 	else if (!PrimaryPose.Equals(FTransform::Identity) && !OtherPose.Equals(FTransform::Identity))
 	{
-		const FQuat OtherInPrimary = PrimaryPose.GetRotation().Inverse() * OtherPose.GetRotation();
+		const FQuat PoseInPrimary = (PrimaryPose.GetRotation().Inverse() * OtherPose.GetRotation()).GetNormalized();
+		// Taken from the pose as the hand closes on the handle, then brought round after it at a steady pace.
+		if (!bGripTurnHeld || !bSteady)
+		{
+			GripTurnHeld = PoseInPrimary;
+			bGripTurnHeld = true;
+		}
+		else
+		{
+			const float Off = FMath::RadiansToDegrees(static_cast<float>(GripTurnHeld.AngularDistance(PoseInPrimary)));
+			const float Step = GripJointTurnFollowDegreesPerSecond * DeltaTime;
+			GripTurnHeld = Off <= Step ? PoseInPrimary : FQuat::Slerp(GripTurnHeld, PoseInPrimary, Step / Off).GetNormalized();
+		}
+		const FQuat OtherInPrimary = GripTurnHeld;
 		GripJoint->SetConstraintReferenceOrientation(EConstraintFrame::Frame1, OtherInPrimary.GetAxisX(), OtherInPrimary.GetAxisY());
 		GripJoint->SetConstraintReferenceOrientation(EConstraintFrame::Frame2, FVector::ForwardVector, FVector::RightVector);
 		GripJoint->SetAngularOrientationTarget(FRotator::ZeroRotator);

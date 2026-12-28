@@ -4,6 +4,8 @@
 #include "Components/ActorComponent.h"
 #include "AedirGaitComponent.generated.h"
 
+enum class EAedirWoundType : uint8;
+
 class AAedirCreature;
 class UAedirBalanceComponent;
 class UAedirCharacterMovementComponent;
@@ -42,6 +44,8 @@ struct AEDIR_API FAedirGaitState
 	FVector ClutchChestLocal[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	FVector ClutchPalmChest[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	FVector ClutchFingersChest[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	// A hand reaching across the body: how far its shoulder blade is drawn forward round the chest (degrees, left, right).
+	float ClavicleForwardDegrees[2] = { 0.f, 0.f };
 
 	// The face, each 0 to 1: hurting, straining, set for a fight, slack (out cold or dead), the lids shut in a blink.
 	float FacePain = 0.f;
@@ -152,6 +156,13 @@ struct AEDIR_API FAedirGaitState
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	float ArmRunSpread = 0.f;
 
+	// Degrees each upper arm is turned outward about its own length while running, full where the hand passes the waist.
+	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
+	float RunArmTwistLeft = 0.f;
+
+	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
+	float RunArmTwistRight = 0.f;
+
 	// Direction of the blade in each hand and how far the hand turns to it. Zero alpha when no weapon is up.
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	FVector LeftWeaponDirWorld = FVector::ForwardVector;
@@ -220,6 +231,10 @@ struct AEDIR_API FAedirGaitState
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	float RightArmReachAlpha = 0.f;
 
+	// How much of each hand's reach (left, right) is for something to do with it, a thing to take, a hurt place, the ground:
+	// the hand opens for that. An empty hand only held ready beside a blade is not at anything.
+	float HandJobAlpha[2] = { 0.f, 0.f };
+
 	// Hand reach targets in world space, valid while the matching reach alpha is above zero.
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	FVector LeftReachTargetWorld = FVector::ZeroVector;
@@ -252,25 +267,16 @@ struct AEDIR_API FAedirGaitState
 	// Which way (world) a blade's knuckle row leans.
 	FVector FistArmBladeLean[2] = { FVector::UpVector, FVector::UpVector };
 	FVector FistArmBladeAimWay[2] = { FVector::ForwardVector, FVector::ForwardVector };
+	// How far each blade is cutting in one flat turn, and how far and how fast the forearm rolls to lay it flat.
+	float FistArmBladeFlat[2] = { 0.f, 0.f };
+	float FistArmFlatRollMostDegrees = 90.f;
+	float FistArmFlatRollHz = 8.f;
 	FQuat FistArmItemInHand[2] = { FQuat::Identity, FQuat::Identity };
 	// Where the held blade's grip is in the hand's frame (its root, the blade running on along its X).
 	FVector FistArmItemPlace[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	// The left hand on the grip of the blade in the right hand, and how far below the right hand it closes.
 	float FistArmGripAlpha = 0.f;
 	float FistArmGripGapCm = 9.f;
-	float FistArmGripElbowOutShare = 0.5f;
-	float FistArmGripElbowFrontCm = 18.f;
-	// How far the blade in both hands is drawn round to the right (0..1), how far it is raised, and the second arm's limits.
-	float FistArmGripRight = 0.f;
-	float FistArmGripRightHang = 0.8f;
-	float FistArmGripRaised = 0.f;
-	float FistArmGripElbowRiseCm = 14.f;
-	float FistArmGripRestElbowBelowCm = 24.f;
-	float FistArmGripWristMaxDegrees = 32.f;
-	float FistArmGripPalmMaxTurnDegrees = 100.f;
-	float FistArmGripPalmMaxTurnBackDegrees = 179.f;
-	float FistArmGripWristLetGoDegrees = 165.f;
-	float FistArmGripPalmUnclearShare = 0.f;
 	// How far up the point of a blade held up looks (share of up to ahead), and how far its wrist bends to bring it there.
 	float FistArmBladeUpShare = 0.7f;
 	float FistArmBladeBendDegrees = 45.f;
@@ -280,6 +286,9 @@ struct AEDIR_API FAedirGaitState
 	float SpineCurlDegrees = 0.f;
 	// The way across a held two-edged blade its flat faces, in the item's own frame (zero when it is not one).
 	FVector FistArmItemFlat[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	// The way across a held axe's or halberd's haft its bit points, in the item's own frame (zero for a blade with two edges):
+	// the edge lead turns that one edge first, not either.
+	FVector FistArmItemBit[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	// Where the held blade's middle is in its hand's frame, and UAedirFistArms' edge lead: the most the wrist turns the
 	// blade about its length, the middle's speeds (cm/s) from none to all of it, and how fast it follows (a second).
 	FVector FistArmBladeMiddleInHand[2] = { FVector::ZeroVector, FVector::ZeroVector };
@@ -287,8 +296,12 @@ struct AEDIR_API FAedirGaitState
 	FVector2D FistArmEdgeLeadSpeedMinMax = FVector2D(150.f, 400.f);
 	float FistArmEdgeLeadRate = 60.f;
 	float FistArmEdgeLeadMaxDegreesPerSecond = 1200.f;
+	// An axe's bit is turned to lead only when it is no further round than this (degrees); further, its back leads instead.
+	float FistArmBitFirstMostDegrees = 110.f;
 	// A blade caught fast in something fixed: its hand keeps the turn it had as it bit.
 	bool FistArmCaught[2] = { false, false };
+	// ...all of that turn while caught, easing to none once the wood lets go, so the wrist does not jump.
+	float FistArmCaughtWristHold[2] = { 0.f, 0.f };
 
 	// Fighting stance blend, 0 = relaxed, 1 = fully in stance.
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
@@ -407,13 +420,26 @@ class AEDIR_API UAedirGaitComponent : public UActorComponent
 	GENERATED_BODY()
 
 public:
+	// Moved at once somewhere else: the feet are set down anew under the body, not left planted where it was.
+	void ResetFooting();
+
 	UAedirGaitComponent();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	const FAedirGaitState& GetGaitState() const;
+	// A foot is in the air on a step (setting the feet, walking, or catching the weight).
+	bool IsPlacingFoot() const { return bSwinging[0] || bSwinging[1]; }
+
+private:
+	// Thickness (cm) of what is worn over the hips and waist, for the running arms' clearance.
+	float WaistWornThicknessCm() const;
+public:
 	void FillBoneNames(FAedirGaitBoneNames& OutNames) const;
+	// How far a hand holds onto a hurt place (0 to 1) and where that place is in the world.
+	float GetClutchHold(int32 Slot, FVector& OutPlace) const { OutPlace = ClutchPlace[Slot & 1]; return ClutchAlpha[Slot & 1]; }
 
 	UFUNCTION(BlueprintPure, Category="Aedir|Gait")
 	FAedirGaitState GetGaitStateBP() const;
@@ -499,11 +525,25 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float StrideWalkCm = 105.f;
 
+	// A full run's stride; shorter means quicker steps at the same speed. Walking keeps StrideWalkCm.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
-	float StrideRunCm = 190.f;
+	float StrideRunCm = 200.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float SideStrideScale = 0.85f;
+
+	// Running sideways (and on the diagonal, by how sideways it is) the stride is shortened further by this share, and only
+	// this share of the side-stepping foot widening is kept, so the legs do not open wide. Forward and back runs are untouched.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0.2", ClampMax="1"))
+	float SideRunStrideScale = 0.7f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0", ClampMax="1"))
+	float SideRunWidenKeepShare = 0.4f;
+
+	// Running backward the stride is shortened further by this share (on top of BackStrideScale): shorter, quicker steps at
+	// the same speed. Walking backward is untouched.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0.2", ClampMax="1"))
+	float BackRunStrideScale = 0.65f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float BackStrideScale = 0.85f;
@@ -615,6 +655,37 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float HeelPeelInterpSpeed = 6.f;
 
+	// A foot is set only where it can stand (aedir.FootOffWalls): on ground no steeper than FootMostSlopeDegrees, no higher
+	// over the body's ground than FootMostRiseCm (a knee), and, raised more than FootRoomFromRiseCm, wide enough for the foot
+	// (FootHalfLengthCm to one side at least) with FootHeadroomCm free over it; and never past a wall, but at least
+	// FootWallRoomCm short of it. Elsewhere it comes down nearer the body.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="20", ClampMax="85", Units="deg"))
+	float FootMostSlopeDegrees = 50.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="5", Units="cm"))
+	float FootMostRiseCm = 50.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0", Units="cm"))
+	float FootRoomFromRiseCm = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0", Units="cm"))
+	float FootHalfLengthCm = 9.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0", Units="cm"))
+	float FootHeadroomCm = 40.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0", Units="cm"))
+	float FootWallRoomCm = 14.f;
+
+	// Things no higher than this over the ground (a knee; for a body of size 1) are walked onto and over (aedir.StepOver).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="5", Units="cm"))
+	float StepOntoCm = 48.f;
+
+	// The capsule goes up or down a step in one frame: more than this off the slope it walks on, and the body stays where it
+	// was and follows as the legs carry it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0.5", Units="cm"))
+	float StepJumpCm = 2.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float GroundTraceUpCm = 60.f;
 
@@ -635,7 +706,13 @@ public:
 
 	// Factor on the pelvis bounce at a full run.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
-	float HipBounceRunScale = 0.7f;
+	float HipBounceRunScale = 2.f;
+
+	// Going sideways or back the strides are shorter and harder, so the pelvis bounces less: the bounce is scaled by the
+	// way's share of the top speed raised to this power (0 = the same bounce every way, 2 = a sideways run at 0.63 of the
+	// speed bounces 0.4 as much).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0"))
+	float HipBounceWayShareExponent = 2.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float HipDynamicMinCm = -40.f;
@@ -698,16 +775,16 @@ public:
 
 	// Multiplier on the foot home half-width at a full fighting stance.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance")
-	float StanceFootWidthMultiplier = 2.35f;
+	float StanceFootWidthMultiplier = 2.55f;
 
 	// Forward shift in cm of the lead foot's home location at a full fighting stance. The rear foot moves back by half of it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance")
-	float StanceLeadFootForwardCm = 28.f;
+	float StanceLeadFootForwardCm = 38.f;
 
 	// With the fists (or a blade swung as one) up, the feet take this share of the stance's lead and rear foot offsets, and the
 	// hips and knees this share of its drop and bend; the feet do not go wider.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="0", ClampMax="1"))
-	float FistStanceFootShare = 0.7f;
+	float FistStanceFootShare = 0.95f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="0", ClampMax="1"))
 	float FistStanceBendShare = 0.4f;
@@ -733,9 +810,33 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="1"))
 	float StanceRearToeSlack = 2.5f;
 
+	// Moving, a foot still on the ground this far behind the hips (cm, along the way the body goes) is stepped through at
+	// once, out of turn and off the running beat: no leg is left reaching back to where it was put down.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stepping", meta=(ClampMin="0", Units="cm"))
+	float TrailStepBehindCm = 55.f;
+
+	// The trailing-foot check: a foot more than TrailCheckBehindCm behind the hips for longer than TrailCheckSeconds while the
+	// body moves counts as a fault (GetTrailFaults; logged with aedir.TrailCheck 1). The test runs fail on any.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stepping", meta=(ClampMin="0", Units="cm"))
+	float TrailCheckBehindCm = 70.f;
+
+	// The fastest a foot swings through (cm/s, a sprinter's about 1000): a trailing foot that would need to go faster to land
+	// in its step loses the body its balance, all of it when it falls TrailFallShortCm short.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stepping", meta=(ClampMin="1", Units="cm/s"))
+	float TrailStepFootSpeed = 1000.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stepping", meta=(ClampMin="1", Units="cm"))
+	float TrailFallShortCm = 60.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stepping", meta=(ClampMin="0", Units="s"))
+	float TrailCheckSeconds = 0.35f;
+
+	// Trailing-foot faults counted since play began (see TrailCheckBehindCm).
+	int32 GetTrailFaults() const { return TrailFaults; }
+
 	// The feet spread this much wider with the fists' guard fully up.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="1"))
-	float FistStanceWidthMultiplier = 2.6f;
+	float FistStanceWidthMultiplier = 3.1f;
 
 	// Moving in the stance (or with the fists up), this share of its widening of the feet is kept at a walk, and this at a full
 	// run: a fighter closing in or running brings the feet in under the body rather than running with the legs spread.
@@ -774,6 +875,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance")
 	FVector FreeHandBladeOffset = FVector(26.f, 3.f, 30.f);
 
+	// What each hand's reach is for this frame, worked out as the reach is put together (GaitState.HandJobAlpha).
+	mutable float HandJobNow[2] = { 0.f, 0.f };
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stance", meta=(ClampMin="0", ClampMax="1"))
 	float FreeHandBladeShare = 1.f;
 
@@ -792,8 +896,8 @@ public:
 
 	// A body hurt badly on the head, the neck, the chest, the belly, a side, the groin, a shoulder, an arm or a thigh flinches:
 	// the hand that goes there comes out of the fight for ClutchFlinchMinSeconds to ClutchFlinchMaxSeconds, the longer the
-	// worse, and is held to the place as far as ClutchBlowShare, while the other hand goes on. A hard blow counts from
-	// ClutchBlowMinPush and is at its worst at ClutchBlowFullPush; a wound counts once it is open skin of at least
+	// worse, and is held to the place as far as ClutchBlowShare, while the other hand goes on. A hard blow shows on the face
+	// from ClutchBlowMinPush, at its worst at ClutchBlowFullPush, and brings no hand; a bleeding wound counts once it is open skin of at least
 	// ClutchFlinchWoundSeverity. The head is held by the hand on its own side; the neck, a shoulder, an arm and the middle of
 	// the trunk by the other one, so no hand holds its own arm or shoulder; a side of the low trunk, past ClutchFlankDegrees
 	// round from the front, by the one on that side. The back, the back of the neck and of the head, more than
@@ -831,6 +935,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	float ClutchBlowFullPush = 400.f;
 
+	// A hand comes to a grave wound only this long after it was made (s, at random between the two): the shock first.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
+	FVector2D ClutchAfterSecondsMinMax = FVector2D(0.8f, 1.5f);
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	float ClutchFlinchMinSeconds = 1.f;
 
@@ -862,8 +970,92 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
 	float ThroatBothHandsSeverity = 0.45f;
 
+	// A hand goes only to a grave wound (UAedirWoundComponent::IsGraveWound: deep, deadly), to a stump, or to a broken limb with
+	// such a wound on it. A small cut is not held though it bleeds, nor a punch, a blunt hit, a bruise or a closed break: they
+	// only show on the face and in the trunk.
+
+	// The only places both hands press: a deep wound on one of BothHandsBones (the neck and the belly). The groin lies on the
+	// belly's bones too: within BothHandsGroinCm of a hip joint a place is the leg's, and one hand holds it as it holds the
+	// rest of the leg, the other one staying free.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
+	TArray<FName> BothHandsBones = { TEXT("neck_01"), TEXT("neck_02"), TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"), TEXT("pelvis") };
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", Units="cm"))
+	float BothHandsGroinCm = 14.f;
+
+	// Whether both hands press a deep wound on this bone, HipCm from the nearer hip joint.
+	static bool TakesBothHands(FName Bone, float HipCm, const TArray<FName>& Bones, float GroinCm);
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", Units="cm"))
 	float ThroatSecondHandCm = 4.f;
+
+	// A mortal wound (see the balance's MortalWoundBones) is pressed by both hands the same way: off the neck the second
+	// hand lies MortalSecondHandCm beside the first, toward its own side; where it cannot get to that, over the first hand,
+	// MortalHandStackCm out from it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", Units="cm"))
+	float MortalSecondHandCm = 7.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", Units="cm"))
+	float MortalHandStackCm = 3.f;
+
+	// The stages of bleeding out from it. Staggering, the hips weave MortalSwayCm side to side at MortalSwayHz. Bent over
+	// it, the waist bends MortalBendDegrees forward and the hips go MortalBendHipBackCm back. On its knees the hips stand
+	// MortalKneelHipHeightMinMax.Y high on one knee, .X on both (cm, for a body whose hips stand 95 cm high); a kneeling
+	// leg's foot lies MortalKneelFoot behind (forward, out, up), the other one's MortalFrontFoot ahead; a foot going there
+	// is lifted MortalFootArcCm at the middle of its way. The pose comes in at MortalPoseInSpeed (a share a second).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", Units="cm"))
+	float MortalSwayCm = 4.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0.01"))
+	float MortalSwayHz = 0.45f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", ClampMax="80", Units="deg"))
+	float MortalBendDegrees = 25.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", Units="cm"))
+	float MortalBendHipBackCm = 6.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound")
+	FVector2D MortalKneelHipHeightMinMax = FVector2D(52.f, 56.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound")
+	FVector MortalKneelFoot = FVector(-40.f, 14.f, 6.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound")
+	FVector MortalFrontFoot = FVector(32.f, 16.f, 8.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", Units="cm"))
+	float MortalFootArcCm = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0.01"))
+	float MortalPoseInSpeed = 0.7f;
+
+	// Going down on its side: the trunk leans this far away from the wound, and out of the bend, at this pace (a share a second).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", ClampMax="60", Units="deg"))
+	float MortalSideLeanDegrees = 35.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0.01"))
+	float MortalSideLeanSpeed = 1.5f;
+
+	// Sagging down from both knees instead (aedir.MortalSag): as the hold eases out the trunk hangs this much further forward
+	// and sways this far to either side, this often.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", ClampMax="60", Units="deg"))
+	float MortalSagBendDegrees = 20.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", ClampMax="30", Units="deg"))
+	float MortalSagSwayDegrees = 7.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0.01"))
+	float MortalSagSwayHz = 0.35f;
+
+	// How much the hands press the wound of that number now: each hand on it counts from 0 (off it, NearCmMinMax.Y away or
+	// more) to 1 (within NearCmMinMax.X, all the way there), so 0 to 2.
+	float GetWoundPressHands(int32 WoundId, const FVector2D& NearCmMinMax) const;
+	// Dev: each hand's wound, how far it is in and how far off its place, for aedir.MortalLog.
+	FString DescribePress() const;
+
+	// Where a foot in the air is going to land, a step of the walk or one out to catch the weight. False when both are down.
+	bool GetSwingLanding(FVector& OutLandingWorld) const;
 
 	// A wound held already counts this many times as bad as it is, so the hand stays on it rather than going over to
 	// another nearly as bad.
@@ -935,7 +1127,49 @@ public:
 	float ClutchWristBehindMaxCm = 6.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
-	float ClutchWristAcrossMaxCm = 16.f;
+	float ClutchWristAcrossMaxCm = 30.f;
+
+	// A hand holds a place on the trunk or a thigh only where it lands on it and gets there comfortably: its wrist brought
+	// in by the reach no further than this from where it should be (cm, for a body of size 1), and its elbow folded no
+	// further than this to get there (degrees, 0 straight). Else the other hand goes, if it is free and can; else none.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", Units="cm"))
+	float ClutchLandMaxCm = 8.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="180"))
+	float ClutchElbowFoldMaxDegrees = 125.f;
+
+	// Nor a place round the far side of the body, which the arm would have to wrap round the trunk to get to and does not
+	// land on: the place's way out turned towards the body's other side no more than this (0 straight ahead, 1 fully aside).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
+	float ClutchFarSideMost = 1.f;
+
+	// A hand reaching across to the other side of the trunk holds it no further round than this from the front (degrees):
+	// the palm on the front of the far flank, the fingers round its side, the forearm along the belly.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="90"))
+	float ClutchFarRoundHoldDegrees = 85.f;
+
+	// Nor a place the hand would be held off from: the place it holds no further from the cut than this (cm, for a body of
+	// size 1), when the place is brought round to the front.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", Units="cm"))
+	float ClutchHeldOffCutMaxCm = 8.f;
+
+	// Nor a place round the far side the arm gets to only held out near straight (its elbow folded less than this, degrees,
+	// for a place turned at least half way to the far side): its forearm would lie along the belly, and cannot come round it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="90", Units="deg"))
+	float ClutchFarElbowFoldMinDegrees = 30.f;
+
+	// A hand reaching across to the far side of the body draws its shoulder blade forward round the chest by up to this
+	// (degrees; a person's goes some 20 to 30) and turns the chest that way, its own shoulder forward, by up to this
+	// (degrees; the chest turns some 30 to 35 on the hips). Both grow as the place turns to the far side.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="30", Units="deg"))
+	float ClutchShoulderForwardDegrees = 20.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="35", Units="deg"))
+	float ClutchTrunkTurnDegrees = 15.f;
+
+	// How fast the shoulder blade and the chest come to that and go back (share of the whole a second).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0.1"))
+	float ClutchFarReachSpeed = 2.5f;
 
 	// Where the wrist of a hurt forearm is held before the belly for the other hand to hold it: ahead of the middle of the
 	// shoulders, out to its own side and up (cm).
@@ -979,6 +1213,10 @@ public:
 	// Lying, a place facing down by at least this much (1 straight down) is under the body, and not held.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
 	float ClutchUnderShare = 0.45f;
+
+	// The same for a mortal wound: curled on its side the hands are pressed to it with the place turned this far down.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|MortalWound", meta=(ClampMin="0", ClampMax="1"))
+	float MortalUnderShare = 0.95f;
 
 	// Before the chest (from this far above the line of the shoulders to this far below it) a holding wrist is at least this
 	// far ahead of that line (cm).
@@ -1060,7 +1298,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	FVector ClutchElbowHint = FVector(-0.25f, -1.f, -0.45f);
 
-	// How strongly that leads the elbow while the hand holds.
+	// How strongly that leads the elbow while the hand holds (across the body, fully).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", ClampMax="1"))
 	float ClutchElbowHintShare = 0.85f;
 
@@ -1085,6 +1323,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
 	FVector ClutchElbowAcrossHint = FVector(0.6f, 0.1f, -1.f);
+
+	// Low on the other side of the body (the far flank, the other lower ribs) the elbow is led forward, out before the belly,
+	// and a little down, so the forearm comes round the front of the trunk to the place, not through it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch")
+	FVector ClutchElbowFarLowHint = FVector(1.f, 0.f, -0.1f);
 
 	// A place this far past the middle of the body to the other side counts fully as across it (cm).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="1"))
@@ -1231,11 +1474,39 @@ public:
 	float MaxArmSwingWalkDegrees = 9.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
-	float MaxArmSwingRunDegrees = 19.f;
+	float MaxArmSwingRunDegrees = 30.f;
 
 	// Share of the arms' rest inward turn given up at a full run: running, the arms swing a little further from the body.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float RunArmSpreadShare = 0.1f;
+
+	// Running, the upper arm turns outward about its own length (an outward roll at the shoulder, not lifting the arm) so the
+	// bent forearm and hand swing past outside the hip: full at the bottom of the swing, where the hand passes the waist,
+	// and gone again as the arm swings up. Degrees at the bottom, plus so many per cm of clearance wanted at the hip and of
+	// clothing or armour worn there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run Arms", meta=(ClampMin="0", Units="deg"))
+	float RunArmTwistDegrees = 16.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run Arms", meta=(ClampMin="0", Units="cm"))
+	float RunArmClearanceCm = 4.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run Arms", meta=(ClampMin="0"))
+	float RunArmTwistDegreesPerCm = 1.5f;
+
+	// The arm's swing angle off hanging (either way) over which the turn fades: full up to Min, none from Max.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run Arms", meta=(Units="deg"))
+	FVector2D RunArmTwistFadeSwingDegreesMinMax = FVector2D(15.0, 30.0);
+
+	// How thick each worn piece at the waist counts for the clearance: soft clothing and hard armour (plate, mail).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run Arms", meta=(ClampMin="0", Units="cm"))
+	float RunArmSoftWornCm = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Run Arms", meta=(ClampMin="0", Units="cm"))
+	float RunArmHardWornCm = 2.f;
+
+	// Share of the forward run's trunk lean kept running backward (1 = the same lean back as forward).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0", ClampMax="1"))
+	float BackRunLeanShare = 0.6f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float ArmSideScale = 0.4f;
@@ -1260,7 +1531,7 @@ public:
 	float KneeBendMaxDegrees = 40.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
-	float MaxRunForwardLeanDegrees = 20.f;
+	float MaxRunForwardLeanDegrees = 26.f;
 
 	// Going over off balance the hips tip that way and carry the trunk with them; the spine bends this share of it again
 	// on top, so the body goes over as one instead of folding at the waist.
@@ -1282,6 +1553,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float StepLandingShareRun = 0.24f;
 
+	// How much the walk and run speeds the legs measure by follow the slower top speed to the side and back (0 = the
+	// straight-ahead speeds everywhere, 1 = a sideways run at its own top speed steps as a full run).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait", meta=(ClampMin="0", ClampMax="1"))
+	float DirectionalGaitSpeedShare = 1.f;
+
 	// The landing point lies at most this many seconds of travel ahead of the hip.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float LandingReachSeconds = 0.28f;
@@ -1298,9 +1574,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float MaxPlantedDriftStrideFraction = 0.5f;
 
-	// Pause between two stumble steps unless the fall is urgent.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery")
-	float RecoveryStepCooldownSeconds = 0.5f;
+	// Catch steps grow with how badly the balance is lost (the urgency, 0 a little past the feet, 1 far past them): from X,
+	// one calm step, to Y, quick hurried steps one after another. The pause before the next catch step.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery", meta=(Units="s"))
+	FVector2D CatchStepPauseSecondsMinMax = FVector2D(0.45, 0.0);
 
 	// How far the pelvis sinks in the wind-up of a jump.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Jump")
@@ -1315,10 +1592,34 @@ public:
 	float LandingDipKick = 1.4f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Jump")
-	float LandingDipStiffness = 170.f;
+	float LandingDipStiffness = 85.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Jump")
-	float LandingDipDamping = 15.f;
+	float LandingDipDamping = 12.f;
+
+	// The landing dip's spring is worked out in steps no longer than this (seconds), so it sinks and comes back the same at
+	// any frame rate.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Jump", meta=(ClampMin="0.001"))
+	float LandingDipStepSeconds = 1.f / 120.f;
+
+	// A ground look under or ahead of a foot is used again while its spot moves less than this (cm) ...
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Ground", meta=(ClampMin="0"))
+	float GroundReuseMoveCm = 1.f;
+
+	// ... and for at most this long (seconds), so ground that moves (a body lying there) is seen soon. 0 looks every frame.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Ground", meta=(ClampMin="0"))
+	float GroundReuseSeconds = 0.15f;
+
+	// For each cm the hips sink landing, the trunk bends this many degrees forward at the hips and the seat goes this many
+	// cm back; a body with no upright strength left gives LandingWeakKickScale times as far.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Jump", meta=(ClampMin="0"))
+	float LandingLeanDegreesPerCm = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Jump", meta=(ClampMin="0"))
+	float LandingHipBackPerCm = 0.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Jump", meta=(ClampMin="1"))
+	float LandingWeakKickScale = 1.6f;
 
 	// 0 standing, 1 fully crouched. Lags the instant capsule change so the pelvis and camera lower gradually.
 	float GetCrouchAlpha() const { return CrouchAlpha; }
@@ -1326,20 +1627,24 @@ public:
 	// The hips turn with the stride, the hip of the leg going forward with it, and the chest turns back against them with the
 	// arms: a little in a walk, more in a run. Degrees each way.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Spine")
-	float WalkPelvisTurnDegrees = 3.f;
+	float WalkPelvisTurnDegrees = 6.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Spine")
-	float RunPelvisTurnDegrees = 6.f;
+	float RunPelvisTurnDegrees = 15.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Spine")
-	float WalkChestTurnDegrees = 3.f;
+	float WalkChestTurnDegrees = 5.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Spine")
-	float RunChestTurnDegrees = 8.f;
+	float RunChestTurnDegrees = 15.f;
 
 	// Share of the stride turn left with the fists' guard or a weapon stance fully up: a fighter keeps the trunk square.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Spine", meta=(ClampMin="0", ClampMax="1"))
 	float StanceStrideTurnShare = 0.3f;
+
+	// Share of the stride's turn of the chest the neck and head take back at once, so the head stays on the way the body runs.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Spine", meta=(ClampMin="0", ClampMax="1.5"))
+	float StrideHeadCounterShare = 1.f;
 
 	// How showily the body walks: scales the stride turn of the hips and chest and the swing of the arms. 1 is the plain walk;
 	// a swaggering, cocky one is more, a timid one less.
@@ -1381,6 +1686,38 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
 	float LookInterpSpeed = 12.f;
 
+	// Free look (V held, the camera taken round the body): the head and eyes follow the camera's way, never the trunk. The
+	// head, neck and the trunk's share of the look together turn at most FreeLookHeadYawMaxDegrees from the body's facing and
+	// FreeLookPitchMaxDegrees up or down. With the camera further round, the head holds at its limit for
+	// FreeLookHoldSeconds, straining to see, while the eyes slide FreeLookEyeOvershootDegrees past their usual reach towards
+	// the camera; then the head eases back to the front over FreeLookEaseSeconds. The camera come round past the back, the
+	// head turns to that side. The head follows all this at FreeLookTurnSpeed (a second, eased), never faster than
+	// FreeLookMaxDegreesPerSecond.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|FreeLook", meta=(ClampMin="0", ClampMax="120", Units="Degrees"))
+	float FreeLookHeadYawMaxDegrees = 80.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|FreeLook", meta=(ClampMin="0", ClampMax="80", Units="Degrees"))
+	float FreeLookPitchMaxDegrees = 40.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|FreeLook", meta=(ClampMin="0", Units="s"))
+	float FreeLookHoldSeconds = 1.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|FreeLook", meta=(ClampMin="0", ClampMax="20", Units="Degrees"))
+	float FreeLookEyeOvershootDegrees = 5.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|FreeLook", meta=(ClampMin="0.05", Units="s"))
+	float FreeLookEaseSeconds = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|FreeLook", meta=(ClampMin="0.5"))
+	float FreeLookTurnSpeed = 5.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|FreeLook", meta=(ClampMin="1"))
+	float FreeLookMaxDegreesPerSecond = 180.f;
+
+	// Of the free look's turn added to the head, the share the neck takes (the head the rest).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|FreeLook", meta=(ClampMin="0", ClampMax="1"))
+	float FreeLookNeckShare = 0.4f;
+
 	// Arm rest pose: the arms fall from the A-pose towards the body while no reach, swing or guard target drives them.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Rest")
 	float ArmRestAdductionDegrees = 24.f;
@@ -1399,6 +1736,25 @@ public:
 	// Natural elbow flexion in degrees at a full rest pose.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Rest")
 	float ElbowRestBendDegrees = 2.f;
+
+	// The relaxed arm's elbow set by its real shape rather than by turns from the skeleton's own pose (which has it already
+	// bent some 30 degrees): bent this much between upper arm and forearm (10-20 in a relaxed stand). The upper arm hangs
+	// where the pose has it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Rest")
+	bool bRestArmByShape = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Rest", meta=(ClampMin="0", ClampMax="90"))
+	float RestElbowShapeDegrees = 14.f;
+
+	// Swinging loose from the shoulder in a walk, the forearm trails: on the swing forward the elbow bends this share of the
+	// arm's swing more (and opens again behind).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Rest", meta=(ClampMin="0", ClampMax="2"))
+	float RestForearmTrailShare = 0.5f;
+
+	// The relaxed hanging arm is turned out from the trunk at the shoulder this much more than the pose has it, so the upper
+	// arm hangs with a little gap from the body (the pose hangs it about 13 degrees out).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Rest", meta=(ClampMin="-20", ClampMax="40"))
+	float RestArmOutDegrees = 2.5f;
 
 	// Breathing rate in cycles per second at rest and at full exertion.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Breathing")
@@ -1447,6 +1803,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Idle")
 	float WalkWeightShiftLateralCm = 3.5f;
 
+	// Stepping without walking on (turning on the spot, a side step, a catch step), how far the hips go over the foot left
+	// standing while the other is up, for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Idle", meta=(ClampMin="0"))
+	float StepWeightShiftLateralCm = 5.f;
+
+	// Stepping on the spot, the hips go over the foot that stays for this long before the other is lifted.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Idle", meta=(ClampMin="0", Units="s"))
+	float StepPreShiftSeconds = 0.18f;
+
+	// Work out the gait and the body's pose before physics each frame (after the capsule has moved), so the muscles pull
+	// to this frame's pose and not the one from the frame before. Off, the gait runs after physics.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait")
+	bool bGaitBeforePhysics = false;
+
 	// How far the pelvis drops on the side of the foot in the air while walking or running, at full speed, in degrees.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Idle")
 	float WalkWeightShiftRollDegrees = 6.f;
@@ -1487,17 +1857,63 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Inertia")
 	float InertiaLeanLimitDegrees = 18.f;
 
-	// Stumble step: the foot on the side of a falling centre of mass swings faster and may reach further.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery")
-	float RecoveryStepSeconds = 0.4f;
+	// How long a catch step's swing takes, calm (X) to hurried (Y).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery", meta=(Units="s"))
+	FVector2D CatchStepSecondsMinMax = FVector2D(0.42, 0.17);
 
-	// Distance in cm beyond the centre of mass projection, along the fall direction, where the recovery step lands.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery")
-	float RecoveryStepLandingCm = 12.f;
+	// How far past the point the weight is falling to (the capture point) the catching foot lands, so the weight ends over
+	// the feet and not on their edge; calm (X) to hurried (Y), for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery", meta=(Units="cm"))
+	FVector2D CatchStepPastCmMinMax = FVector2D(4.0, 16.0);
 
-	// Longest recovery step in multiples of the normal stride half length.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery")
-	float RecoveryStepMaxStrideMultiplier = 1.6f;
+	// The longest catch step from where the foot stood, calm (X) to hurried (Y), for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery", meta=(Units="cm"))
+	FVector2D CatchStepMostCmMinMax = FVector2D(32.0, 72.0);
+
+	// Just up off the ground or off its knees, each foot is set down where it is unless further than this from where the
+	// stance has it (then this far from there, toward where it is), for a body of size 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stepping", meta=(ClampMin="0", Units="cm"))
+	float JustUpFootLeashCm = 80.f;
+
+	// Having stood still this long, a foot further from its place than this steps back to it: left up to 14 cm off, both feet
+	// wide, the hips stood sunk for the legs to reach them, for as long as the body stood (aedir.StandGather 0 for that).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stepping", meta=(ClampMin="0", Units="s"))
+	float StandGatherSeconds = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Stepping", meta=(ClampMin="1", Units="cm"))
+	float StandGatherCm = 5.f;
+
+	// A hand never presses a place this close to its own shoulder (nor its own arm anywhere), for a body of size 1: the
+	// other hand does, or none.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Clutch", meta=(ClampMin="0", Units="cm"))
+	float ClutchOwnShoulderCm = 14.f;
+
+	// Lying down on purpose (the jump key held), the pose lowers the hips this far and leans the trunk this far forward
+	// at the end of it, for a body of size 1, while the balance lets the hold go.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|LieDown", meta=(ClampMin="0", Units="cm"))
+	float LieDownHipDropCm = 60.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|LieDown", meta=(Units="Degrees"))
+	float LieDownTrunkLeanDegrees = 30.f;
+
+	// A catch step taken within this long of the last one is taken by the other foot, so hurried steps run on foot after foot.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery", meta=(ClampMin="0", Units="s"))
+	float CatchStepChainSeconds = 0.6f;
+
+	// The point the weight falls to runs on away from the standing foot while a catching foot swings (a fast sideways stop
+	// outran a step aimed where it was). A hurried catch step is aimed where it will be when the foot comes down, at most
+	// this share further out than where it is now; a calm one where it is. aedir.CatchLead 0 aims where it is.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery", meta=(ClampMin="0"))
+	float CatchStepLeadMostShare = 0.6f;
+
+	// From this urgency a foot already swinging in an ordinary step is turned to catch the weight at once, rather than the
+	// catch waiting for it to come down (aedir.CatchRedirect 0 waits).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery", meta=(ClampMin="0", ClampMax="1"))
+	float CatchRedirectFromUrgency = 0.4f;
+
+	// Only a foot less than this share through its swing is turned to the catch; later it comes down where it was going.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Recovery", meta=(ClampMin="0", ClampMax="0.9"))
+	float CatchRedirectBeforeShare = 0.6f;
 
 	// Lateral distance in cm of each hand from the protective ground target.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Reflex")
@@ -1529,6 +1945,80 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Wounds", meta=(ClampMin="0", ClampMax="1"))
 	float LimbLostBend = 0.67f;
+
+	// The pain bend (aedir.PainBend): the waist folds over a limb just cut off, or a grave wound of the trunk, and eases out
+	// of it slowly. For each lost limb, by where it came off, the degrees forward: Y in the first pain, X once it has eased;
+	// and the lean over to that side likewise. The worst place of a limb counts, not every piece of it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainLostHandDegreesMinMax = FVector2D(22.0, 60.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainLostForearmDegreesMinMax = FVector2D(26.0, 68.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainLostArmDegreesMinMax = FVector2D(30.0, 75.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainLostFootDegreesMinMax = FVector2D(20.0, 55.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainLostLegDegreesMinMax = FVector2D(25.0, 65.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainLostSideDegreesMinMax = FVector2D(3.0, 10.0);
+
+	// A grave wound of the trunk (UAedirWoundComponent::IsGraveWound, the hand's own rule; any other bends nothing): by how
+	// deep it goes, X just grave to Y through to the bone, this far forward over it and, for one on the flank, over to its
+	// side; one on the front leans to its side by as much as it lies there. One on the back arches the body back over it by
+	// PainBackArchShare of that instead. Eased, PainWoundRestShare of it stays while the wound is grave.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainWoundDegreesMinMax = FVector2D(22.0, 45.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainWoundSideDegreesMinMax = FVector2D(8.0, 18.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", ClampMax="1"))
+	float PainBackArchShare = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", ClampMax="1"))
+	float PainWoundRestShare = 0.45f;
+
+	// The pain stays at its worst for PainWorstSeconds and then eases over PainEaseSeconds.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", Units="s"))
+	float PainWorstSeconds = 4.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0.1", Units="s"))
+	float PainEaseSeconds = 30.f;
+
+	// Several pains add up, each less the nearer the bend is to the most the back is asked for: this far forward (X) and
+	// to a side (Y).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainMostDegrees = FVector2D(85.0, 25.0);
+
+	// The spring that takes the waist there, without overshoot: about this long to most of the way in, and back out.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0.05", Units="s"))
+	float PainInSeconds = 0.7f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0.05", Units="s"))
+	float PainOutSeconds = 2.5f;
+
+	// The bend is made by the hips this share and by the back the rest; the neck hangs PainNeckDegrees further at the most
+	// forward. At the most the hips go PainHipBackCm back, which keeps the weight over the feet, and the knees give by
+	// PainKneeGiveCm.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", ClampMax="1"))
+	float PainHipHingeShare = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", ClampMax="60", Units="deg"))
+	float PainNeckDegrees = 15.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", Units="cm"))
+	float PainHipBackCm = 16.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", Units="cm"))
+	float PainKneeGiveCm = 10.f;
+
+	// The pain bend now: degrees forward (X) and to the right (Y).
+	FVector2D GetPainBend() const { return PainBend; }
 
 	// A fist or a blade stopped against something is pressed on it, not driven through it: once the hand stands still
 	// (slower than the lower speed, cm/s, fully; not at all from the upper one) its place is kept no further than this ahead
@@ -1623,6 +2113,32 @@ private:
 	float KickStanceLagCm = 0.f;
 	FVector KickStanceLagWay = FVector::ZeroVector;
 	bool SampleGround(const FVector& WorldXY, float BottomZ, FVector& OutLocation, FVector& OutNormal) const;
+	// The ground straight under a spot, whatever it is like. OutFault: why no foot can stand there, or null where one can.
+	bool LookDown(const FVector& WorldXY, float BottomZ, FVector& OutLocation, FVector& OutNormal, const TCHAR*& OutFault) const;
+	// A wall on the way from the body to a spot at a step's height: how far along it a foot may go short of it.
+	bool FindWallBefore(const FVector& WorldXY, float BottomZ, FVector& OutSpot) const;
+	// Lets the capsule onto knee-high things, and gives back how far it went up (or down) a step in this frame.
+	float TakeCapsuleStep(UAedirCharacterMovementComponent* Movement, float BottomZ, bool bAirborne, float ActorScale);
+	FVector CapsuleWas = FVector::ZeroVector;
+	bool bCapsuleKnown = false;
+	float CapsuleStepBefore = -1.f;
+	// Dev (aedir.FootCheck): a foot just set down where none can stand is logged.
+	void CheckFooting(int32 Foot, float BottomZ) const;
+	// The every-frame ground looks (each foot's landing, the ground ahead of it, the ground under it) are kept and reused
+	// while the spot moves less than GroundReuseMoveCm and for at most GroundReuseSeconds: standing still they were the
+	// same traces over and over.
+	enum EGroundLook : int32 { GroundLanding = 0, GroundAhead = 2, GroundPlanted = 4, GroundLookCount = 6 };
+	struct FGroundLook
+	{
+		FVector Spot = FVector::ZeroVector;
+		float BottomZ = 0.f;
+		double Time = -1.0;
+		FVector Location = FVector::ZeroVector;
+		FVector Normal = FVector::UpVector;
+		bool bHit = false;
+	};
+	mutable FGroundLook GroundLooks[GroundLookCount];
+	bool SampleGroundReused(int32 Look, const FVector& WorldXY, float BottomZ, FVector& OutLocation, FVector& OutNormal) const;
 	void ResetForRagdoll();
 	// Where a foot would come down, out of whoever is getting up there: to the side the body comes from.
 	FVector KeepOffRisers(const FVector& Landing, const FVector& Home, float ActorScale) const;
@@ -1652,9 +2168,19 @@ private:
 	float GesturePoint[2] = { 0.f, 0.f };
 	int32 PointSlot = INDEX_NONE;
 	bool IsElbowOffHinge(int32 Slot) const;
+
 	float ClutchJamSeconds[2] = { 0.f, 0.f };
 	float ClutchJamRest[2] = { 0.f, 0.f };
 	void WatchGetUpJumps(float DeltaTime);
+
+	// Puts the gait, the mesh pose and the muscles in order before or after physics, as bGaitBeforePhysics asks.
+	void UpdateTickOrder();
+	int32 TickOrderApplied = -1;
+
+	// Dev: the player's shown feet, hips and head logged at the end of the frame (aedir.PlantLog 1).
+	void LogPlant() const;
+	FDelegateHandle PlantLogHandle;
+	TWeakObjectPtr<UActorComponent> OrderedMuscles;
 	TArray<FVector> JumpLast;
 	TArray<FVector> JumpStep;
 	double JumpWatchUntil = 0.0;
@@ -1682,6 +2208,8 @@ private:
 	FVector SkateLastBall[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	void LogStep(int32 Foot, const FVector& Landing, float Trigger) const;
 	void BeginStep(int32 Foot, float Seconds);
+	// Where the point the weight falls to will be after Seconds of a catching swing by Foot (see CatchStepLeadMostShare).
+	FVector LeadCapturePoint(int32 Foot, float Seconds, float Urgency) const;
 	void BeginRecoverySwing(int32 Foot, const FVector& CatchWorld, float MaxStepCm, float Urgency, float BottomZ);
 	void CacheLegGeometry();
 	void ResolveArmReach(EAedirHand Hand, const UAedirCombatComponent* Combat, const UAedirInteractionComponent* Interaction, const FTransform& ActorTransform, const FVector& ProtectiveTargetWorld, float ProtectiveAlpha, FVector& OutTargetWorld, float& OutAlpha) const;
@@ -1692,12 +2220,38 @@ private:
 	FVector ClutchPlace[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	FVector ClutchOutward[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	float ClutchAlpha[2] = { 0.f, 0.f };
+	// How far each hand reaches across the body now (0 to 1), and the chest's turn for it (degrees).
+	float ClutchFarShare[2] = { 0.f, 0.f };
+	float ClutchTrunkTurnNow = 0.f;
 	// The wound a hand holds on to, and which hand.
 	int32 HeldWoundId = INDEX_NONE;
+	// The wound each hand presses now, and the place on it.
+	int32 PressWoundId[2] = { INDEX_NONE, INDEX_NONE };
+	FVector PressPlace[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	// The mortal wound's pose: each leg's kneel (0 to 1), the bend over the wound, the weave's phase, and whether the feet
+	// were taken off their steps for it.
+	float MortalKneel[2] = { 0.f, 0.f };
+	float MortalBend = 0.f;
+	float MortalSideLean = 0.f;
+	float MortalSway = 0.f;
+	float MortalSwayPhase = 0.f;
+	float MortalSagPhase = 0.f;
+	// The pain bend (degrees forward and right), how fast it goes, and when each part that can come off was first seen gone.
+	FVector2D PainBend = FVector2D::ZeroVector;
+	FVector2D PainBendSpeed = FVector2D::ZeroVector;
+	double PainLostTime[12] = {};
+	uint16 PainLostKnown = 0;
+	bool bPainLooked = false;
+	bool bMortalPosed = false;
+	void PoseMortal(const FTransform& ActorTransform, float BottomZ, float ActorScale, float DeltaTime);
+	// The waist folding over a limb lost or a grave wound of the trunk.
+	void PosePain(float ActorScale, float DeltaTime);
 	int32 HeldWoundSlot = INDEX_NONE;
 	double NextClutchLogTime = 0.0;
 	// Whether the hand's hold is a flinch, over the swing and the fists' guard too.
 	bool bClutchFlinch[2] = { false, false };
+	// When (world time) each wound, by its number, is first reached for.
+	TMap<uint8, double> WoundFeltAt;
 	// The flinch each hand has going (left, right): where on which bone, how bad, and how long it still lasts.
 	struct FAedirHandFlinch
 	{
@@ -1716,6 +2270,10 @@ private:
 	void LogWrists() const;
 	// Dev: where each foot and knee stands against the body, how long each leg is, and how far each foot wanders (aedir.LegLog).
 	void LogLegs();
+	void CheckTrailingFeet(float DeltaTime, bool bMoving, const FVector& MoveDirection);
+	// Dev: the feet apart along and across the body, the turn of the hips, the chest and the head against the body's facing,
+	// the hips' height, the trunk's lean and the hands ahead of the hips, every frame (aedir.MotionLog 1 the player, 2 everybody).
+	void LogMotion() const;
 	FVector LegLogLast[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	float LegLogPath[2] = { 0.f, 0.f };
 	FVector LegLogStart[2] = { FVector::ZeroVector, FVector::ZeroVector };
@@ -1754,6 +2312,8 @@ private:
 	// The way a holding hand's fingers run over the skin at a place: from its shoulder on, with most of the drop to a place
 	// below the shoulder (down the body, Up being up it) taken out.
 	FVector ClutchLineFrom(const FVector& Shoulder, const FVector& PointWorld, const FVector& OutwardWorld, const FVector& Up) const;
+	// How far round to the far side of the body from that hand a place faces (0 ahead or its own side, 1 fully aside).
+	float ClutchFarShareOf(int32 Slot, const FVector& OutwardWorld, const FTransform& ActorTransform) const;
 	// Where each hand holds, the place it holds and the way out of the body there, in the chest's frame: they go with the body.
 	FVector ClutchTargetIn[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	// Where the hurt place is, in the body's frame, eased as the body moves.
@@ -1830,9 +2390,20 @@ private:
 	float PlantedSeconds[2] = { 0.f, 0.f };
 	// A stumble step lands on a fixed point instead of following the body.
 	bool bSwingFixedTarget[2] = { false, false };
+	// Where each foot of the walk is to land next, as worked out last.
+	FVector WalkLanding[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	// The foot the hips are going off before it lifts on the spot, how far they are over the other, and whether that step is done.
+	int32 PreShiftFoot = INDEX_NONE;
+	float PreShiftShare = 0.f;
+	bool bPreShiftDone = false;
+	// Whether a step still waited on the shift this frame; a shift nobody waits on any more lets go.
+	bool bPreShiftAsked = false;
 	FVector FixedLandingWorld[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	FVector FixedLandingNormal[2] = { FVector::UpVector, FVector::UpVector };
 	int32 NextStepFoot = 0;
+	// How long each foot has been past TrailCheckBehindCm behind the hips, and the faults counted.
+	float TrailSeconds[2] = { 0.f, 0.f };
+	int32 TrailFaults = 0;
 	// When each foot last set off, and the time between one foot's step and the other's as it has gone lately, for the
 	// even beat of a run.
 	double StepStartTime[2] = { -1.0, -1.0 };
@@ -1841,6 +2412,9 @@ private:
 
 	float CrouchAlpha = 0.f;
 	float RecoveryCooldownRemaining = 0.f;
+	// The foot that took the last catch step and how long ago.
+	int32 LastCatchFoot = INDEX_NONE;
+	float SinceCatchStep = 100.f;
 	float AirFallSpeed = 0.f;
 	float LandingDipCm = 0.f;
 	float LandingDipVelocity = 0.f;
@@ -1850,6 +2424,11 @@ private:
 	float LegLengthCm[2] = { 0.f, 0.f };
 	float AnkleRefHeightCm = 0.f;
 	float FootReachDropCm = 0.f;
+	// How long the body has stood still on its feet (neither going, catching itself nor off the ground).
+	float StoodStillSeconds = 0.f;
+	// Dev (aedir.LowHipsLog): how long the hips have stood low with the body standing still, and when the next line is due.
+	float LowHipsSeconds = 0.f;
+	double NextLowHipsLogTime = 0.0;
 
 	float Phase = 0.45f;
 	float StairFactor = 1.f;
@@ -1860,6 +2439,9 @@ private:
 	// How far the fists' guard is up, eased: the feet stagger and the knees bend with it.
 	float FistStanceAlpha = 0.f;
 	float SmoothedSwingTwist = 0.f;
+	// The share of the stride's chest turn the head and neck took back last frame, outside the look's easing (degrees).
+	float HeadStrideCounter = 0.f;
+	float NeckStrideCounter = 0.f;
 	float SmoothedSwingBend = 0.f;
 	float SmoothedWoundBend = 0.f;
 	// The trunk's flinch from the last blow on it: how far forward and to which side (degrees, + to the right), and since when.
@@ -1873,6 +2455,8 @@ private:
 	int32 ThroatDroppedFor = INDEX_NONE;
 	float SmoothedPunchLean = 0.f;
 	bool bFeetInitialized = false;
+	// The feet are set down where the ankles are when they are next taken up (after getting up or off the knees).
+	bool bFeetFromAnkles = false;
 
 	// The trunk carried by its own weight: a damped spring pushed by the body's change of speed, in degrees forward (X) and
 	// to the side (Y), so it lags into a start, pitches on over a stop and swings out of a sudden turn, and settles with a wobble.
@@ -1919,11 +2503,25 @@ private:
 	void UpdateDownAwakePose(float DeltaTime, bool bHoisted);
 	// The face's look and the eyes' place, into the gait state.
 	void UpdateFace(float DeltaTime, bool bHoisted);
+	// The free look of V: the turn it adds to the neck and head over the look of the view, and where the eyes go about the
+	// body (see FreeLookHeadYawMaxDegrees).
+	void UpdateFreeLook(float DeltaTime, float LookYaw, float LookPitch);
+	bool bFreeLook = false;
+	float FreeLookBeyondSeconds = 0.f;
+	float FreeLookSide = 0.f;
+	float FreeLookYaw = 0.f;
+	float FreeLookPitch = 0.f;
+	// The eyes' way about the body (yaw, pitch), how far past their usual reach they may go now, and the camera's way.
+	FVector2D FreeLookEyes = FVector2D::ZeroVector;
+	float FreeLookEyeReach = 0.f;
+	FVector2D FreeLookCamera = FVector2D::ZeroVector;
 	float FacePainFlash = 0.f;
 	float FaceLastHealth = -1.f;
 	float FaceLevels[4] = { 0.f, 0.f, 0.f, 0.f };
 	float BlinkLeft = 0.f;
 	float NextBlinkIn = 1.f;
+	// Where blinks and glances fall: seeded from the body's name, so a run plays out alike each time.
+	FRandomStream LookChance;
 	float NextEyeSearch = 0.f;
 	float FaceLastExertion = 0.f;
 	TWeakObjectPtr<AActor> EyeActor;

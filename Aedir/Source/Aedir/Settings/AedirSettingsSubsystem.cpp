@@ -255,6 +255,9 @@ void UAedirSettingsSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Collection.InitializeDependency<UAedirUpscalerSubsystem>();
 	BuildOptions();
 	LoadSaved();
+	// With nothing saved yet (a fresh install) no NIS line was applied, and the plugin's own sharpness is 0: the defaults
+	// shown in the menu (on, 0.5) are put into effect here.
+	ApplyNIS();
 }
 
 void UAedirSettingsSubsystem::BuildOptions()

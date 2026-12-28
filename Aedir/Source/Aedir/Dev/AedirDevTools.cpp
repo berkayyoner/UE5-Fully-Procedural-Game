@@ -14,6 +14,7 @@
 #include "Npc/AedirNpc.h"
 #include "Combat/AedirCombatTypes.h"
 #include "Combat/AedirCombatComponent.h"
+#include "Fists/AedirFistArms.h"
 #include "Combat/AedirSparkFlash.h"
 #include "Creature/AedirGestureComponent.h"
 #include "Creature/AedirCreature.h"
@@ -102,6 +103,7 @@ int32 UAedirDevTools::SpawnBandits(UWorld* World, const FVector& Center, const F
 #include "Animation/AedirGaitComponent.h"
 #include "Animation/AedirProceduralAnimInstance.h"
 #include "Combat/AedirCombatComponent.h"
+#include "Fists/AedirFistArms.h"
 #include "Camera/CameraActor.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Rendering/SkeletalMeshLODRenderData.h"
@@ -368,6 +370,31 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		KillAll(Player, Args);
 	}
+	else if (Command == TEXT("ClearDead"))
+	{
+		// Takes the dead bodies away with whatever hangs on them, so a fresh one set up in the same place is the only one there.
+		int32 Gone = 0;
+		TArray<AAedirCreature*> Dead;
+		for (TActorIterator<AAedirCreature> Iterator(Player->GetWorld()); Iterator; ++Iterator)
+		{
+			if (*Iterator != Player && Iterator->Stats && Iterator->Stats->IsDead())
+			{
+				Dead.Add(*Iterator);
+			}
+		}
+		for (AAedirCreature* Body : Dead)
+		{
+			TArray<AActor*> Hung;
+			Body->GetAttachedActors(Hung, true, true);
+			for (AActor* Thing : Hung)
+			{
+				Thing->Destroy();
+			}
+			Body->Destroy();
+			++Gone;
+		}
+		DevToolsReport(FString::Printf(TEXT("Took away %d dead bodies"), Gone));
+	}
 	else if (Command == TEXT("BoneAxes"))
 	{
 		// Where a bone's own axes point on the standing body, in the mesh's frame: for fitting what is worn on it.
@@ -630,6 +657,22 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		PrintStats(Player, Args);
 	}
+	else if (Command == TEXT("Lean"))
+	{
+		// Lean <cm/s2> [forward|back|left|right] [seconds]: the trunk drawn steadily over, no blow.
+		const TArray<FString> Tokens = DevToolsTokens(Args);
+		const float Accel = Tokens.IsValidIndex(0) ? FMath::Max(FCString::Atof(*Tokens[0]), 0.f) : 150.f;
+		const FString Way = Tokens.IsValidIndex(1) ? Tokens[1].ToLower() : FString(TEXT("forward"));
+		const float Seconds = Tokens.IsValidIndex(2) ? FMath::Max(FCString::Atof(*Tokens[2]), 0.f) : 3.f;
+		const FVector Forward = Player->GetActorForwardVector();
+		const FVector Right = Player->GetActorRightVector();
+		const FVector Direction = Way == TEXT("back") ? -Forward : Way == TEXT("left") ? -Right : Way == TEXT("right") ? Right : Forward;
+		if (Player->Balance)
+		{
+			Player->Balance->SetDevLean(Direction * Accel, Seconds);
+			DevToolsReport(FString::Printf(TEXT("Leaning %s at %.0f cm/s2 for %.1f s"), *Way, Accel, Seconds));
+		}
+	}
 	else if (Command == TEXT("Push"))
 	{
 		Push(Player, Args);
@@ -711,6 +754,38 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 			const FVector At = Target->GetMesh()->GetBoneLocation(Bone);
 			const bool bCut = Target->Wounds->TrySever(Bone, At, (At - Target->GetMesh()->GetBoneLocation(Target->GetMesh()->GetParentBone(Bone))).GetSafeNormal(), Target->GetActorRightVector() * 200.f, 100000.f, 0.f, true);
 			UE_LOG(LogAedir, Display, TEXT("[Dev] SeverMe %s on %s: %s"), *Bone.ToString(), *Target->GetName(), bCut ? TEXT("cut off") : TEXT("not cut"));
+		}
+	}
+	else if (Command == TEXT("NpcGuard"))
+	{
+		// NpcGuard <aim across> <aim up> [two]: the nearest other body raises what its right hand holds in the fight stance and
+		// keeps it still there, at that aim (shares of the field, -1 to 1), in both hands with "two": a held parry to swing into.
+		// NpcGuard off lets it go.
+		const TArray<FString> Tokens = DevToolsTokens(Args);
+		AAedirCreature* Target = nullptr;
+		for (TActorIterator<AAedirCreature> It(Player->GetWorld()); It; ++It)
+		{
+			if (*It != Player && (!Target || FVector::DistSquared(It->GetActorLocation(), Player->GetActorLocation()) < FVector::DistSquared(Target->GetActorLocation(), Player->GetActorLocation())))
+			{
+				Target = *It;
+			}
+		}
+		UAedirFistArms* Fists = Target ? Target->FindComponentByClass<UAedirFistArms>() : nullptr;
+		if (Fists)
+		{
+			const bool bOff = Tokens.IsValidIndex(0) && DevToolsIsToken(Tokens[0], TEXT("off"));
+			// NpcGuard watch: the guard is set on the line of the next fast blow swung at it.
+			if (Tokens.IsValidIndex(0) && DevToolsIsToken(Tokens[0], TEXT("watch")) && Target->Combat)
+			{
+				Target->Combat->bDevGuardWatch = true;
+				UE_LOG(LogAedir, Display, TEXT("[Dev] NpcGuard %s watches the next blow to take its guard on its line"), *Target->GetName());
+				return;
+			}
+			const FVector2D At(Tokens.IsValidIndex(0) && !bOff ? FCString::Atof(*Tokens[0]) : 0.f, Tokens.IsValidIndex(1) ? FCString::Atof(*Tokens[1]) : 0.f);
+			Fists->SetHeld(EAedirHand::Right, !bOff);
+			Fists->SetTwoHand(Tokens.IsValidIndex(2) && DevToolsIsToken(Tokens[2], TEXT("two")));
+			Fists->DevSetPose(At, 0.f, !bOff);
+			UE_LOG(LogAedir, Display, TEXT("[Dev] NpcGuard %s holds %s at %.2f %.2f%s"), *Target->GetName(), bOff ? TEXT("nothing") : TEXT("its guard"), At.X, At.Y, Fists->IsTwoHand() ? TEXT(" in both hands") : TEXT(""));
 		}
 	}
 	else if (Command == TEXT("HandFront"))
@@ -893,6 +968,24 @@ void UAedirDevTools::Execute(AAedirPlayerCharacter* Player, const FString& Comma
 	{
 		FallTest(Player, Args);
 	}
+	else if (Command == TEXT("TrunkInfo"))
+	{
+		// How far the hips and the shoulders are turned from the way the body faces, and the waist between them, in degrees
+		// (to the right positive), as the bones lie.
+		if (USkeletalMeshComponent* TrunkMesh = Player->GetMesh())
+		{
+			const FTransform Body = Player->GetActorTransform();
+			const auto TurnOf = [&](const TCHAR* Left, const TCHAR* Right)
+			{
+				const FVector Across = TrunkMesh->GetBoneLocation(FName(Right)) - TrunkMesh->GetBoneLocation(FName(Left));
+				const FVector Facing = Body.InverseTransformVectorNoScale(FVector::CrossProduct(Across, FVector::UpVector));
+				return FMath::RadiansToDegrees(FMath::Atan2(Facing.Y, Facing.X));
+			};
+			const double Hips = TurnOf(TEXT("thigh_l"), TEXT("thigh_r"));
+			const double Shoulders = TurnOf(TEXT("upperarm_l"), TEXT("upperarm_r"));
+			DevToolsReport(FString::Printf(TEXT("TrunkInfo %s hips %.1f shoulders %.1f waist %.1f"), *Args, Hips, Shoulders, FMath::UnwindDegrees(Shoulders - Hips)));
+		}
+	}
 	else if (Command == TEXT("GaitInfo"))
 	{
 		GaitInfo(Player, Args);
@@ -1056,12 +1149,25 @@ void UAedirDevTools::SpawnItem(AAedirPlayerCharacter* Player, const FString& Arg
 		return;
 	}
 
-	// "npcwear": the nearest NPC puts it on.
+	// "npcwear": the nearest NPC puts it on; "npcwear mail" or "npcwear plate" makes the piece of that stuff first.
 	if (Tokens.IsValidIndex(1) && DevToolsIsToken(Tokens[1], TEXT("npcwear")))
 	{
+		if (Tokens.IsValidIndex(2) && DevToolsIsToken(Tokens[2], TEXT("mail")))
+		{
+			Item->ArmorMaterial = EAedirArmorMaterial::Mail;
+		}
+		else if (Tokens.IsValidIndex(2) && DevToolsIsToken(Tokens[2], TEXT("plate")))
+		{
+			Item->ArmorMaterial = EAedirArmorMaterial::Plate;
+		}
+		// The nearest one still living and not on its way out: a body killed a moment ago may lie nearer.
 		AAedirNpc* Nearest = nullptr;
 		for (TActorIterator<AAedirNpc> It(World); It; ++It)
 		{
+			if (It->IsActorBeingDestroyed() || (It->Stats && It->Stats->IsDead()))
+			{
+				continue;
+			}
 			if (!Nearest || FVector::DistSquared(It->GetActorLocation(), Player->GetActorLocation()) < FVector::DistSquared(Nearest->GetActorLocation(), Player->GetActorLocation()))
 			{
 				Nearest = *It;
@@ -1176,7 +1282,9 @@ void UAedirDevTools::SpawnArmedEnemy(AAedirPlayerCharacter* Player, const FStrin
 	}
 	const FRotator Yaw = DevToolsFlatYaw(Player);
 	const FVector PlayerLocation = Player->GetActorLocation();
-	const int32 Spawned = SpawnBandits(World, PlayerLocation + Yaw.Vector() * DevToolsEnemyDistanceCm, PlayerLocation, Count, true, WeaponId);
+	// A third word puts them that far ahead (cm), as SpawnEnemy does.
+	const float Distance = Tokens.IsValidIndex(2) ? FMath::Max(FCString::Atof(*Tokens[2]), 40.f) : DevToolsEnemyDistanceCm;
+	const int32 Spawned = SpawnBandits(World, PlayerLocation + Yaw.Vector() * Distance, PlayerLocation, Count, true, WeaponId);
 	DevToolsReport(FString::Printf(TEXT("Spawned %d enemies armed with %s"), Spawned, WeaponId.IsNone() ? TEXT("random weapons") : *WeaponId.ToString()));
 }
 
@@ -1371,7 +1479,7 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	}
 	else if (!DevToolsIsToken(TypeToken, TEXT("Cut")))
 	{
-		DevToolsReport(TEXT("Usage: Wound <Bruise|Cut|Puncture> [bone=upperarm_l] [joules=60] [way=0] [deep] [depth=0..1]"));
+		DevToolsReport(TEXT("Usage: Wound <Bruise|Cut|Puncture> [npc] [bone=upperarm_l] [joules=60] [way=0] [deep] [depth=0..1] [round=0] [up=0]"));
 		return;
 	}
 
@@ -1380,9 +1488,38 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 	float WayDegrees = 0.f;
 	int32 Level = 1;
 	float Depth = -1.f;
+	float RoundDegrees = 0.f;
+	float UpCm = 0.f;
+	// npc: on the nearest other body instead of the player's.
+	AAedirCreature* Target = Player;
 	for (int32 Index = 1; Index < Tokens.Num(); ++Index)
 	{
 		FString BoneName = Tokens[Index];
+		if (DevToolsIsToken(BoneName, TEXT("npc")))
+		{
+			AAedirCreature* Nearest = nullptr;
+			for (TActorIterator<AAedirCreature> It(Player->GetWorld()); It; ++It)
+			{
+				if (*It != Player && It->Wounds && (!Nearest || FVector::DistSquared(It->GetActorLocation(), Player->GetActorLocation()) < FVector::DistSquared(Nearest->GetActorLocation(), Player->GetActorLocation())))
+				{
+					Nearest = *It;
+				}
+			}
+			Target = Nearest ? Nearest : Player;
+			continue;
+		}
+		// round=<degrees>: from which way round the body it lands, 0 the front, 90 the body's left side, -90 its right, 180 the back.
+		if (BoneName.StartsWith(TEXT("round=")))
+		{
+			RoundDegrees = FCString::Atof(*BoneName.RightChop(6));
+			continue;
+		}
+		// up=<cm>: that far above (or below) the bone.
+		if (BoneName.StartsWith(TEXT("up=")))
+		{
+			UpCm = FCString::Atof(*BoneName.RightChop(3));
+			continue;
+		}
 		// joules=<n>: as hard a blow as that, for a deeper or a lighter wound.
 		if (BoneName.StartsWith(TEXT("joules=")))
 		{
@@ -1415,35 +1552,35 @@ void UAedirDevTools::Wound(AAedirPlayerCharacter* Player, const FString& Args)
 		Bone = FName(*BoneName);
 	}
 
-	const USkeletalMeshComponent* BodyMesh = Player->GetMesh();
-	if (!BodyMesh || !Player->Wounds || BodyMesh->GetBoneIndex(Bone) == INDEX_NONE)
+	const USkeletalMeshComponent* BodyMesh = Target->GetMesh();
+	if (!BodyMesh || !Target->Wounds || BodyMesh->GetBoneIndex(Bone) == INDEX_NONE)
 	{
-		DevToolsReport(FString::Printf(TEXT("No bone %s on the player"), *Bone.ToString()));
+		DevToolsReport(FString::Printf(TEXT("No bone %s on that body"), *Bone.ToString()));
 		return;
 	}
 
-	// On the skin in front of the bone, where a blow from the front would have landed.
-	const FVector Normal = Player->GetActorForwardVector();
-	FVector Location = BodyMesh->GetBoneLocation(Bone);
+	// On the skin in front of the bone, where a blow from the front would have landed, or from round the body that far.
+	const FVector Normal = Target->GetActorForwardVector().RotateAngleAxis(-RoundDegrees, Target->GetActorUpVector());
+	FVector Location = BodyMesh->GetBoneLocation(Bone) + Target->GetActorUpVector() * UpCm;
 	FHitResult Skin;
 	if (const_cast<USkeletalMeshComponent*>(BodyMesh)->LineTraceComponent(Skin, Location + Normal * 40.f, Location, FCollisionQueryParams(SCENE_QUERY_STAT(AedirDevWound), false)))
 	{
 		Location = Skin.ImpactPoint;
 	}
 	// A bruise needs its place worn first: enough at once to bring it up.
-	const float Joules = DamageType == EAedirDamageType::Blunt ? FMath::Max(Energy, Player->Wounds->BluntBruiseJoules + 1.f) : Energy;
-	FVector Way = Player->GetActorRightVector().RotateAngleAxis(-WayDegrees, Normal);
+	const float Joules = DamageType == EAedirDamageType::Blunt ? FMath::Max(Energy, Target->Wounds->BluntBruiseJoules + 1.f) : Energy;
+	FVector Way = Target->GetActorRightVector().RotateAngleAxis(-WayDegrees, Normal);
 	if (Depth >= 0.f)
 	{
 		// Into the muscle, as an edge as fast as cuts that far (the wound takes the depth from the edge's speed).
-		const UAedirWoundComponent* Wounds = Player->Wounds;
+		const UAedirWoundComponent* Wounds = Target->Wounds;
 		const FVector2D Shares = Wounds->MuscleCutShareMinMax;
 		Level = Depth <= 0.f ? 0 : Depth >= 1.f ? 2 : 1;
 		const float Fast = FMath::Clamp((Depth - static_cast<float>(Shares.X)) / FMath::Max(static_cast<float>(Shares.Y - Shares.X), 0.01f), 0.f, 1.f);
 		Way *= FMath::Lerp(Wounds->EdgeCutLeastSpeed + 1.f, Wounds->MuscleCutLeastSpeed - 1.f, Fast);
 	}
-	Player->Wounds->SetCutWay(Way, Normal, Level);
-	const bool bOpened = Player->Wounds->AddWound(Bone, Location, Normal, DamageType, Joules, 0.f, Normal);
+	Target->Wounds->SetCutWay(Way, Normal, Level);
+	const bool bOpened = Target->Wounds->AddWound(Bone, Location, Normal, DamageType, Joules, 0.f, Normal);
 	DevToolsReport(bOpened ? FString::Printf(TEXT("%s wound on %s"), *TypeToken, *Bone.ToString()) : TEXT("The wound was not created"));
 }
 
@@ -1558,12 +1695,19 @@ void UAedirDevTools::ClutchTest(AAedirPlayerCharacter* Player, const FString& Ar
 {
 	// ClutchTest <place> [joules=<n>] [nearest|selected]: an open, bleeding cut on that place of the body, to watch a hand go
 	// to it and hold it. Places: head, face, ear_l, ear_r, backhead, neck, throat, shoulder_l, shoulder_r, upperarm_l,
-	// upperarm_r, forearm_l, forearm_r, hand_l, hand_r, chest, belly, side_l, side_r, back, thigh_l, thigh_r, calf_l, calf_r.
+	// upperarm_r, forearm_l, forearm_r, hand_l, hand_r, chest, belly, side_l, side_r, back, thigh_l, thigh_r, calf_l, calf_r;
+	// and over the arteries: groin_l, groin_r, innerthigh_l, innerthigh_r, knee_l, knee_r (its back), innerarm_l, innerarm_r,
+	// wrist_l, wrist_r.
 	struct FAedirClutchPlace
 	{
 		const TCHAR* Name;
 		const TCHAR* Bone;
 		FVector From;
+		// Where along the line from one bone to another it lies, if not at its own bone; and from how far off it is looked for.
+		const TCHAR* Start = nullptr;
+		const TCHAR* End = nullptr;
+		float Share = 0.f;
+		float OffCm = 40.f;
 	};
 	static const FAedirClutchPlace Places[] = {
 		{ TEXT("head"), TEXT("head"), FVector(1.0, 0.0, 0.4) },
@@ -1571,7 +1715,7 @@ void UAedirDevTools::ClutchTest(AAedirPlayerCharacter* Player, const FString& Ar
 		{ TEXT("ear_l"), TEXT("head"), FVector(0.0, -1.0, 0.0) },
 		{ TEXT("ear_r"), TEXT("head"), FVector(0.0, 1.0, 0.0) },
 		{ TEXT("backhead"), TEXT("head"), FVector(-1.0, 0.0, 0.2) },
-		{ TEXT("neck"), TEXT("neck_01"), FVector(0.0, 1.0, 0.0) },
+		{ TEXT("neck"), TEXT("neck_01"), FVector(0.35, 1.0, 0.0), TEXT("neck_01"), TEXT("head"), 0.6f, 15.f },
 		{ TEXT("throat"), TEXT("neck_01"), FVector(1.0, 0.0, 0.0) },
 		{ TEXT("shoulder_l"), TEXT("clavicle_l"), FVector(0.0, -0.5, 1.0) },
 		{ TEXT("shoulder_r"), TEXT("clavicle_r"), FVector(0.0, 0.5, 1.0) },
@@ -1590,16 +1734,33 @@ void UAedirDevTools::ClutchTest(AAedirPlayerCharacter* Player, const FString& Ar
 		{ TEXT("thigh_r"), TEXT("thigh_r"), FVector(1.0, 0.3, 0.0) },
 		{ TEXT("calf_l"), TEXT("calf_l"), FVector(1.0, -0.3, 0.0) },
 		{ TEXT("calf_r"), TEXT("calf_r"), FVector(1.0, 0.3, 0.0) },
+		{ TEXT("groin_l"), TEXT("pelvis"), FVector(1.0, 0.0, 0.0), TEXT("thigh_l"), TEXT("calf_l"), 0.f },
+		{ TEXT("groin_r"), TEXT("pelvis"), FVector(1.0, 0.0, 0.0), TEXT("thigh_r"), TEXT("calf_r"), 0.f },
+		{ TEXT("innerthigh_l"), TEXT("thigh_l"), FVector(1.0, 0.6, 0.0), TEXT("thigh_l"), TEXT("calf_l"), 0.4f, 14.f },
+		{ TEXT("innerthigh_r"), TEXT("thigh_r"), FVector(1.0, -0.6, 0.0), TEXT("thigh_r"), TEXT("calf_r"), 0.4f, 14.f },
+		{ TEXT("knee_l"), TEXT("calf_l"), FVector(-1.0, 0.0, 0.0), TEXT("calf_l"), TEXT("foot_l"), 0.03f },
+		{ TEXT("knee_r"), TEXT("calf_r"), FVector(-1.0, 0.0, 0.0), TEXT("calf_r"), TEXT("foot_r"), 0.03f },
+		{ TEXT("innerarm_l"), TEXT("upperarm_l"), FVector(0.8, 1.0, 0.0), TEXT("upperarm_l"), TEXT("lowerarm_l"), 0.6f, 9.f },
+		{ TEXT("innerarm_r"), TEXT("upperarm_r"), FVector(0.8, -1.0, 0.0), TEXT("upperarm_r"), TEXT("lowerarm_r"), 0.6f, 9.f },
+		{ TEXT("wrist_l"), TEXT("lowerarm_l"), FVector(0.6, 1.0, 0.0), TEXT("lowerarm_l"), TEXT("hand_l"), 0.88f, 9.f },
+		{ TEXT("wrist_r"), TEXT("lowerarm_r"), FVector(0.6, -1.0, 0.0), TEXT("lowerarm_r"), TEXT("hand_r"), 0.88f, 9.f },
 	};
 	const TArray<FString> Tokens = DevToolsTokens(Args);
 	const FAedirClutchPlace* Place = nullptr;
 	float Joules = 90.f;
+	// With speed=<cm/s> the cut goes as deep as an edge coming that fast takes it; without, through the skin alone.
+	float Speed = 0.f;
 	AAedirCreature* Target = Player;
 	for (const FString& Token : Tokens)
 	{
 		if (Token.StartsWith(TEXT("joules=")))
 		{
 			Joules = FMath::Max(FCString::Atof(*Token.RightChop(7)), 1.f);
+			continue;
+		}
+		if (Token.StartsWith(TEXT("speed=")))
+		{
+			Speed = FMath::Max(FCString::Atof(*Token.RightChop(6)), 0.f);
 			continue;
 		}
 		if (DevToolsIsToken(Token, TEXT("selected")))
@@ -1646,13 +1807,17 @@ void UAedirDevTools::ClutchTest(AAedirPlayerCharacter* Player, const FString& Ar
 	}
 	// On the skin of that side of the bone, found by a line in from outside the body.
 	const FVector Normal = Target->GetActorTransform().TransformVectorNoScale(Place->From.GetSafeNormal());
-	FVector Location = BodyMesh->GetBoneLocation(Bone);
+	FVector Location = Place->Start ? FMath::Lerp(BodyMesh->GetBoneLocation(Place->Start), BodyMesh->GetBoneLocation(Place->End), Place->Share) : BodyMesh->GetBoneLocation(Bone);
 	FHitResult Skin;
-	if (BodyMesh->LineTraceComponent(Skin, Location + Normal * 40.f, Location, FCollisionQueryParams(SCENE_QUERY_STAT(AedirDevClutch), false)))
+	if (BodyMesh->LineTraceComponent(Skin, Location + Normal * Place->OffCm, Location, FCollisionQueryParams(SCENE_QUERY_STAT(AedirDevClutch), false)))
 	{
 		Location = Skin.ImpactPoint;
 	}
-	const bool bOpened = Target->Wounds->AddWound(Bone, Location, Normal, EAedirDamageType::Slash, Joules, 0.f, Normal);
+	if (Speed > 0.f)
+	{
+		Target->Wounds->SetCutWay(FVector::CrossProduct(Normal, FVector::UpVector).GetSafeNormal() * Speed, FVector::UpVector, Target->Wounds->GetCutLevel(Speed));
+	}
+	const bool bOpened = Target->Wounds->AddWound(Bone, Location, Normal, EAedirDamageType::Slash, Joules, 0.f, Normal, Speed > 0.f ? Speed : -1.f);
 	const int32 Count = Target->Wounds->ActiveWounds.Num();
 	const float Severity = bOpened && Count > 0 ? Target->Wounds->ActiveWounds.Last().GetSeverity() : 0.f;
 	DevToolsReport(bOpened ? FString::Printf(TEXT("A bleeding cut on %s's %s (%s), severity %.2f: watch a hand go to it (aedir.ClutchWatch 1 logs it)"), *Target->GetName(), Place->Name, Place->Bone, Severity)
@@ -1723,10 +1888,11 @@ void UAedirDevTools::Help(AAedirPlayerCharacter* Player, const FString& Args)
 	DevToolsReport(TEXT("  SetStat <Strength|Athletism|Health|Blood|Stamina|Mana> <value>: change a stat to see how the body reacts"));
 	DevToolsReport(TEXT("  Stats: print the player's stats"));
 	DevToolsReport(TEXT("  Push <strength 0-1>: shove the player's balance forward, 1 is a knockdown push"));
+	DevToolsReport(TEXT("  Lean <cm/s2> [forward|back|left|right] [seconds]: draw the player's trunk steadily over, no blow"));
 	DevToolsReport(TEXT("  Knockdown [me|nearest|all|selected] [forward|back|left|right]: throw bodies off their feet, the clicked one or else the player by default"));
 	DevToolsReport(TEXT("  FallTest <height cm>: lift the player and let them fall"));
 	DevToolsReport(TEXT("  GaitInfo <seconds> [interval]: log foot heights, foot positions and reach to the output log"));
-	DevToolsReport(TEXT("  ReachTest <delay>, CrouchTest, AutoMove <forward> <right> [run], ShotCam <yaw> [dist] [height]|off, PlaceItem <Id> <forward> <right>"));
+	DevToolsReport(TEXT("  ReachTest <delay>, CrouchTest, AutoMove <forward> <right> [run], ShotCam <yaw> [dist] [height]|sky <sun|moon0|moon1> [fov]|off, PlaceItem <Id> <forward> <right>"));
 	DevToolsReport(TEXT("  DevHelp: this list"));
 }
 
@@ -1736,7 +1902,7 @@ void UAedirDevTools::SetStat(AAedirPlayerCharacter* Player, const FString& Args)
 	UAedirStatsComponent* Stats = Player->Stats.Get();
 	if (Tokens.Num() < 2 || !Stats)
 	{
-		DevToolsReport(TEXT("Usage: SetStat <Strength|Athletism|Health|Blood|Stamina|Mana> <value>"));
+		DevToolsReport(TEXT("Usage: SetStat <Strength|Athletism|Health|Blood|Stamina|Hunger|Thirst|Mana> <value>"));
 		return;
 	}
 
@@ -1773,6 +1939,14 @@ void UAedirDevTools::SetStat(AAedirPlayerCharacter* Player, const FString& Args)
 			Stats->ConsumeStamina(Delta);
 		}
 	}
+	else if (DevToolsIsToken(Tokens[0], TEXT("Hunger")))
+	{
+		Stats->SetNeeds(Value, Stats->GetThirst());
+	}
+	else if (DevToolsIsToken(Tokens[0], TEXT("Thirst")))
+	{
+		Stats->SetNeeds(Stats->GetHunger(), Value);
+	}
 	else if (DevToolsIsToken(Tokens[0], TEXT("Mana")))
 	{
 		DevToolsReport(TEXT("Mana can only be refilled with Heal."));
@@ -1801,11 +1975,31 @@ void UAedirDevTools::PrintStats(AAedirPlayerCharacter* Player, const FString& Ar
 
 void UAedirDevTools::Push(AAedirPlayerCharacter* Player, const FString& Args)
 {
-	const float Strength = Args.IsEmpty() ? 0.5f : FMath::Clamp(FCString::Atof(*Args), 0.f, 1.f);
+	// Push [strength 0-1] [forward|back|left|right] [cm/s]: a shove at the trunk the way given (forward by default), as hard as
+	// the strength costs the balance; the trunk and the hips are set going at the speed given (by default 220 cm/s at full
+	// strength), so the weight is really moved off the feet and the body has to catch it, as after a shove.
+	const TArray<FString> Tokens = DevToolsTokens(Args);
+	const float Strength = Tokens.IsValidIndex(0) ? FMath::Clamp(FCString::Atof(*Tokens[0]), 0.f, 1.f) : 0.5f;
+	const FString Way = Tokens.IsValidIndex(1) ? Tokens[1].ToLower() : FString(TEXT("forward"));
+	const float Speed = Tokens.IsValidIndex(2) ? FMath::Max(FCString::Atof(*Tokens[2]), 0.f) : 220.f * Strength;
+	const FVector Forward = Player->GetActorForwardVector();
+	const FVector Right = Player->GetActorRightVector();
+	const FVector Direction = Way == TEXT("back") ? -Forward : Way == TEXT("left") ? -Right : Way == TEXT("right") ? Right : Forward;
+	USkeletalMeshComponent* Mesh = Player->GetMesh();
+	int32 Moved = 0;
+	for (const TCHAR* Bone : { TEXT("pelvis"), TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"), TEXT("spine_04"), TEXT("spine_05"), TEXT("neck_01"), TEXT("head") })
+	{
+		FBodyInstance* Body = Mesh ? Mesh->GetBodyInstance(FName(Bone)) : nullptr;
+		if (Body && Body->IsInstanceSimulatingPhysics())
+		{
+			Body->AddImpulse(Direction * Speed, true);
+			++Moved;
+		}
+	}
 	if (Player->Balance)
 	{
-		Player->Balance->ApplyBalanceImpact(Player->GetActorForwardVector(), Strength);
-		DevToolsReport(FString::Printf(TEXT("Pushed with %.2f. Balance %.2f"), Strength, Player->Balance->GetBalance()));
+		Player->Balance->ApplyBalanceImpact(Direction, Strength);
+		DevToolsReport(FString::Printf(TEXT("Pushed %s with %.2f, the trunk set going at %.0f cm/s (%d bodies). Balance %.2f"), *Way, Strength, Speed, Moved, Player->Balance->GetBalance()));
 	}
 }
 
@@ -2157,6 +2351,76 @@ void UAedirDevTools::ShotCam(AAedirPlayerCharacter* Player, const FString& Args)
 	if (Tokens.IsValidIndex(0) && DevToolsIsToken(Tokens[0], TEXT("off")))
 	{
 		Controller->SetViewTarget(Player);
+		return;
+	}
+	// ShotCam sky <sun|moon0|moon1> [fov]: a camera at the head looking straight at the sun or a moon, narrow to see its disc.
+	if (Tokens.IsValidIndex(1) && DevToolsIsToken(Tokens[0], TEXT("sky")))
+	{
+		AAedirWeatherManager* Weather = nullptr;
+		for (TActorIterator<AAedirWeatherManager> It(Player->GetWorld()); It; ++It)
+		{
+			Weather = *It;
+			break;
+		}
+		if (!Weather)
+		{
+			DevToolsReport(TEXT("ShotCam sky: no weather manager"));
+			return;
+		}
+		const FAedirSkyState& Sky = Weather->GetSkyState();
+		const bool bSun = DevToolsIsToken(Tokens[1], TEXT("sun"));
+		const int32 MoonIndex = DevToolsIsToken(Tokens[1], TEXT("moon1")) ? 1 : 0;
+		const FVector Direction = bSun ? FVector(Sky.SunDirection) : FVector(Sky.Moons[MoonIndex].Direction);
+		const float Fov = Tokens.IsValidIndex(2) ? FMath::Clamp(FCString::Atof(*Tokens[2]), 1.f, 120.f) : 20.f;
+		ACameraActor* SkyCamera = Player->GetWorld()->SpawnActor<ACameraActor>();
+		if (!SkyCamera)
+		{
+			return;
+		}
+		SkyCamera->SetActorLocationAndRotation(Player->GetActorLocation() + FVector(0.f, 0.f, 80.f), Direction.Rotation());
+		SkyCamera->GetCameraComponent()->bConstrainAspectRatio = false;
+		SkyCamera->GetCameraComponent()->SetFieldOfView(Fov);
+		Controller->SetViewTarget(SkyCamera);
+		DevToolsReport(FString::Printf(TEXT("ShotCam sky %s: %.1f deg up, disc %.2f deg across, fov %.0f"), *Tokens[1],
+			FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(Direction.Z, -1.0, 1.0))), bSun ? Sky.SunRadiusDegrees * 2.f : Sky.Moons[MoonIndex].RadiusDegrees * 2.f, Fov));
+		return;
+	}
+	// ShotCam cut <stump|piece> [dist] [round] [tilt]: a camera looking at the cut end of the limb the nearest other body lost
+	// last, dist off it, tilt degrees off straight on, from that way round it.
+	if (Tokens.IsValidIndex(1) && DevToolsIsToken(Tokens[0], TEXT("cut")))
+	{
+		const AAedirCreature* Nearest = nullptr;
+		for (TActorIterator<AAedirCreature> It(Player->GetWorld()); It; ++It)
+		{
+			if (*It != Player && (!Nearest || FVector::DistSquared(It->GetActorLocation(), Player->GetActorLocation()) < FVector::DistSquared(Nearest->GetActorLocation(), Player->GetActorLocation())))
+			{
+				Nearest = *It;
+			}
+		}
+		FVector End;
+		FVector Out;
+		if (!Nearest || !Nearest->Wounds || !Nearest->Wounds->GetLastCutEnd(DevToolsIsToken(Tokens[1], TEXT("piece")), End, Out))
+		{
+			DevToolsReport(TEXT("ShotCam cut: nothing has been cut off the nearest body"));
+			return;
+		}
+		const float Away = Tokens.IsValidIndex(2) ? FCString::Atof(*Tokens[2]) : 30.f;
+		const float Round = Tokens.IsValidIndex(3) ? FCString::Atof(*Tokens[3]) : 0.f;
+		const float Tilt = Tokens.IsValidIndex(4) ? FCString::Atof(*Tokens[4]) : 25.f;
+		const FVector Side = FVector::VectorPlaneProject(FMath::Abs(Out.Z) > 0.9 ? FVector::ForwardVector : FVector::UpVector, Out).GetSafeNormal().RotateAngleAxis(Round, Out);
+		FVector From = End + (Out * FMath::Cos(FMath::DegreesToRadians(Tilt)) + Side * FMath::Sin(FMath::DegreesToRadians(Tilt))) * Away;
+		// Never under the ground.
+		FHitResult Ground;
+		if (Player->GetWorld()->LineTraceSingleByObjectType(Ground, FVector(From.X, From.Y, End.Z + 60.0), From - FVector(0.0, 0.0, 6.0), FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionQueryParams(SCENE_QUERY_STAT(ShotCamCut), false)))
+		{
+			From.Z = FMath::Max(From.Z, Ground.ImpactPoint.Z + 6.0);
+		}
+		if (ACameraActor* CutCamera = Player->GetWorld()->SpawnActor<ACameraActor>(From, (End - From).Rotation()))
+		{
+			CutCamera->GetCameraComponent()->bConstrainAspectRatio = false;
+			Controller->SetViewTarget(CutCamera);
+		}
+		DevToolsReport(FString::Printf(TEXT("ShotCam cut at %s, looking %s"), *End.ToCompactString(), *Out.ToCompactString()));
 		return;
 	}
 	// ShotCam piece [yaw] [dist] [height]: a camera standing in the world looking at the piece cut off last, from that bearing.
@@ -2949,6 +3213,11 @@ void UAedirDevTools::MouseDrive(AAedirPlayerCharacter* Player, const FString& Ar
 		else
 		{
 			Player->Combat->AddSwingInput(Hand, Delta, Dt);
+			// Bare fists (and what they hold) are steered by the mouse as the player's own mouse does, not through the swing.
+			if (UAedirFistArms* Fists = Player->FindComponentByClass<UAedirFistArms>(); Fists && Fists->IsSteering())
+			{
+				Fists->AddMouse(Delta);
+			}
 		}
 		if (*Elapsed >= Seconds)
 		{
@@ -3184,6 +3453,7 @@ void UAedirDevTools::PlaceWall(AAedirPlayerCharacter* Player, const FString& Arg
 	const FVector Forward = Player->GetActorForwardVector().GetSafeNormal2D();
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.Name = MakeUniqueObjectName(World->GetCurrentLevel(), AStaticMeshActor::StaticClass(), TEXT("AedirPlacedWall"));
 	AStaticMeshActor* Wall = World->SpawnActor<AStaticMeshActor>(Player->GetActorLocation() + Forward * (Ahead + 10.f) + FVector(0.f, 0.f, 20.f), Forward.Rotation(), Params);
 	if (!Wall)
 	{
@@ -3209,7 +3479,7 @@ void UAedirDevTools::FaceTree(AAedirPlayerCharacter* Player, const FString& Args
 	for (TObjectIterator<UCapsuleComponent> It; It; ++It)
 	{
 		// A tree's trunk is a standing capsule that stops all, and belongs to no body.
-		if (It->GetWorld() != World || !It->IsRegistered() || Cast<APawn>(It->GetOwner()) || It->GetCollisionProfileName() != FName(TEXT("BlockAll")) || It->GetScaledCapsuleHalfHeight() < 150.f)
+		if (It->GetWorld() != World || !It->IsRegistered() || Cast<APawn>(It->GetOwner()) || It->GetCollisionProfileName() != FName(TEXT("BlockAll")) || (It->GetScaledCapsuleHalfHeight() < 150.f && !It->ComponentHasTag(TEXT("AedirTrunk"))))
 		{
 			continue;
 		}
@@ -3249,6 +3519,25 @@ void UAedirDevTools::FallTest(AAedirPlayerCharacter* Player, const FString& Args
 	const float Height = Args.IsEmpty() ? 300.f : FMath::Clamp(FCString::Atof(*Args), 20.f, 5000.f);
 	Player->SetActorLocation(Player->GetActorLocation() + FVector(0.f, 0.f, Height), false, nullptr, ETeleportType::TeleportPhysics);
 	DevToolsReport(FString::Printf(TEXT("Dropping from %.0f cm"), Height));
+}
+
+namespace
+{
+	// The dev commands that have no key of their own on the player, reached from the console as aedir.<name> <args>.
+	void RunPlayerDevCommand(UWorld* World, const TCHAR* Command, const TArray<FString>& Args)
+	{
+		for (TActorIterator<AAedirPlayerCharacter> Iterator(World); Iterator; ++Iterator)
+		{
+			UAedirDevTools::Execute(*Iterator, Command, FString::Join(Args, TEXT(" ")));
+			return;
+		}
+	}
+
+	FAutoConsoleCommandWithWorldAndArgs CmdAedirClearDead(TEXT("aedir.ClearDead"), TEXT("Takes the dead bodies away with whatever hangs on them."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) { RunPlayerDevCommand(World, TEXT("ClearDead"), Args); }));
+
+	FAutoConsoleCommandWithWorldAndArgs CmdAedirTrunkInfo(TEXT("aedir.TrunkInfo"), TEXT("Logs the player's hips, shoulders and waist turn from the bones: <label>."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) { RunPlayerDevCommand(World, TEXT("TrunkInfo"), Args); }));
 }
 
 #endif

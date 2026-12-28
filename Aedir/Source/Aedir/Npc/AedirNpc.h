@@ -38,7 +38,7 @@ enum class EAedirNpcAction : uint8
 	GoThere
 };
 
-// What one player has done to this person so far, from -100 to 100.
+// What one player, or another person of the world (by "Npc:" and the name), has done to this person so far, from -100 to 100.
 USTRUCT()
 struct AEDIR_API FAedirNpcRelationship
 {
@@ -65,6 +65,8 @@ struct FAedirDialogueTopic
 	FText Response;
 	EAedirNpcAction Action = EAedirNpcAction::None;
 	bool bEndsTalk = false;
+	// Told to a follower: these alone are offered when only the orders are asked for.
+	bool bOrder = false;
 };
 
 // A person of the world: stands about, needs food and water, sees its enemies, follows when asked, and talks unless it is out for blood.
@@ -161,6 +163,70 @@ public:
 	// For aedir.NpcComboLog: one sweep of the mouse in a run, and the run's end back on guard.
 	void LogComboSweep(int32 Blow, int32 Blows, const FVector2D& From, const FVector2D& To, bool bBlade) const;
 	void LogComboGuard(int32 Thrown, int32 Blows, const TCHAR* Why, float DistanceCm) const;
+
+	// Its own weapon struck or fallen out of its hand is gone back for before it runs: as long as it lies within RearmReachCm,
+	// for RearmMostSeconds at the most, fists up until it has lain as long as any dropped thing (DroppedItemWaitSeconds).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc", meta=(ClampMin="0", Units="cm"))
+	float RearmReachCm = 500.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc", meta=(ClampMin="0", Units="s"))
+	float RearmMostSeconds = 10.f;
+
+	bool MayRearm() const;
+
+	// Someone thought of above this (of 100) is a close friend: only for a close friend does it step into a fight, and not
+	// when the other one is a close friend as well. Everyone else watches.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Sides", meta=(ClampMin="-100", ClampMax="100"))
+	int32 CloseFriendAbove = 50;
+
+	// How far off it steps in or stops to watch.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Sides", meta=(ClampMin="0", Units="cm"))
+	float RallyRangeCm = 2500.f;
+
+	// With no weapon it steps in against an armed one only from this aggression up. A follower defends its leader all the same.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Sides", meta=(ClampMin="0", ClampMax="1"))
+	float UnarmedRallyAggression = 0.6f;
+
+	// Watching: so long after the last blow it saw, or after the two leave off; and how fast it turns to them (deg/s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Sides", meta=(ClampMin="0", Units="s"))
+	float WatchFightSeconds = 8.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Sides", meta=(ClampMin="0", Units="s"))
+	float WatchAfterFightSeconds = 3.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Sides", meta=(ClampMin="0", Units="deg"))
+	float WatchTurnSpeed = 180.f;
+
+	// A follower told to wait fights only what comes within the first of its post and leaves it beyond the second; one that
+	// follows does the same by the distance from its leader.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Orders")
+	FVector2D FollowerPostReachCmMinMax = FVector2D(350.0, 550.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Orders")
+	FVector2D FollowerLeashCmMinMax = FVector2D(1500.0, 2000.0);
+
+	// Pushed or drawn further than this from its post it goes back there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Orders", meta=(ClampMin="0", Units="cm"))
+	float FollowerPostSlackCm = 150.f;
+
+	// Told to follow in the middle of a fight it leaves its foe until it is this near its leader.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Npc|Orders", meta=(ClampMin="0", Units="cm"))
+	float CalledBackNearCm = 300.f;
+
+	// What this person thinks of another, a player or not, from -100 to 100: how their groups stand, their own liking, and
+	// all that has passed between them.
+	int32 GetRelationshipTo(const AAedirCreature* Other) const;
+	void SetRelationshipTo(const AAedirCreature* Other, int32 Value);
+	bool IsCloseFriendOf(const AAedirCreature* Other) const;
+	static FString GetPersonKey(const AAedirCreature* Person);
+
+	// Server only. Somebody was struck: those about who see it step in for a close friend or stop and watch.
+	static void TellWitnesses(AAedirCreature* Victim, AAedirCreature* Attacker);
+	// A foe of its group that is not after it, nor after a close friend, is left alone (and its fight watched).
+	bool LeavesFightAlone(AAedirCreature* Foe);
+	bool IsWatchingFight() const;
+	AAedirCreature* GetWatchedFighter() const;
+	bool IsFighting() const;
 
 	bool HasLainLongEnough(const AAedirItemActor* Item) const;
 
@@ -298,6 +364,24 @@ private:
 	TWeakObjectPtr<AAedirCreature> TalkPartner;
 	float SpeakSeconds = 0.f;
 	float TalkSeconds = 0.f;
+
+	void WatchFight(AAedirCreature* One, AAedirCreature* Other);
+	bool UpdateWatching(float DeltaSeconds);
+	TWeakObjectPtr<AAedirCreature> WatchedFighters[2];
+	double WatchUntil = 0.0;
+
+	// In a fight a follower still does as it is told: true while it keeps to the order and lets the foe be.
+	bool UpdateOrderInFight(float DeltaSeconds);
+	void SetPost(const FVector& Where);
+	FVector PostLocation = FVector::ZeroVector;
+	bool bHasPost = false;
+	bool bReturnsToPost = false;
+	bool bKeepsOrder = false;
+	bool bCalledBack = false;
+
+	void UpdateOwnWeapon(float DeltaSeconds);
+	TWeakObjectPtr<AAedirItemActor> OwnWeapon;
+	float UnarmedSeconds = 0.f;
 
 	void UpdateOrders(float DeltaSeconds);
 	void UpdateNeeds(float DeltaSeconds);

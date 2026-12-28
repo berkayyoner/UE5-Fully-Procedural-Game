@@ -92,6 +92,8 @@ AAedirItemActor::AAedirItemActor()
 	Mesh->SetCollisionProfileName(TEXT("PhysicsActor"));
 	// Loose things are walked round or pushed, never stood on: the body could not follow the capsule up onto them.
 	Mesh->CanCharacterStepUpOn = ECB_No;
+	// Nothing listens for a thing's overlaps; finding them each time a held one moves with the hand cost time every frame.
+	Mesh->SetGenerateOverlapEvents(false);
 	Mesh->SetSimulatePhysics(true);
 	Mesh->SetUseCCD(true);
 	Mesh->BodyInstance.SetUseMACD(true);
@@ -229,6 +231,7 @@ namespace
 	constexpr float ItemStainGoneAmount = 0.03f;
 	constexpr float ItemStainMergeShare = 0.6f;
 	constexpr int32 ItemStainMax = 64;
+	constexpr int32 ItemSplashMax = 40;
 	// As many cuts as the clothing materials draw; the oldest goes first.
 	constexpr int32 ItemCutMax = 32;
 }
@@ -238,7 +241,7 @@ bool AAedirItemActor::TakesBlood() const
 	return ItemClass == EAedirItemClass::Armor && ArmorMaterial == EAedirArmorMaterial::Soft;
 }
 
-void AAedirItemActor::SoakBlood(const FVector& Where, float Radius, float Amount, uint8 WoundId, float Now)
+void AAedirItemActor::SoakBlood(const FVector& Where, float Radius, float Amount, uint8 WoundId, float Now, float RunCm)
 {
 	if (!HasAuthority() || !TakesBlood())
 	{
@@ -251,15 +254,22 @@ void AAedirItemActor::SoakBlood(const FVector& Where, float Radius, float Amount
 	}
 	if (!Stain)
 	{
-		if (Stains.Num() >= ItemStainMax)
+		if (Stains.Num() >= (WoundId == 0 ? ItemSplashMax : ItemStainMax))
 		{
-			Stains.RemoveAt(0);
+			// A splash goes in an older splash's place, or not at all; a wound's stain in the oldest splash's, else the oldest's.
+			const int32 Splash = Stains.IndexOfByPredicate([](const FAedirBloodStain& S) { return S.WoundId == 0; });
+			if (Splash == INDEX_NONE && WoundId == 0)
+			{
+				return;
+			}
+			Stains.RemoveAt(FMath::Max(Splash, 0));
 		}
 		Stain = &Stains.AddDefaulted_GetRef();
 		Stain->Where = Where;
 		Stain->Seed = static_cast<uint8>(FMath::RandRange(0, 16));
 	}
-	Stain->WoundId = WoundId;
+	Stain->WoundId = WoundId != 0 ? WoundId : Stain->WoundId;
+	Stain->RunCm = FMath::Max(Stain->RunCm, RunCm);
 	Stain->Radius = FMath::Max(Stain->Radius, Radius);
 	Stain->Amount = FMath::Clamp(FMath::Max(Stain->Amount, Amount), 0.f, 1.f);
 	Stain->ShedTime = Now;
@@ -1091,6 +1101,56 @@ bool AAedirItemActor::IsHafted() const
 	return ItemClass == EAedirItemClass::Weapon && BodyScale.Y <= ItemHaftedBoxY;
 }
 
+void AAedirItemActor::MeasureGuard(const TArray<FBox>& Pieces)
+{
+	GuardCenterCm = FVector::ZeroVector;
+	GuardHalfSizeCm = FVector::ZeroVector;
+	const USceneComponent* Root = GetRootComponent();
+	if (!Root || ItemClass != EAedirItemClass::Weapon || IsHafted() || (DamageType != EAedirDamageType::Slash && DamageType != EAedirDamageType::Pierce) || Pieces.Num() < 3)
+	{
+		return;
+	}
+	// The blade's own width is the usual width of its pieces; the cross is the widest piece near the grip, as far wider.
+	const FTransform Frame(Root->GetComponentQuat(), Root->GetComponentLocation());
+	const double GripAlong = Frame.InverseTransformPositionNoScale(GetGripWorld()).X;
+	TArray<double> Widths;
+	for (const FBox& Piece : Pieces)
+	{
+		Widths.Add(Piece.GetSize().Y);
+	}
+	Widths.Sort();
+	const double Usual = Widths[Widths.Num() / 2];
+	const FBox* Widest = nullptr;
+	for (const FBox& Piece : Pieces)
+	{
+		if (FMath::Abs(Piece.GetCenter().X - GripAlong) <= GuardNearGripCm && Piece.GetSize().Y >= Usual * GuardLeastWidthShare && (!Widest || Piece.GetSize().Y > Widest->GetSize().Y))
+		{
+			Widest = &Piece;
+		}
+	}
+	if (Widest)
+	{
+		GuardCenterCm = Widest->GetCenter();
+		GuardHalfSizeCm = Widest->GetExtent();
+	}
+	UE_LOG(LogAedir, Log, TEXT("[Guard] %s: cross %.1f cm wide at %.1f cm along (blade %.1f cm wide, grip at %.1f)"), *GetName(), GuardHalfSizeCm.Y * 2.f, GuardCenterCm.X, Usual, GripAlong);
+}
+
+bool AAedirItemActor::GetGuardWorld(FVector& Center, FVector& Along, FVector& Across, FVector& HalfSize) const
+{
+	const USceneComponent* Root = GetRootComponent();
+	if (!Root || !HasGuard())
+	{
+		return false;
+	}
+	const FTransform Frame(Root->GetComponentQuat(), Root->GetComponentLocation());
+	Center = Frame.TransformPositionNoScale(GuardCenterCm);
+	Along = Frame.GetUnitAxis(EAxis::X);
+	Across = Frame.GetUnitAxis(EAxis::Y);
+	HalfSize = GuardHalfSizeCm;
+	return true;
+}
+
 AAedirItemActor::EGripTurn AAedirItemActor::TurnInHand(AAedirCreature* Creature, bool bHalfSword)
 {
 	if (!Creature || Holder != Creature || ItemClass != EAedirItemClass::Weapon || !GetRootComponent())
@@ -1163,6 +1223,8 @@ void AAedirItemActor::TurnLookOnHaft()
 		}
 	}
 }
+
+const FName AAedirItemActor::ArmouryTag(TEXT("AedirArmoury"));
 
 bool AAedirItemActor::IsPickable(const AAedirItemActor* Item)
 {

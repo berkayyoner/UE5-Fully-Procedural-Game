@@ -67,6 +67,11 @@ public:
 	UPROPERTY(Transient)
 	TSubclassOf<UAnimInstance> FaceAnim;
 
+	// The face (and the head it carries) takes the body's bones after physics has moved them, so the head rides on the
+	// struck, bent or falling body; off, it takes them before, as the animation has them.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body")
+	bool bFaceAfterPhysics = true;
+
 	// Undyed linen braies to the knee, worn under everything (the body's own underwear is a modern cut): put away while
 	// something worn covers the thighs, as trousers do.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Body")
@@ -94,6 +99,16 @@ public:
 	float BraiesFuzz = 0.55f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies", meta=(ClampMin="0", ClampMax="1"))
 	float BraiesFray = 0.8f;
+	// How much nearer the eye the linen below the band is drawn than it lies (cm), so the thigh swung high into the groin,
+	// a few millimetres through the cloth there, stays hidden under it; the outline is the same.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies", meta=(ClampMin="0", ClampMax="3"))
+	float BraiesNearerCm = 1.f;
+	// Up to what height of the body as made (cm) the linen is drawn nearer: under the band bare, under the crotch with a
+	// shirt hanging over the seat.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies")
+	float BraiesNearerTopCm = 103.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Braies")
+	float BraiesNearerUnderShirtTopCm = 82.f;
 
 	// The braies, for the clothes' cloth turned on or off with the rest.
 	USkeletalMeshComponent* GetBraies() const { return Braies; }
@@ -238,6 +253,19 @@ public:
 
 	UFUNCTION()
 	void ApplySizeScale(float NewSizeScale);
+
+	// The body's shape from its strength: the body mesh is built thin (strength at its least) and carries a morph target
+	// to the strong body; its weight is the strength share, moved by this body's own build (AppearanceBulk, 0.92 to 1.08)
+	// times AppearanceBulkMorphShare. The face and everything worn over the body take the same weight where their meshes
+	// carry the morph too (call again when a piece is put on). Without the morph on the body mesh the bones are thickened
+	// instead (UAedirStatsComponent::GetBulkScale).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Creature|Body")
+	FName StrengthMorphName = TEXT("Strength");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Creature|Body", meta=(ClampMin="0"))
+	float AppearanceBulkMorphShare = 2.5f;
+
+	void ApplyStrengthShape();
 
 private:
 	UFUNCTION()

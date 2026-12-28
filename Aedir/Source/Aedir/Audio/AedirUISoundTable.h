@@ -93,6 +93,13 @@ enum class EAedirUISound : uint8
 	StoneUp,
 	StoneDown,
 	TorchOut,
+	// The player's own recordings: clothing put on, shoes or boots put on, a thing let go of from the hand, and clothing
+	// or shoes taken off.
+	WearClothing,
+	WearShoes,
+	ItemRelease,
+	TakeOffClothing,
+	TakeOffShoes,
 	Count UMETA(Hidden)
 };
 
@@ -140,6 +147,10 @@ struct AEDIR_API FAedirUISoundEntry
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound")
 	FVector2D PitchMinMax = FVector2D(0.97f, 1.03f);
 
+	// Each time a little louder or quieter, by up to this much either way (dB).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound", meta=(ClampMin="0", ClampMax="12", Units="dB"))
+	float VolumeJitterDb = 0.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound", meta=(ClampMin="0", Units="s"))
 	float MinGapSeconds = 0.03f;
 };
@@ -162,12 +173,23 @@ public:
 	static EAedirItemSoundKind GetItemKind(const AAedirItemActor* Item);
 	static EAedirUISound GetItemSound(EAedirItemSoundKind Kind, bool bPickUp);
 
+	// The extra gain of the group a sound belongs to: items taken up, items let go of, or none (1).
+	float GetGroupGain(EAedirUISound Sound) const;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound")
 	TArray<FAedirUISoundEntry> Entries;
 
 	// All of these sounds together, on top of the game's effects volume.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound", meta=(ClampMin="0", ClampMax="4"))
 	float MasterVolume = 1.f;
+
+	// Every item taken up (the player's grab recordings and the made take-up sounds), this much off its own volume.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound", meta=(ClampMin="-30", ClampMax="12", Units="dB"))
+	float ItemPickUpVolumeDb = -5.f;
+
+	// An item let go of (dropped from the hand), this much off its own volume.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound", meta=(ClampMin="-30", ClampMax="12", Units="dB"))
+	float ItemDropVolumeDb = -5.f;
 
 	// A belt weapon drawn already scrapes out of its place in the world: its own take-up sound is this much of full.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound", meta=(ClampMin="0", ClampMax="1"))

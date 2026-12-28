@@ -50,10 +50,17 @@ public:
 	// For tests and shots: sets the wetness and every region's dirt at once.
 	void SetSoil(float NewWetness, float NewDirt, float NewMudShare);
 
+	// The whole state, for saving: the wetness, each region's dirt (EAedirSoilRegion order) and how much of it is mud.
+	void GetSoilState(float& OutWetness, TArray<float>& OutDirt, float& OutMudShare) const;
+	void SetSoilState(float NewWetness, const TArray<float>& NewDirt, float NewMudShare);
+
 	// The cloth of everything worn starts again from where the posed body holds it, SettleDelaySeconds from now: after a
 	// garment goes on or comes back after a fall, or the body is moved at a stroke, cloth carried there in one step comes
 	// through the body and stays caught in it.
 	void SettleCloth();
+
+	// Stops the cloth of everything worn where it hangs, or lets it go on from there (the free camera).
+	void HoldCloth(bool bHold);
 
 	// How long after it is asked the cloth is settled, so the body's pose has reached the garments first.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|ClothSoil", meta=(ClampMin=0))
@@ -179,6 +186,7 @@ private:
 	void ApplyClothWeight(FGarment& Garment);
 	bool IsSheltered() const;
 	void LogSoil() const;
+	void LogClothMotion(float DeltaTime);
 	void AddDirt(EAedirSoilRegion Region, float Amount, float GroundWet);
 
 	float Wetness = 0.f;
@@ -199,4 +207,6 @@ private:
 	TArray<bool> WasTouching;
 	bool bDirty = true;
 	int32 DrawnDebug = 0;
+	// Each simulated piece's cloth points last frame, for aedir.ClothMotionLog.
+	TMap<TWeakObjectPtr<USkeletalMeshComponent>, TArray<FVector3f>> LastClothPoints;
 };

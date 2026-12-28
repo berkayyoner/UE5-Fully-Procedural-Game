@@ -1,10 +1,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Effects/AedirBladeNotchComponent.h"
 #include "GameFramework/SaveGame.h"
 #include "Items/AedirItemActor.h"
 #include "UObject/SoftObjectPtr.h"
 #include "Weather/AedirWeatherTypes.h"
+#include "World/AedirOffscreenTypes.h"
 #include "Wounds/AedirWoundTypes.h"
 #include "AedirSaveGame.generated.h"
 
@@ -77,9 +79,25 @@ struct AEDIR_API FAedirCreatureSave
 	UPROPERTY()
 	TSoftClassPtr<AAedirItemActor> RightHandItem;
 
+	// The nicks in the edges of what is held in each hand.
+	UPROPERTY()
+	TArray<FAedirBladeNotch> LeftHandNotches;
+
+	UPROPERTY()
+	TArray<FAedirBladeNotch> RightHandNotches;
+
 	// Six waist slots: indices 0-2 left side, 3-5 right side. Null entries are empty slots.
 	UPROPERTY()
 	TArray<TSoftClassPtr<AAedirItemActor>> WaistItems;
+	// The wet and dirt of what is worn (UAedirClothSoilComponent): wetness, each region's dirt, how much of it is mud.
+	UPROPERTY()
+	float ClothWetness = 0.f;
+
+	UPROPERTY()
+	TArray<float> ClothDirt;
+
+	UPROPERTY()
+	float ClothMudShare = 0.f;
 };
 
 USTRUCT(BlueprintType)
@@ -103,6 +121,10 @@ struct AEDIR_API FAedirItemSave
 	// Where blades went through it.
 	UPROPERTY()
 	TArray<FAedirClothCut> Cuts;
+
+	// The nicks in its edge.
+	UPROPERTY()
+	TArray<FAedirBladeNotch> Notches;
 };
 
 // A person of the world, as far as the story needs to remember them.
@@ -144,6 +166,15 @@ struct AEDIR_API FAedirNpcSave
 	// Saves from before people could pick things up have no gear to give back.
 	UPROPERTY()
 	bool bGearSaved = false;
+	// The wet and dirt of what is worn (UAedirClothSoilComponent): wetness, each region's dirt, how much of it is mud.
+	UPROPERTY()
+	float ClothWetness = 0.f;
+
+	UPROPERTY()
+	TArray<float> ClothDirt;
+
+	UPROPERTY()
+	float ClothMudShare = 0.f;
 };
 
 UCLASS(BlueprintType)
@@ -186,4 +217,9 @@ public:
 
 	UPROPERTY()
 	TArray<FAedirItemSave> LooseItems;
+
+	// The world off-screen: the people kept as records, the blood and prints they left, what lies where they dropped it,
+	// and what happened. Saves written before it existed read as not valid and leave the world as the level has it.
+	UPROPERTY()
+	FAedirOffscreenSave Offscreen;
 };

@@ -27,6 +27,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
 	float CenterDeadZone = 0.15f;
 
+	// A weapon kept in guard (the guard key held): the aim goes no further out than this share of the field each way, the
+	// mouse meeting a growing give over the outer GuardHoldSoftShare of that, so it comes to the edge softly. Already further
+	// out as the key is held, the aim is drawn in to it over GuardHoldEaseSeconds.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Guard", meta=(ClampMin="0.05", ClampMax="1"))
+	float GuardHoldFieldShare = 0.8f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Guard", meta=(ClampMin="0.01", ClampMax="1"))
+	float GuardHoldSoftShare = 0.3f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Guard", meta=(ClampMin="0.01", Units="s"))
+	float GuardHoldEaseSeconds = 0.2f;
+
+	// How far ahead of the arms (share of the field) the mouse can go while the blade lies on another.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeBindAimLeadShare = 0.08f;
+
 	// Between these shares of the mouse's travel across, the elbow of the arm drawn back to its own side rises from down by
 	// the ribs to out behind the fist.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
@@ -182,10 +196,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeWaistTurnDegrees = 70.f;
 
+	// In both hands, drawn all the way to the first hand's side, the trunk goes this much further round (degrees), the second
+	// arm's shoulder coming forward with it, so that arm reaches the grip bent and not stretched (user, 2026-12-28).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="40", Units="deg"))
+	float TwoHandSideWaistMoreDegrees = 15.f;
+
 	// A weapon held up in the middle is held with the body turned this many degrees to the weapon's side, that side drawn
 	// back, not square to the foe. Drawn to the other side the waist goes from there to BladeWaistTurnDegrees the other way.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeGuardWaistDegrees = 28.f;
+
+	// Drawn all the way to the weapon's own side, the side the guard already stands turned to, the waist goes round to this
+	// many degrees in all (the guard's turn and the side's together), so that end need not go further round than the other.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	float BladeWaistGuardSideDegrees = 70.f;
 
 	// The bare fists' guard is held with the body turned this many degrees to the right, the fists staying on the foe ahead.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
@@ -211,6 +235,92 @@ public:
 	// A fist goes out no further from the shoulder than this share of the arm's own length.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0.5", ClampMax="1"))
 	float FistMaxReachShare = 0.99f;
+
+	// However far the mouse goes, the hand is sent no further round its own side than a shoulder can carry it, seen from
+	// above about the shoulder from straight ahead (degrees): as far as asked up to X, from there eased in so it never gets
+	// past Y. Past it the arm was asked to go round behind the body, and its joints turned it over the wrong way to get
+	// there. A fist (it can be drawn back beside the chest) and a held blade (the hand stays out ahead of the shoulder,
+	// where the arm can still steer it).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach")
+	FVector2D FistReachAroundDegreesMinMax = FVector2D(95.f, 120.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach")
+	FVector2D BladeReachAroundDegreesMinMax = FVector2D(45.f, 72.f);
+
+	// A blade's point is laid no further round its own side than this from straight ahead, seen from above (degrees, as
+	// asked up to X, eased in to never past Y): laid on round behind the back the wrist was wrung over the wrong way to hold
+	// it there and the arm thrown about with it. Over to the other side it goes on round as a follow-through does.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach")
+	FVector2D BladePointAroundDegreesMinMax = FVector2D(80.f, 110.f);
+
+	// The arm is tensed as at the end of its range (UAedirBodyControlComponent::ArmEndTense*) as the mouse nears the edge of
+	// its field, any way: none of it up to X of the way from the middle, all of it from Y. There, at the end of a fast cut
+	// or right up, the arm and what it holds were thrown on past the pose and swung about it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach")
+	FVector2D ArmTenseFieldShareMinMax = FVector2D(0.75f, 1.f);
+
+	// Coming at the edge fast, the arm is tensed as it will be this long ahead (s), as a person brakes a swing before its end.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0", ClampMax="0.5", Units="s"))
+	float ArmTenseFieldLeadSeconds = 0.25f;
+
+	// This share of it for an empty fist, whose arm does not go round past its ends and is shaken by being tensed there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0", ClampMax="1"))
+	float ArmTenseFieldFistShare = 0.f;
+
+	// The same across the chest to the other side, for fists and blades alike.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach")
+	FVector2D ReachAcrossDegreesMinMax = FVector2D(70.f, 95.f);
+
+	// The share of the way those ranges (and how far behind the shoulder the elbow and the point may go) are measured from
+	// the trunk as it stands turned rather than from the way the body faces: 1 lets the trunk's turn add all its range.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0", ClampMax="1"))
+	float ArmRangeTrunkShare = 1.f;
+
+	// The fists are placed about the chest steadied: where the real chest has been on the whole (followed at this pace, Hz)
+	// moved on by the pose's own chest as it goes, so the trunk's quick bob or shake on its muscles (crouched, a step caught)
+	// does not carry the aimed fist with it, while a turn or lean the pose makes still does at once.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0.1", ClampMax="20", Units="Hz"))
+	float ArmChestSteadyHz = 1.5f;
+
+	// The share of the way the fists are placed about that steadied chest rather than the real one (0 the real chest).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0", ClampMax="1"))
+	float ArmChestSteadyShare = 1.f;
+
+	// The body stepping round on its feet after the look, standing, does not carry the fists round with it at once: they
+	// are held where they were aimed, by this share, and given back to the body's frame at FistViewHoldLetGoHz, never more
+	// than FistViewHoldMostDegrees off it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0", ClampMax="1"))
+	float FistViewHoldShare = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0", ClampMax="20", Units="Hz"))
+	float FistViewHoldLetGoHz = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0", ClampMax="90", Units="deg"))
+	float FistViewHoldMostDegrees = 35.f;
+
+	// The fists keep the going they had when the body under them changes its own (a running body slowed or turned, or brought
+	// to a stop): each is carried on by it as a weight hung on the arm would be, over about FistMomentumLagSeconds, by this
+	// share, never more than FistMomentumMostCm off where it is aimed. A body going on as it was carries nothing.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0", ClampMax="2"))
+	float FistMomentumShare = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0.02", ClampMax="1", Units="s"))
+	float FistMomentumLagSeconds = 0.1f;
+
+	// How quickly the carried-on going dies away again (1 at once, without swinging back past the aim).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0.1", ClampMax="2"))
+	float FistMomentumDamping = 0.7f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach", meta=(ClampMin="0", ClampMax="60", Units="cm"))
+	float FistMomentumMostCm = 25.f;
+
+	// The elbow is sent no further behind the shoulder than this (cm, as asked up to X, eased in to never past Y): an elbow
+	// sent behind the trunk wrung the upper arm round and threw the forearm and what it held over behind the back.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach")
+	FVector2D FistElbowBehindCmMinMax = FVector2D(20.f, 32.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach")
+	FVector2D BladeElbowBehindCmMinMax = FVector2D(2.f, 10.f);
 
 	// A blade in one hand is sent out as far as asked up to X of the arm's length from the shoulder, and from there eased in
 	// so it never gets past Y: the arm keeps a little bend, and with it a steady elbow.
@@ -288,7 +398,7 @@ public:
 
 	// The mouse is eased in a little, over about this long (seconds): a jolt of the hand is spread over a few frames.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists")
-	float MouseSmoothSeconds = 0.03f;
+	float MouseSmoothSeconds = 0.01f;
 
 	// The arms follow the mouse as a weight on a spring: bare fists quickly (this many times a second), a blade more slowly,
 	// the heavier the slower, and with a little give past where the mouse stopped (damping below 1). A blade of
@@ -346,12 +456,19 @@ public:
 	float TwoHandAimShare = 1.1f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.3", ClampMax="1"))
-	float TwoHandAimDamping = 0.5f;
+	float TwoHandAimDamping = 0.85f;
+
+	// Run on past where the mouse stopped, the arms come back to it with at least this damping (1 is the most that never
+	// swings back past it again), eased in as their going turns from towards it to away from it: the throw keeps its run
+	// and its weight, and the arm settles at the end instead of wobbling to and fro (user, 2026-12-27, "nobody's hand
+	// wobbles like jelly"). Worked inside the spring's small steps, so alike at any frame rate.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists", meta=(ClampMin="0"))
+	float ArmSettleDamping = 1.f;
 
 	// Swung in both hands the blade may run on round this share of a field past the end of the mouse's field, carried by
 	// its own weight, before the arms bring it back: a swing let go of rather than a blade set down at the side.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="0.6"))
-	float TwoHandRunOnShare = 0.3f;
+	float TwoHandRunOnShare = 0.f;
 
 	// Out of breath, below TiredFrom of the stamina, the arms swing and punch slower, down to TiredSpeedShare of their speed
 	// with none left.
@@ -382,6 +499,29 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
 	float CarriedBladeRunWristDownDegrees = 45.f;
+
+	// A free hand hanging or swung by the walk, its palm towards the thigh, is tipped forward this share of the elbow's bend.
+	// Forward for that hand is towards the thumb, so anything but 0 bends the relaxed wrist off the line of the forearm;
+	// at 0 the empty hand hangs straight on, as a relaxed one does, standing, walking and running (user rule, 2026-12-27).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Rest")
+	float RestWristThumbwardShare = 0.f;
+
+	// In the fight stance the empty hand not in use is held in a fist, closing and opening over about this long (s) as the
+	// stance is taken up or let go, or the hand takes something up (user, 2026-12-27).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Rest", meta=(ClampMin="0.01", Units="s"))
+	float EmptyHandFistSeconds = 0.15f;
+
+	// With a weapon in the one hand, the other's fist opens to this share shut as the weapon comes to rest near either end
+	// of its way, from X of the way out, wholly by Y, and shuts again as the weapon is swung: from X of the mouse's field a
+	// second, wholly by Y (user, 2026-12-28).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Rest", meta=(ClampMin="0", ClampMax="1"))
+	float EmptyHandFistEndShare = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Rest")
+	FVector2D EmptyHandFistEndAimMinMax = FVector2D(0.7f, 0.95f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Rest")
+	FVector2D EmptyHandFistSwingSpeedMinMax = FVector2D(0.8f, 2.5f);
 
 	// The trunk's bob and turn at a run would carry that hand back and forth with the shoulder: the upper arm takes back
 	// this share of it, turning the hand towards where it has been on the average over the last CarriedBladeRunSteadySeconds.
@@ -435,16 +575,26 @@ public:
 	// Drawn to its own side, a blade's wrist turns in two steps. Up to this share of the way from the middle it turns in, as
 	// far as BladeSideInDegrees, the wrist still bending the point round ahead, so it keeps looking at the other; from
 	// there to the end it turns back out again,
-	// on to BladeSideOutDegrees the other way, the blade opening out to the side. At 0.5 the point already stood up near
-	// 47 degrees by 60% of the way; from 0.65 on it stays near level there, as in the middle.
+	// on to BladeSideOutDegrees the other way, the blade opening out to the side. The later it starts, the longer the point
+	// stays on the other, and the harder the blade is thrown over the shoulder in what is left of the way: at 0.65 it went
+	// round 170 degrees in a seventh of the way, felt as a click under a slow hand; from 0.4 on it goes over evenly.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.01", ClampMax="0.99"))
-	float BladeSideTurnSplit = 0.65f;
+	float BladeSideTurnSplit = 0.4f;
+
+	// The same for a blade in one hand brought across to the other side.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.01", ClampMax="0.99"))
+	float BladeCrossTurnSplit = 0.65f;
 
 	// In both hands the wrist's second step starts this share of the way out instead (BladeSideTurnSplit in one hand), and
 	// goes from the one turn to the other eased in and out rather than quickly at first, so the second hand on the grip is
 	// not flung round with it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.01", ClampMax="0.99"))
 	float BladeTwoHandTurnSplit = 0.6f;
+
+	// The same drawn to the first hand's own side in both hands: sooner, so the blade has more of the way to come round in
+	// and is not flung round near the end of it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.01", ClampMax="0.99"))
+	float BladeTwoHandSideTurnSplit = 0.45f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	bool bBladeTwoHandEasedTurn = true;
@@ -453,19 +603,36 @@ public:
 	float BladeSideInDegrees = 50.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeSideOutDegrees = 40.f;
+	float BladeSideOutDegrees = 80.f;
 
 	// Past the middle of the way to its own side the wrist leaves its turn in quickly at first (1 evenly, 2 at twice the
 	// speed at the start), so the point swings out and away from the head before the arm comes up beside it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeSideOutEase = 3.f;
+	float BladeSideOutEase = 1.f;
+
+	// How far (0 to 1) the wrist's steps across the way are rounded off where one meets the next, for a blade drawn slowly:
+	// each step comes to rest at the split and leaves it from rest, so a smooth mouse gives a smooth blade, not a corner in
+	// its path at the split, at the middle or where the elbow has gone all the way out (0 leaves the old corners).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeStepRoundShare = 1.f;
+
+	// A blade passes through the middle of its arc rounded off over this much of the way to either side (in the sine of
+	// its angle round, 0 to 1): its reach, height and tilt there no longer come to a corner where the side changes, so a
+	// mouse drawn smoothly across the middle draws the blade smoothly across it (0 leaves the corner).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeMiddleRoundWidth = 0.2f;
+
+	// A blade's thrust out through a cut follows the punch on a spring this many times a second (critically damped), so the
+	// blade eases out and back instead of starting and stopping with a jolt. 0 takes the punch as it is.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0"))
+	float BladePunchEaseHz = 8.f;
 
 	// The wrist bends up (towards the thumb, the point going back over the forearm) or down (towards the little finger,
 	// the point going on along the forearm), in degrees, up positive, without turning the hand about the forearm: up
 	// this far drawn all the way round to either side (from the middle of the way there on), up this far raised all the
 	// way and down this far lowered all the way, so it reaches the ground.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeSideWristUpDegrees = 50.f;
+	float BladeSideWristUpDegrees = 60.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeRaiseWristUpDegrees = 20.f;
@@ -483,12 +650,23 @@ public:
 	float BladeGroundLiftMaxDegrees = 40.f;
 
 	// The held blade is felt for in fixed things (a trunk, a wall, a stone, a table) from this far up the grip (cm) to the
-	// point, as a rod this thick (cm, radius); a surface facing up more than BladeFixedGroundNormalZ is the ground, which the
+	// point, as a rod this thick (cm, radius: about a blade's half width, so an edge stopped on the surface by its own body is
+	// still felt there); a surface facing up more than BladeFixedGroundNormalZ is the ground, which the
 	// stance keeps it over already.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
 	float BladeFixedFromCm = 12.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0.1", Units="cm"))
-	float BladeFixedRadiusCm = 1.f;
+	float BladeFixedRadiusCm = 2.f;
+	// An axe's bit stands out from its haft: it is felt for as well, its middle this far back from the head's end and this
+	// far in from its edge (cm).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeBitBackCm = 6.f;
+	// How far on past where it is the blade is felt for, as a share of the way it went this frame: what it is about to meet it
+	// meets now, at its full speed, before its own body is slowed against it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="2"))
+	float BladeFixedAheadShare = 1.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladeBitInCm = 1.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
 	float BladeFixedGroundNormalZ = 0.7f;
 	// Found this far (cm) inside something fixed with no way into it seen, the blade has met it there.
@@ -513,6 +691,26 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
 	float BladeReboundShare = 0.3f;
 
+	// A held blade pressed on something fixed: the arms are sent on past where it stopped by no more than this share of the
+	// mouse's field, however far the mouse runs ahead.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0"))
+	float BladePressAheadShare = 0.04f;
+
+	// ...and, where they were on ahead of the blade as it touched, drawn back at this rate (per second) until the pose has the
+	// point no further than this into it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
+	float BladePressMostCm = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0"))
+	float BladePressBackRate = 8.f;
+
+	// Clear of it for this long, or drawn away from it, the press is let go of over BladePressLetGoSeconds.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="s"))
+	float BladePressHoldSeconds = 0.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0.02", Units="s"))
+	float BladePressLetGoSeconds = 0.25f;
+
 	// A blade stopped hard shudders: the hand up to this far (cm) across, this many times a second, dying out over this long;
 	// the size by the blow's joules over BladeShudderFullJoules.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
@@ -524,76 +722,97 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="1"))
 	float BladeShudderFullJoules = 60.f;
 
-	// Caught, the blade stays where it bit while the mouse goes on: the arm strains after the mouse, the tension rising
-	// from none to all the arm has as the mouse gets BladeCaughtFullTensionField (mouse fields) away from where the arms
-	// are held.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0.01"))
-	float BladeCaughtFullTensionField = 0.35f;
-
-	// Pulled back out the way it went in at more than BladeWrenchLeastTension, the effort mounts by the tension past that;
-	// once it comes to BladeWrenchEffortMinMax (seconds of a full pull, for the shallowest bite and the deepest) the blade is
-	// wrenched out. A strong arm gets there sooner: Strength over BladeWrenchRefStrength, kept within
-	// BladeWrenchStrengthShareMinMax; out of breath, BladeWrenchTiredShare as fast; a heavier blade, by its weight against
-	// BladeAimRefKg, as its swing is.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
-	float BladeWrenchLeastTension = 0.3f;
+	// Caught, the wood holds the blade where it bit as a spring of its own: pulled back out the way it went in, with up to
+	// BladeBiteHoldNewtonsMinMax (N, the shallowest bite to the deepest), across or along the bite BladeBiteSideShare times as
+	// hard, all of it once the blade has been drawn BladeBiteGiveCm; turned in it, with up to BladeBiteHoldTorqueNmMinMax
+	// (N m), all of it at BladeBiteGiveDegrees. The arm pulls on it only as hard as its muscles can, so the blade comes out
+	// when the arm outpulls the wood: drawn out further than it bit, shifted further than BladeBiteMostShiftCm or turned
+	// further than BladeBiteMostTurnDegrees from where it bit, the wood has let it go.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught")
-	FVector2D BladeWrenchEffortMinMax = FVector2D(0.12f, 0.45f);
+	FVector2D BladeBiteHoldNewtonsMinMax = FVector2D(120.f, 450.f);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="1"))
-	float BladeWrenchRefStrength = 50.f;
+	float BladeBiteSideShare = 2.5f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0.1", Units="cm"))
+	float BladeBiteGiveCm = 0.8f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught")
-	FVector2D BladeWrenchStrengthShareMinMax = FVector2D(0.5f, 1.6f);
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
-	float BladeWrenchTiredShare = 0.5f;
-
-	// Wrenched out it comes away at this many mouse fields a second the way it was pulled.
+	FVector2D BladeBiteHoldTorqueNmMinMax = FVector2D(30.f, 90.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0.5", Units="deg"))
+	float BladeBiteGiveDegrees = 3.f;
+	// How the wood's hold damps the blade's going in it, 1 for no rebound.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0"))
-	float BladeWrenchJoltSpeed = 2.5f;
-
-	// Forced on into the wood or across it, not back out, at more than this tension for this long, the hand loses its grip
-	// and lets the weapon fall.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
-	float BladeCaughtDropTension = 0.95f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="s"))
-	float BladeCaughtDropSeconds = 1.5f;
-
-	// Straining, the hand gives this far (cm) after the mouse at full tension, the trunk leans that way this many degrees
-	// across and up or down, and the hand trembles this far (cm) this many times a second.
+	float BladeBiteDampingRatio = 1.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
-	float BladeCaughtGiveCm = 3.f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(Units="deg"))
-	float BladeCaughtLeanAcrossDegrees = 14.f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(Units="deg"))
-	float BladeCaughtLeanUpDownDegrees = 8.f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
-	float BladeCaughtTrembleCm = 0.5f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0"))
-	float BladeCaughtTrembleHz = 17.f;
-
-	// Held where it bit, it is kept that deep: found deeper or shallower by more than this (cm) the hand is eased back out
-	// or in by this share of the difference each frame, no further than BladeCaughtMostShiftCm from where it bit. Found
-	// out of the wood for BladeCaughtOutFrames frames running, or with the hand kept further than BladeCaughtMostReachCm
-	// from the shoulder (the body went away from it), it has come out.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
-	float BladeCaughtDepthSlackCm = 2.f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
-	float BladeCaughtDepthEase = 0.25f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
-	float BladeCaughtMostShiftCm = 8.f;
+	float BladeBiteMostShiftCm = 8.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="90", Units="deg"))
+	float BladeBiteMostTurnDegrees = 30.f;
+	// Found out of the wood for this many frames running, it has come out.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="1"))
 	int32 BladeCaughtOutFrames = 6;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="10", Units="cm"))
-	float BladeCaughtMostReachCm = 75.f;
 
-	// The share of the arm's going the wood takes as the blade bites into it.
+	// The hand on a caught blade holds it against a pull of up to BladeGripHoldNewtons (N) at a Strength of
+	// BladeGripRefStrength, more or less by Strength over that kept within BladeGripStrengthShareMinMax, out of breath
+	// BladeGripTiredShare of it; pulled harder than it holds for BladeGripGiveSeconds, the hand lets the weapon go.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0"))
+	float BladeGripHoldNewtons = 400.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="1"))
+	float BladeGripRefStrength = 10.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught")
+	FVector2D BladeGripStrengthShareMinMax = FVector2D(0.5f, 2.5f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
+	float BladeGripTiredShare = 0.6f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="s"))
+	float BladeGripGiveSeconds = 0.6f;
+
+	// Bitten into a bone (LodgeBladeInBody), the bone holds the blade as the wood does, tied to the struck body's bone so
+	// both bodies stay their own and either drags the other: back out the way it went in with up to BoneBiteHoldNewtonsMinMax
+	// (N, the shallowest bite to the deepest), across BladeBiteSideShare times as hard, against turning with up to
+	// BoneBiteHoldTorqueNmMinMax (N m); shifted further than BoneBiteMostShiftCm or turned further than
+	// BoneBiteMostTurnDegrees from where it bit, the bone has let it go.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged")
+	FVector2D BoneBiteHoldNewtonsMinMax = FVector2D(250.f, 1600.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged")
+	FVector2D BoneBiteHoldTorqueNmMinMax = FVector2D(80.f, 300.f);
+	// The bite (cm) the deepest hold belongs to.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged", meta=(ClampMin="0.1", Units="cm"))
+	float BoneBiteFullCm = 4.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged", meta=(ClampMin="0", Units="cm"))
+	float BoneBiteMostShiftCm = 6.f;
+	// For this long after it bit (s) the bone's hold takes the blade's going and is not yet asked whether it still holds.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged", meta=(ClampMin="0", Units="s"))
+	float BoneBiteSettleSeconds = 0.1f;
+	// The same for wood: an axe bitten in had been found torn loose across it in the very frame after, by the blow's own
+	// going, under a pull of a few newtons.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged", meta=(ClampMin="0", Units="s"))
+	float BladeBiteSettleSeconds = 0.1f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged", meta=(ClampMin="0", ClampMax="90", Units="deg"))
+	float BoneBiteMostTurnDegrees = 40.f;
+	// Pulled out, the bite tears the wound wider: a cut of this many joules, and this many more for every cm it was in.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged", meta=(ClampMin="0"))
+	float BoneBiteTearJoules = 40.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged", meta=(ClampMin="0"))
+	float BoneBiteTearJoulesPerCm = 25.f;
+
+	// A body carrying a lodged blade away faster than this (cm/s, its bone against the holder) drags on it: if the bone then
+	// holds harder than the hand does, the bite keeps the blade and the hand gives after BoneWrenchGiveSeconds of being
+	// outpulled, the weapon wrenched out of it; a hand that holds harder tears the blade out of the bone.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged", meta=(ClampMin="0"))
+	float BoneWrenchBodyCmPerSec = 120.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged", meta=(ClampMin="0", Units="s"))
+	float BoneWrenchGiveSeconds = 0.12f;
+	// The hand's hold on a weapon lodged in a body is this share of its grip (Y at the light end), the weight of the
+	// weapon (kg, X to Y) a lever on the fingers against a pull at the blade.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged")
+	FVector2D BoneWrenchWeaponKgMinMax = FVector2D(1.f, 3.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Lodged")
+	FVector2D BoneWrenchGripShareMinMax = FVector2D(1.f, 0.7f);
+
+	// Let out of the wood, the wrist that held the blade still as it bit goes back to the pose's turn over this long (s).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="s"))
+	float BladeCaughtWristEaseSeconds = 0.3f;
+
+	// The share of the arm's going the wood takes as the blade bites into it: the blow's going spent cutting the bite.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="1"))
 	float BladeBiteStopShare = 1.f;
-	// Held in the wood, the blade turns on where it bit no further than this either way, and about its own length no
-	// further than this (degrees).
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="45"))
-	float BladeCaughtSwingDegrees = 6.f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", ClampMax="45"))
-	float BladeCaughtTwistDegrees = 4.f;
 	// Found a frame late, a fast blade is put back to where it met the wood no further than this (cm); gone further on
 	// past it, it was not caught.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Caught", meta=(ClampMin="0", Units="cm"))
@@ -620,21 +839,27 @@ public:
 	float BladeRaiseSlowWristDownDegrees = 0.f;
 
 	// A one-handed blade drawn slowly across to the other side: the wrist bends up (negative: down), most (this far, in one
-	// hand alone and in both) at BladeCrossWristUpPeak of the way and back to none at the end, so the point stays on the foe
-	// ahead; it is not bent down going by the head there (BladeSweepWristDownDegrees).
+	// hand alone and in both) at BladeCrossWristUpPeak of the way and back to none by BladeCrossWristUpEnd, so the point stays
+	// on the foe ahead; it is not bent down going by the head there (BladeSweepWristDownDegrees). In both hands the user wants
+	// this bend on the way from the middle to 60% (2026-12-28): it is not to be taken out.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
 	float BladeAloneCrossWristUpDegrees = 0.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
-	float BladeTwoHandCrossWristUpDegrees = 15.f;
+	float BladeTwoHandCrossWristUpDegrees = 12.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.01", ClampMax="0.99"))
-	float BladeCrossWristUpPeak = 0.6f;
+	float BladeCrossWristUpPeak = 0.5f;
 
-	// In both hands, drawn round to its own side, the wrist bends up only this far by the end (BladeSideWristUpDegrees in
-	// one): further, the blade came to lie back along the second hand's forearm, and that hand turned right over on the grip.
+	// ...gone by here, where the bend down (BladeCrossWristDownStartPeakEnd) is at its most, which so stays as deep as it is.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.02", ClampMax="1"))
+	float BladeCrossWristUpEnd = 0.8f;
+
+	// In both hands, drawn round to its own side, the wrist bends up this far by the end (BladeSideWristUpDegrees in one);
+	// below 0 it bends the blade down, so it is drawn back and low behind the coiled body for the wind-up rather than stood
+	// up beside the head. Far up, the blade came to lie back along the second hand's forearm.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
-	float BladeTwoHandSideWristUpDegrees = 50.f;
+	float BladeTwoHandSideWristUpDegrees = -5.f;
 
 	// In both hands, drawn round to its own side, the wrist's second turn ends turned out only this far (BladeSideOutDegrees
 	// in one): further, the second hand had to twist round its forearm by most of a half turn to stay on the grip.
@@ -644,7 +869,7 @@ public:
 	// In both hands, drawn round to its own side, the wrist turns in this far by the split (BladeSideInDegrees in one), so the
 	// point stays on the foe ahead and does not rise.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
-	float BladeTwoHandSideInDegrees = 70.f;
+	float BladeTwoHandSideInDegrees = 50.f;
 
 	// Drawn slowly from the middle towards its own side, the wrist bends up as far as this by the split (in one hand alone,
 	// and in both) and stays so until the side's own bend (BladeSideWristUpDegrees) passes it, so the point keeps looking
@@ -656,17 +881,24 @@ public:
 	float BladeTwoHandOwnSideWristUpDegrees = 10.f;
 
 	// Drawn slowly across to the other side, from X of the way the wrist bends the blade down, most (BladeCrossWristDownDegrees)
-	// at Y and back to none at Z, so going round there the blade passes clear of the own head.
+	// at Y and back to none at Z, so going round there the blade passes clear of the own head. Nothing else may
+	// bend it down there (user, 2026-12-28).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
 	float BladeCrossWristDownDegrees = 25.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	FVector BladeCrossWristDownStartPeakEnd = FVector(0.6f, 0.8f, 1.f);
 
-	// From that peak on to the end the wrist comes back up and on past straight, bending the blade up this far by the end of
-	// the way across, its point raised clear over the own head.
+	// From that peak on to the end the wrist comes back up, to this far past straight by the end of the way across. One hand
+	// at the full other side ends with the wrist as it stands in guard: down a little on the way there, then back to straight,
+	// not tipped up past it (user rule, 2026-12-27).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
-	float BladeCrossEndWristUpDegrees = 25.f;
+	float BladeCrossEndWristUpDegrees = 0.f;
+
+	// The same in both hands: as in one, so the blade goes round the other side and lies back behind as there (user rule,
+	// 2026-12-28); bent up 35 degrees it came back over the shoulder and into it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
+	float BladeTwoHandCrossEndWristUpDegrees = 0.f;
 
 	// In both hands, brought across to the other side, the wrist's second turn ends turned this far (BladeCrossTurnDegrees in
 	// one): from all the way in it went round 120 degrees there, and the second hand, the blade near along its forearm,
@@ -674,7 +906,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="deg"))
 	float BladeTwoHandCrossTurnDegrees = 45.f;
 
-	// Brought across to the other side a blade's wrist turns out this far by BladeSideTurnSplit of the way, the point kept
+	// Brought across to the other side a blade's wrist turns out this far by BladeCrossTurnSplit of the way, the point kept
 	// on the other, then back in to BladeCrossTurnDegrees at the end, the blade reaching from the other side round back.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeCrossInDegrees = -90.f;
@@ -687,18 +919,47 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeCrossArcShare = 0.9f;
 
+	// Raised all the way over the head in one hand, a blade's hand comes in this far (cm) towards the head's middle line from
+	// where the guard has it at its own side, so the blade stands over the head (in both hands the grip already does).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	float BladeOverheadInCm = 10.f;
+
 	// Over at the other side a blade's hand comes in this close to the chest (a fist SideRadiusCm), so the elbow stays bent.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeCrossRadiusCm = 31.f;
+
+	// A blade raised over the head points its elbow this way (forward, out to its own side, up, in the body's frame),
+	// BladeOverheadElbowShare of the way there with the mouse all the way up (all of it bent the wrist past its range to keep
+	// the blade's way, and it shook there): tipped up with the arc, the guard's elbow
+	// came to point straight ahead over the head, and the upper arm had to be turned about itself by most of a half turn to
+	// get there, far past what a shoulder can, so the arm stopped short below the pose and shook there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector BladeOverheadElbowWay = FVector(0.35f, 1.f, 0.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeOverheadElbowShare = 0.5f;
 
 	// A blade in one hand brought across to the other side points its elbow this way (forward, out to its own side, up, in
 	// the body's frame), BladeCrossElbowShare of the way from where the guard has it, by the time it is SingleArmAcrossShare
 	// of the way over: out before the chest and down, away from the body, rather than back in against it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	FVector BladeCrossElbowWay = FVector(0.7f, 0.f, -0.7f);
+	FVector BladeCrossElbowWay = FVector(0.7f, 0.35f, -0.6f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
 	float BladeCrossElbowShare = 0.8f;
+
+	// The same in both hands: the first arm's elbow is lifted higher and points ahead (user, 2026-12-28), and the hands are
+	// brought this much further back towards the shoulder's line by the end of the way across.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector BladeTwoHandCrossElbowWay = FVector(0.9f, 0.35f, -0.35f);
+
+	// In both hands drawn slowly across, the forearm turns so the point stays on the foe ahead from the middle on (wholly by
+	// X of the way), and lets go of it from Y to Z, where the blade goes on round the side (user, 2026-12-28).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector BladeTwoHandCrossOnFoeAims = FVector(0.12f, 0.6f, 0.78f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float BladeTwoHandCrossBackCm = 6.f;
 
 	// Out at its own side a blade in one hand is this far from the middle of the shoulders (a fist SideRadiusCm, in both
 	// hands TwoHandSideRadiusCm): with the trunk turned round after it, the arm reaches well out to that side and its
@@ -733,6 +994,54 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float BladeTrimRate = 4.f;
 
+	// A blade in one hand ends the way out to either side with the wrist as it stands in guard, neither bent up towards the
+	// thumb nor down: from X of the aim's travel across it eases there by where the aim goes, all the way by Y, so it comes
+	// back smoothly and never drops (user rule, 2026-12-27). In both hands the wrist keeps its own bend.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Reach")
+	FVector2D BladeOneHandEndWristNeutralAimMinMax = FVector2D(0.85f, 1.f);
+
+	// Raised in the middle, this share of the way the blade's knuckles are laid in the upright plane through the forearm,
+	// so it turns straight over the top.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeOverTopLeanShare = 1.f;
+
+	// Raised over the head in one hand, this share of the point laid back over the top in the upright plane through the hand.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeOverTopAimShare = 1.f;
+
+	// Fully raised in one hand, the point laid back this far round over the top from straight ahead (180 is straight back).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="270"))
+	float BladeOverTopBackDegrees = 185.f;
+
+	// A blow from over the head is carried by the arm: the share of the point kept turned on the forearm as it stands while
+	// the hand is still above the shoulder and above where it is sent, in one hand and in both.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeCarryShare = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float BladeTwoHandCarryShare = 1.f;
+
+	// How far round over the top from the forearm's own way the point is kept while the arm carries it (90 stands it square
+	// off the forearm, more lays it back).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="180"))
+	float BladeCarryTurnDegrees = 95.f;
+
+	// A blow counts as coming from over the head this long after the blade was all the way up (less from lower).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="s", ClampMin="0.05"))
+	float BladeCarryRaisedSeconds = 0.8f;
+
+	// How far the hand is still above where it is sent: none of the carry at X, all of it at Y.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector2D BladeCarryAboveSentCmMinMax = FVector2D(3.f, 15.f);
+
+	// How far the hand is above the shoulder: none of the carry at X, all of it at Y.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector2D BladeCarryAboveShoulderCmMinMax = FVector2D(0.f, 15.f);
+
+	// How stood up the forearm is (its share upright, from none of the turn over the top at X to all of it at Y).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector2D BladeOverTopForearmUpMinMax = FVector2D(0.45f, 0.8f);
+
 	// An arm held up in the guard, or on the grip, may bend its elbow this far round to either side of the way the elbow
 	// folds (degrees); further round, the upper arm is turned about its length until it is no further, so the arm never
 	// bends backwards, the hand kept as it is.
@@ -743,8 +1052,10 @@ public:
 	// pose, the wrist turning it at most this far (degrees), from no turn at the lower speed of the middle (cm/s) to all of it
 	// at the upper one, following that turn at this rate a second. Only a real swing is that fast: below it the blade held up
 	// or moved slowly would be turned back and forth by its own small motions and the wrist would seem to shake.
+	// The most is also how far all of an armed wrist's bends together go, a person's (at 150 a fast cut's wrist was asked
+	// round past its end and whipped the arm on after it).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="180"))
-	float BladeEdgeLeadMaxDegrees = 150.f;
+	float BladeEdgeLeadMaxDegrees = 70.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	FVector2D BladeEdgeLeadSpeedMinMax = FVector2D(150.f, 400.f);
@@ -755,7 +1066,83 @@ public:
 	// And never faster than this (degrees a second), so where the way the middle goes turns over at once the blade is turned
 	// round over a moment and not in a frame.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="1", Units="deg"))
-	float BladeEdgeLeadMaxDegreesPerSecond = 1200.f;
+	float BladeEdgeLeadMaxDegreesPerSecond = 600.f;
+
+	// The blade's own way follows where the hand would turn it as a weight on a spring of its own, apart from the hands'
+	// spring, so a swing glides after the mouse instead of the blade being set by the wrist each frame (false: set at once).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring")
+	bool bBladeSpring = false;
+
+	// How fast that spring pulls the blade round (Hz), from X with the mouse moved slowly to Y moved fast: the harder the
+	// mouse is thrown, the harder the swing...
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring")
+	FVector2D BladeSpringHzMinMax = FVector2D(5.f, 14.f);
+
+	// ...over this range of mouse speed (widths of the mouse's field a second).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring")
+	FVector2D BladeSpringMouseSpeedMinMax = FVector2D(1.f, 8.f);
+
+	// How quickly the mouse speed it goes by follows the mouse (a second).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="0.1"))
+	float BladeSpringMouseSpeedRate = 20.f;
+
+	// How much the spring's swing is damped (1: it comes round without running on past). Below 1 the point swings to and
+	// fro at the end of every move, the wobble the user does not want (2026-12-27): the lag behind the hand stays at 1.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="0.05"))
+	float BladeSpringDamping = 1.f;
+
+	// A weapon's turning weight about the hand is its mass at this share of its length out from the grip...
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="0.05"))
+	float BladeSpringTurnShare = 0.45f;
+
+	// ...and one of this turning weight (kg m2) is pulled round at the full rate; a heavier or longer one slower, as the square
+	// root of how much lighter it is, kept within X..Y of the full rate.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="0.001"))
+	float BladeSpringRefKgM2 = 0.12f;
+
+	// With the spring on, the arms carry the point round the body on an arc as far out as the reach from the shoulder to the
+	// grip (cm) and the weapon's length together: the arms' own spring after the mouse is slowed by the weapon's weight that
+	// far out against one of BladeAimRefKg and BladeSpringRefLengthCm, so a dagger stays quick and close and a polearm
+	// sweeps wide and slow, carrying more on.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="0", Units="cm"))
+	float BladeSpringArmReachCm = 60.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="10", Units="cm"))
+	float BladeSpringRefLengthCm = 90.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring")
+	FVector2D BladeSpringHeavyShareMinMax = FVector2D(0.5f, 1.25f);
+
+	// The most the arm can turn the blade with (N m) at BladeGripRefStrength and full breath: the spring never pulls harder,
+	// so a heavy blade or a weak or tired arm cannot whip it round however fast the mouse goes.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="0.1"))
+	float BladeSpringTorqueNm = 45.f;
+
+	// That much more with both hands on it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="1"))
+	float BladeSpringTwoHandTorqueShare = 1.6f;
+
+	// Out of breath the arm turns it with this share of its strength.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="0", ClampMax="1"))
+	float BladeSpringTiredShare = 0.5f;
+
+	// The spring never turns the blade so fast that its point goes past this (cm/s, the arm's own going counted in; 0: no
+	// cap). A longsword cut turns at most about 1000-2000 degrees a second (filmed at 100 fps, science-and-fiction.org,
+	// "Cutting mechanics"), the point some 1.1-1.2 m out from where it turns: about 40 m/s at the very most; 50 m/s is the
+	// upper bound for any sword's point (Foell, Kiel, "Impact").
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade Spring", meta=(ClampMin="0", Units="cm/s"))
+	float BladeSpringMostTipCmPerSec = 4000.f;
+
+	// An axe or a halberd is turned the same way so its bit goes first (true), or swung as the hand holds it (false).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	bool bHaftedEdgeLead = true;
+	// The bit is turned to lead when it is no further round from leading than this (degrees); further round, as when the
+	// swing comes back the other way and the wrist cannot turn it over in time, the back of the head leads instead, edge on
+	// all the same.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="180"))
+	float HaftedBitFirstMostDegrees = 110.f;
+	// Whether it is so now (bHaftedEdgeLead, and aedir.HaftedEdgeLead not 0).
+	bool LeadsHaftedEdge() const;
 
 	// Drawn across this fast (shares of the mouse's travel a second) the blade starts to cut in one turn, edge on along the
 	// way it goes, instead of first turning in and then out; from the second speed on it is all one turn.
@@ -796,6 +1183,25 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	FVector2D BladeFlatCutUpStartEnd = FVector2D(0.5, -0.2);
 
+	// In a cut in one turn the point goes this far (cm, for a body of the usual size) above the middle of the shoulders: X in
+	// the middle, at the foe's neck, Y at either end of the draw, wherever the hand is. Tipped by set shares alone
+	// (BladeFlatCutUpStartEnd) while the hand rose and sank on its way, the point drew a wave, a lying 8 there and back, and
+	// went by the foe standing up instead of laid out at them.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	FVector2D BladeFlatCutPointUpMiddleEndCm = FVector2D(15.f, 46.f);
+
+	// ...the blade tipped no further up or down for it than this.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="80"))
+	float BladeFlatCutTipMostDegrees = 35.f;
+
+	// To lie so the forearm turns about itself as far as this off the turn it has, where the wrist alone cannot bend the blade
+	// down to it, and gets there and back at BladeFlatCutRollHz.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="150"))
+	float BladeFlatCutRollMostDegrees = 90.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.5"))
+	float BladeFlatCutRollHz = 8.f;
+
 	// How much of the side's wrist bend up gives way to the level sweep.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
 	float BladeFlatCutWristShare = 1.f;
@@ -816,7 +1222,7 @@ public:
 	// Brought all the way across to the other side, a blade's wrist ends turned in this far (it turns in BladeSideInDegrees
 	// up to BladeSideTurnSplit of the way, as on its own side).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float BladeCrossTurnDegrees = 30.f;
+	float BladeCrossTurnDegrees = 45.f;
 
 	// Held in both hands, the second hand closes on the grip this far below the first, towards the pommel.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
@@ -826,29 +1232,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float TwoHandPastPommelCm = 5.5f;
 
-	// The second arm's elbow points at least this share out to its own side (0 straight down or back, 1 straight out), so
-	// it never bends in through the chest.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandElbowOutShare = 0.f;
-
-	// Brought across past its own shoulder, the second elbow stays this far before the shoulder, out of the chest.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandElbowFrontCm = 18.f;
-
-	// Drawn round to the right in both hands, the second elbow rises this much more at the end, in cm, so its forearm comes
-	// to the grip along it and the wrist is not bent over.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandElbowRiseCm = 6.f;
-
-	// Drawn all the way round to the right the second elbow hangs down at its own side by this share, rather than standing
-	// up in the air where the first elbow's mirror has it.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
-	float TwoHandElbowRightHangShare = 0.3f;
-
 	// The grip is never carried further from the second arm's shoulder than this share of that arm's length, so the second
 	// arm stays bent: X in the guard and at the sides, Y thrown out in the middle (as far as the thrust goes out there).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	FVector2D TwoHandSecondReachShare = FVector2D(0.8f, 0.88f);
+	FVector2D TwoHandSecondReachShare = FVector2D(0.88f, 0.9f);
 
 	// The second shoulder is taken where the trunk's turn carries it this long ahead, in seconds, so a fast swing round to
 	// its side does not leave the grip beyond the arm as the shoulder goes back.
@@ -859,39 +1246,40 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0.5", ClampMax="1"))
 	float TwoHandSecondReachRaisedShare = 0.95f;
 
-	// Carried low in both hands, the second elbow stays at least this far below its shoulder, in cm, however the view turns.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandRestElbowBelowShoulderCm = 29.f;
+	// With a weapon in each hand and the mouse drawn to a side, the hand of the other side comes across after it this share of
+	// the way one hand alone goes there (0: it keeps its guard, as fists do), held this much lower by the end, so the two arms
+	// and blades pass clear of each other.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="1"))
+	float DualCrossShare = 0.55f;
 
-	// The furthest the second hand turns at the wrist off the line its forearm gives it to close on the grip, in degrees (at
-	// 32 it lay 28 degrees across the grip at rest, crooked to the carrying hand; at 60, 7):
-	// past it the hand would turn into the blade.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
-	float TwoHandWristMaxDegrees = 180.f;
-
-	// The second hand on the grip turns about its own forearm to take hold at most the first this far one way (as the blade
-	// goes round to the carrying hand's side) and the second the other, and goes on from the turn it had: past half a turn
-	// the shortest way round flipped to the other side and the hand went right round.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="179", Units="deg"))
-	float TwoHandPalmMaxTurnDegrees = 179.f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="179", Units="deg"))
-	float TwoHandPalmMaxTurnBackDegrees = 179.f;
-
-	// The further the second hand is off its hold on the grip, the less its wrist reaches for it, not at all from this far off
-	// (starting 50 degrees before).
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="60", ClampMax="180", Units="deg"))
-	float TwoHandWristLetGoDegrees = 180.f;
-
-	// The second hand turns its palm round its forearm to its hold on the grip only as far as that way is clear: not at all
-	// with the hold's palm this little off along the forearm (share of it across), wholly from 0.4 more.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="0.6"))
-	float TwoHandPalmUnclearShare = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float DualCrossLowerCm = 10.f;
 
 	// Held in both hands and drawn round to its own side, the blade comes in this close to the chest (in one hand
 	// SideRadiusCm), so the second arm still reaches it bent.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float TwoHandSideRadiusCm = 34.f;
+
+	// In both hands, drawn all the way round to the side of the first hand, the hands come this much lower (towards the
+	// belt), eased in with the way round, as the body coils into the wind-up.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float TwoHandSideDropCm = 18.f;
+
+	// Drawn all the way round to its own side, a blade's hand is carried this far further back behind the shoulder's line
+	// and this far further out, eased in with the way round, as the shoulder opens the arm out and back for the wind-up
+	// (so the trunk need not wring round further for it).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float BladeSideShoulderBackCm = 20.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float BladeSideShoulderOutCm = 5.f;
+
+	// ...and in both hands, the first hand (the second follows it on the grip).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float BladeTwoHandSideShoulderBackCm = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float BladeTwoHandSideShoulderOutCm = 10.f;
 
 	// Held in both hands and not raised, the blade is carried as a two-handed sword is: the right hand this far ahead of the
 	// middle of the body, to the side (right positive) and up from it, before the hips, the blade aslant across, its point
@@ -911,6 +1299,32 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float TwoHandRestPitchDegrees = 10.f;
 
+	// ...or held low and at ease, as one who threatens nobody holds it (on; off, as set above): the hands before the belt
+	// this far ahead, to the side and up from the body's middle, the blade out to the right side with its point below the
+	// hands, so the arms do not tire. Measured off Half Sword's standing man: hands 88 cm up, blade 20 degrees down and
+	// nearly square across the body.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
+	bool bTwoHandRestLow = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float TwoHandRestLowForwardCm = 22.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float TwoHandRestLowSideCm = 5.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(Units="cm"))
+	float TwoHandRestLowHeightCm = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", ClampMax="100", Units="deg"))
+	float TwoHandRestLowYawDegrees = 72.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="-80", ClampMax="45", Units="deg"))
+	float TwoHandRestLowPitchDegrees = -20.f;
+
+	// The point of a long weapon, or one held crouching or beside a rising slope, is kept this far off the ground.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade", meta=(ClampMin="0", Units="cm"))
+	float TwoHandRestLowGroundCm = 18.f;
+
 	// Held in both hands and thrust out fast, the elbows lift only this share of what one arm's punch lifts them.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float TwoHandPunchElbowLiftShare = 0.15f;
@@ -926,6 +1340,79 @@ public:
 	// Carried low in both hands, the blade and the arms turn with the chest this share of the way the view turns it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade")
 	float TwoHandRestFollowTwist = 1.f;
+
+	// A polearm in the guard is held low and long: its butt this far ahead of the body's middle (behind negative), to the
+	// side (right positive) and up from it (cm), behind the hip of the rear hand, the haft running from there forward this
+	// far up and turned this far in across the body (degrees, right positive), so its head stands before the foe's chest.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(Units="cm"))
+	float PoleGuardButtForwardCm = -8.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(Units="cm"))
+	float PoleGuardButtSideCm = -20.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(Units="cm"))
+	float PoleGuardButtHeightCm = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="-60", ClampMax="60"))
+	float PoleGuardPitchDegrees = 17.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="-45", ClampMax="45"))
+	float PoleGuardYawDegrees = 7.f;
+	// ...and turned this share of the way from there on to where the view looks, its head on the place the eyes are on (a
+	// foe looked at), no further round than this (degrees) either way.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0", ClampMax="1"))
+	float PoleGuardViewShare = 1.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0", ClampMax="90"))
+	float PoleGuardViewMostDegrees = 25.f;
+	// The place it is laid on lies this far below where the eyes look (cm): looking at a foe's face, the throat and chest.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(Units="cm"))
+	float PoleGuardViewBelowCm = 15.f;
+	// The guard gives way to the arc as the polearm is drawn round, raised or lowered: from the first share of the way out,
+	// wholly by the second.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm")
+	FVector2D PoleGuardFadeMinMax = FVector2D(0.15f, 0.5f);
+	// In that guard the wrist bends the haft on to its line this far at most (degrees; BladeWristBendDegrees otherwise).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0", ClampMax="120"))
+	float PoleGuardWristBendDegrees = 90.f;
+	// In that guard the trunk stands turned this far (degrees; negative brings the left shoulder back), the rear hand's
+	// shoulder back by the butt and the front hand's forward up the haft.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="-90", ClampMax="90"))
+	float PoleGuardWaistDegrees = -30.f;
+	// The real arms carry a long haft steeper or flatter than its pose (the far hand pulled down by its own arm's weight):
+	// held still in the guard, the pose is tipped against what the haft really shows, by this share of the miss a second and
+	// no further than this (degrees).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0"))
+	float PoleGuardTrimRate = 3.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0", ClampMax="60"))
+	float PoleGuardTrimMaxDegrees = 15.f;
+	// The same for where the right hand really is against where the guard asks it (the haft held there by the left hand,
+	// which hangs on its own arm): the hand is asked that much further the other way, by this share of the miss a second
+	// and no further than this (cm).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0"))
+	float PoleGuardHandTrimRate = 2.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0", Units="cm"))
+	float PoleGuardHandTrimMaxCm = 25.f;
+
+	// A polearm in the guard is thrust by pushing the mouse forward (up) fast: from this speed (mouse field per second) the
+	// push goes into the thrust instead of raising it, all of it by the second, while the polearm is no further round or
+	// up than PoleThrustAimBand.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm")
+	FVector2D PoleThrustSpeedMinMax = FVector2D(1.5f, 5.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0", ClampMax="1"))
+	float PoleThrustAimBand = 0.15f;
+	// Thrust, both hands drive the haft on along itself this far (cm), out at this rate (share per second), held out this
+	// long (s) and drawn back at this rate.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(Units="cm"))
+	float PoleThrustReachCm = 70.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0.1"))
+	float PoleThrustOutRate = 20.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0", Units="s"))
+	float PoleThrustHoldSeconds = 0.15f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0.1"))
+	float PoleThrustBackRate = 3.f;
+	// The arms reaching out lift the haft as they straighten: thrust, the hands are sent this much lower at full reach (cm),
+	// so the point goes on level at the foe.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(Units="cm"))
+	float PoleThrustDropCm = 35.f;
+	// ...and the trunk leans in after it this far at full reach (degrees), the shoulders carrying the arms on.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Fists|Blade|Polearm", meta=(ClampMin="0", ClampMax="45"))
+	float PoleThrustLeanDegrees = 15.f;
 
 	// A blade's whole arc is tipped up or down with the view, this share of its pitch and no further than these, so a blow
 	// drawn across goes round the way the view looks and the arm drawn back goes back from there.
@@ -944,10 +1431,26 @@ public:
 
 	// A knife or a one-handed sword: what these hands swing like a fist, one in a hand.
 	static bool IsOneHandBlade(const class AAedirItemActor* Item);
+
+	// How far (0..1) a one-hand blade's wrist has come back to its guard bend with the aim this far out across.
+	static float GetEndWristNeutralShare(float AimAcross, const FVector2D& EndAim);
+
+	// Whether a held weapon's point lags on its own spring: bBladeSpring, unless the console's aedir.BladeSpring says 0 or 1.
+	bool IsBladeSpringOn() const;
 	// A two-handed sword or axe, or a polearm: swung the same way, always in both hands.
 	static bool IsBothHandsWeapon(const class AAedirItemActor* Item);
 	// Anything these hands swing on the mouse: a one-handed blade or a weapon for both hands.
 	static bool IsFistWeapon(const class AAedirItemActor* Item);
+	// A long hafted weapon held in both hands: guarded low and long and thrust along its haft.
+	static bool IsPoleWeapon(const class AAedirItemActor* Item);
+	// The way across its haft an axe's or a halberd's bit points, in the item's own frame: the side of the head that reaches
+	// further out from the haft. Zero for a blade with two edges or none.
+	static FVector GetBitAxisLocal(const class AAedirItemActor* Item);
+	// Where an item's drawn model ends along its length, in the world: the butt (or pommel) and the head (or point).
+	static bool GetItemEnds(const class AAedirItemActor* Item, FVector& OutButt, FVector& OutHead);
+	// How far a polearm is thrust out now (0..1), and how much of its low guard is held.
+	float GetPoleThrust() const { return PoleThrust; }
+	float GetPoleGuard() const { return PoleGuardShare; }
 
 	// The button for an arm went down or up. An arm holding something other than a one-handed blade is left to the rest of
 	// the game.
@@ -991,6 +1494,9 @@ public:
 	// A blade stuck in something fixed, and how hard the arm strains on it now (0..1).
 	bool IsBladeCaught() const { return bCaught; }
 	float GetCaughtTension() const { return bCaught ? CaughtTension : 0.f; }
+	// How far the wrist on a blade caught in wood is held as it was when it bit: all of it while caught, going to none over
+	// BladeCaughtWristEaseSeconds once let go.
+	float GetCaughtWristHold(int32 Slot) const;
 	int32 GetCaughtSlot() const { return CaughtSlot; }
 
 	// The mouse moved while a button is held (mouse axis units, up positive).
@@ -1002,6 +1508,18 @@ public:
 	bool NeedsBothHands() const;
 	bool IsTwoHand() const { return bTwoHand; }
 	void SetTwoHand(bool bInTwoHand);
+	// The guard key held down (true) or let go: a weapon is kept in guard once it has been held longer than AfterSeconds.
+	void SetGuardHold(bool bHold, float AfterSeconds);
+	// The blade lies on another (a parry, a bind): for this long the mouse can lead the arms by no more than
+	// BladeBindAimLeadShare, so the blade presses on the other as hard as the arm pushes instead of running on past it.
+	void HoldBladeOn(EAedirHand Hand, float Seconds);
+	// A blade that cut to the bone without the blow to go through bites into it BiteCm deep at At, the way out of the bite
+	// WayOut, and stays there held by the bone (BoneBiteHoldNewtonsMinMax) until it is pulled or turned free, the hand
+	// wrenched off it, or the stance let go. False if it could not be tied there.
+	bool LodgeBladeInBody(EAedirHand Hand, class USkeletalMeshComponent* Body, FName Bone, const FVector& At, const FVector& WayOut, float BiteCm);
+	// The body a blade in this hand is bitten into now, if any.
+	const AActor* GetLodgedInBody() const { return bCaught && CaughtBody.IsValid() ? CaughtBody->GetOwner() : nullptr; }
+	bool IsGuardHeld() const { return GuardHoldLimit < 0.999f; }
 	void SetOffHandOut(bool bOut) { bOffHandOut = bOut; }
 	// How far the left hand is on the grip of the blade in the right hand (0..1).
 	float GetGripAlpha() const { return bTwoHandPaused ? 0.f : GripAlpha; }
@@ -1015,8 +1533,22 @@ public:
 	FVector GetBladeLean(EAedirHand Hand) const { return BladeLean[Index(Hand)]; }
 	// Which way (world) the wrist brings a blade's point round to while it looks ahead.
 	FVector GetBladeAimWay(EAedirHand Hand) const { return BladeAimWay[Index(Hand)]; }
+	// How far (0 to 1) the blade in this hand is cutting in one flat turn.
+	float GetBladeFlat(EAedirHand Hand) const { return BladeFlat[Index(Hand)]; }
 	// How the held blade's middle goes across it, against the body's own going (world, cm/s).
 	FVector GetBladeGoing(EAedirHand Hand) const { return BladeGoing[Index(Hand)]; }
+	// The blade's own spring for an arm this frame: how fast it pulls the blade round (Hz, 0 for none), how it is damped,
+	// and the most it can turn it by (radians a second a second), from the mouse's speed, the weapon and the arm.
+	float GetBladeSpringHz(EAedirHand Hand) const { return BladeSpringHzNow[Index(Hand)]; }
+	float GetBladeSpringDamping() const { return BladeSpringDamping; }
+	float GetBladeSpringMostAccel(EAedirHand Hand) const { return BladeSpringMostAccelNow[Index(Hand)]; }
+	float GetBladeSpringMostTipCmPerSec() const { return BladeSpringMostTipCmPerSec; }
+	// How far (0..1) a hand is held shut as the empty one not in use in the fight stance.
+	float GetEmptyHandFist(int32 Slot) const { return EmptyHandFist[Slot & 1]; }
+	// How fast the mouse goes now, in widths of its field a second.
+	float GetMouseFieldSpeed() const { return MouseFieldSpeed; }
+	// How hard this body's arm can turn a held blade against another (N m), by Strength and breath, for a bind.
+	float GetBladePress(EAedirHand Hand) const { return BladePressNow[Index(Hand)]; }
 
 	// Where the pose puts each arm this frame: the fist and the elbow in the world, and how far the arm is in the guard (0..1).
 	bool GetArm(EAedirHand Hand, FVector& OutFistWorld, FVector& OutElbowWorld, float& OutAlpha) const;
@@ -1051,6 +1583,7 @@ public:
 	// How far ahead of the chest the wrist got since this was last asked, in cm along the body's facing.
 	float TakePeakAhead(EAedirHand Hand) { const float Peak = PeakAhead[Index(Hand)]; PeakAhead[Index(Hand)] = 0.f; return Peak; }
 	// For pictures: holds the mouse and the punch where they are put (bFrozen), until let go.
+	bool IsDevFrozen() const { return bDevFrozen; }
 	void DevSetPose(const FVector2D& InAim, float InPunch, bool bFrozen) { Aim = InAim; MouseAim = InAim; AimSpeed = FVector2D::ZeroVector; Punch = InPunch; bDevFrozen = bFrozen; }
 
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
@@ -1077,10 +1610,30 @@ private:
 	float BladeTrimUp[2] = { 0.f, 0.f };
 	// A broken (or lost) arm does not come up at all.
 	bool bArmUseless[2] = { false, false };
+	// A hand broken anywhere (or lost) holds nothing: no second hand on the grip, as the grip joint itself is not made then.
+	bool bHandUseless[2] = { false, false };
 	bool HeldNow(int32 Slot) const { return bHeld[Slot] && FlinchLeft[Slot] <= 0.f && !bOnGround[Slot] && !bArmUseless[Slot]; }
 	float Alpha[2] = { 0.f, 0.f };
 	float CalmLeft = 0.f;
 	FVector LastFistFromChest[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	// The real and the posed chest followed slowly, in the body's own frame, and whether they have been read yet.
+	FVector ChestLiveSlow = FVector::ZeroVector;
+	FVector ChestPosedSlow = FVector::ZeroVector;
+	bool bChestSlowKnown = false;
+	// How far round the fists are held off the body's frame (degrees about the upright), and the body's yaw last frame.
+	float ViewHoldYaw = 0.f;
+	float ViewHoldBodyYawWas = 0.f;
+	bool bViewHoldKnown = false;
+	// How far the fists are carried on off their aim by the body's change of going (world, cm), how fast that changes, and
+	// the body's going last frame.
+	FVector MomentumCarry = FVector::ZeroVector;
+	FVector MomentumCarryRate = FVector::ZeroVector;
+	FVector MomentumBodyWas = FVector::ZeroVector;
+	bool bMomentumKnown = false;
+	// Where the fists were last placed round (the steadied chest), for the hand-move log.
+	FVector FistChestWas = FVector::ZeroVector;
+	float BladePunchEased = 0.f;
+	float BladePunchEasedRate = 0.f;
 	FVector LastElbowFromChest[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	bool bLastShown[2] = { false, false };
 	// How far each arm is the fists' to pose: up, or carried in both hands.
@@ -1089,9 +1642,20 @@ private:
 	FVector KnockOff[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	float KnockOffLeft[2] = { 0.f, 0.f };
 	FVector ElbowWorld[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	// How near each arm is sent to the end of where it can go, by the mouse's field (0 inside, 1 at its edge).
+	float ReachEnd[2] = { 0.f, 0.f };
+	// How near the edge of its field the mouse was the frame before, for how fast it comes at it.
+	float FieldEdgeWas[2] = { 0.f, 0.f };
 	FVector2D Aim = FVector2D::ZeroVector;
 	// Where the mouse has put the arms to go, and how fast they are on their way there.
 	FVector2D MouseAim = FVector2D::ZeroVector;
+	// The guard key: whether it is down, for how long, after how long it keeps the guard, and how far out the aim may go now.
+	bool bGuardHoldDown = false;
+	float GuardHoldFor = 0.f;
+	float GuardHoldAfter = 0.f;
+	float GuardHoldLimit = 1.f;
+	// How much longer the blade is held to pressing on another.
+	float BladeBindLeft = 0.f;
 	FVector2D AimSpeed = FVector2D::ZeroVector;
 	FVector2D PendingMouse = FVector2D::ZeroVector;
 	// Mouse movement not yet let through the easing.
@@ -1116,44 +1680,96 @@ private:
 	// For aedir.SwingLog: where each held blade's point was last frame, against the body.
 	FVector SwingTipWas[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	void MeasureBladeGoing(float DeltaTime);
+	void LogHandMove(float DeltaTime);
+	// For aedir.BladeMeetLog: how the player's blade lies against every other blade in a hand, each frame.
+	void LogBladeMeet(float DeltaTime);
+	// The side of the other blade the player's lay on the frame before, and how long they have been touching.
+	TMap<TWeakObjectPtr<const class AAedirItemActor>, float> BladeMeetSideWas;
+	TMap<TWeakObjectPtr<const class AAedirItemActor>, float> BladeMeetTouchFor;
+	// Each hand's turn on what it holds the frame before, for the log.
+	FQuat HandOnItemWas[2] = { FQuat::Identity, FQuat::Identity };
 	// How deep the held blade lies in something fixed that stops it (cm), the way out of it, and what it is.
 	float MeasureBladeInFixed(const AAedirItemActor* Item, FVector& OutWayOut, UPrimitiveComponent*& OutThing) const;
-	// A blade stuck in something fixed: held where it bit (the arms' aim then), the way back out (aim), how deep it bit (cm),
-	// the effort spent pulling it out so far, the strain now (0..1) and how long it has been forced on the wrong way.
+	// A blade stuck in something fixed: where on it it bit (cm up from the grip), the place in the world the wood holds it
+	// at and the blade's turn then, the way out of the wood, how deep it bit (cm), how hard the wood holds it (N) and how
+	// long it has been found out of it.
 	bool bCaught = false;
 	int32 CaughtSlot = 1;
-	FVector2D CaughtAim = FVector2D::ZeroVector;
-	FVector2D CaughtOut = FVector2D::ZeroVector;
+	float CaughtAlongCm = 0.f;
+	FVector CaughtAnchor = FVector::ZeroVector;
+	FQuat CaughtTurn = FQuat::Identity;
+	FVector CaughtNormal = FVector::ZeroVector;
 	float CaughtBiteCm = 0.f;
-	float CaughtEffort = 0.f;
-	float CaughtTension = 0.f;
-	float CaughtPull = 0.f;
-	float CaughtDropFor = 0.f;
+	float CaughtHoldNewtons = 0.f;
 	int32 CaughtClearFrames = 0;
 	TWeakObjectPtr<const UPrimitiveComponent> CaughtThing;
-	// Where the hand holding it is kept in the world: where it was as it bit, that much further in, and where that was.
-	FVector CaughtHandWorld = FVector::ZeroVector;
-	FVector CaughtNormal = FVector::ZeroVector;
-	FVector CaughtHandStart = FVector::ZeroVector;
+	// How hard the wood pulls on the blade now (N) against how hard it can (0..1), how far the blade has been drawn out of
+	// the bite and shifted and turned from it (cm, cm, degrees), the most of the pull, and how long the hand has been pulled
+	// past its grip.
+	float CaughtTension = 0.f;
+	float CaughtPullNewtons = 0.f;
+	float CaughtOutCm = 0.f;
+	float CaughtShiftCm = 0.f;
+	float CaughtTurnDegrees = 0.f;
+	float CaughtPullMost = 0.f;
+	float CaughtGripFor = 0.f;
+	// How long the blade has been caught (s).
+	float CaughtFor = 0.f;
+	// How long since a caught blade was let go (s), for the wrist that held it.
+	float CaughtLetGoAge = 1000.f;
 	// The blade that bit, passing the world until it is clear of the wood, and how long it has been coming clear.
 	TWeakObjectPtr<AAedirItemActor> CaughtItem;
-	// What joins the hand on a caught blade to the world while the wood holds it.
+	// Bitten into a body's bone rather than fixed wood: the body and the bone, and where it holds the blade, the way out and
+	// the blade's turn, all in the bone's own frame; whether the blade coming clear came out of a body.
+	TWeakObjectPtr<class USkeletalMeshComponent> CaughtBody;
+	// How long a body dragging the lodged blade away has outpulled the hand.
+	float CaughtWrenchFor = 0.f;
+	FName CaughtBone;
+	FVector CaughtAnchorLocal = FVector::ZeroVector;
+	FVector CaughtNormalLocal = FVector::ZeroVector;
+	FQuat CaughtTurnLocal = FQuat::Identity;
+	bool bClearingFromBody = false;
+	// The wood's hold on the blade: joins the hand holding it to the world where it bit, as a spring of bounded strength.
 	UPROPERTY(Transient)
 	TObjectPtr<class UPhysicsConstraintComponent> CaughtJoint;
 	float ClearingFor = 0.f;
 	// A blade checked by a bone: the arms are held where they were for this long more.
 	float BladeHoldLeft = 0.f;
 	FVector2D BladeHoldAim = FVector2D::ZeroVector;
+	// A blade pressed on something fixed: how far it is held so (0 to 1), how long it still counts as touching, where the arms
+	// were as it stopped and the way into the thing, both in the mouse's field.
+	float BladePress = 0.f;
+	float BladePressLeft = 0.f;
+	FVector2D BladePressAim = FVector2D::ZeroVector;
+	FVector2D BladePressWay = FVector2D(1.0, 0.0);
+	FVector2D PressKeep(const FVector2D& Wanted) const;
+	void HoldPress(int32 Slot, const class AAedirItemActor* Item, float DeltaTime);
 	// Meets and catches on fixed things, and holds or lets go of a blade caught in one; the hand and trunk shown straining.
 	void UpdateBladeOnFixed(float DeltaTime);
+	// The blade spring's rate and strength for each arm from the mouse's speed, the weapon and the arm (BladeSpring...).
+	void UpdateBladeSpring(float DeltaTime);
+	// The mouse's speed this frame before smoothing, and smoothed, in widths of its field a second.
+	float MouseFieldSpeedRaw = 0.f;
+	float MouseFieldSpeed = 0.f;
+	float BladeSpringHzNow[2] = { 0.f, 0.f };
+	float BladeSpringMostAccelNow[2] = { 0.f, 0.f };
+	float BladePressNow[2] = { 0.f, 0.f };
 	void MeetFixed(int32 Slot, const AAedirItemActor* Item, const FHitResult& Hit, float AlongCm, const FVector& Came);
 	void HoldArmInFixed(int32 Slot, float Share) const;
-	bool PinBladeInFixed(int32 Slot, const AAedirItemActor* Item, float AlongCm, const FVector& At, const FVector& Sink);
+	bool BiteBladeInFixed(int32 Slot, const AAedirItemActor* Item, float AlongCm, const FVector& At, const FVector& Sink, const FVector& Normal, float Deep, class USkeletalMeshComponent* IntoBody = nullptr, FName IntoBone = NAME_None);
 	void LetGoCaught(const TCHAR* Why);
 	void StartShudder(float Joules, const FVector& Way);
 	// The arms' aim the blade shown now was posed from, and the one before it; where three places along each blade were then.
 	FVector2D AimShown[2] = { FVector2D::ZeroVector, FVector2D::ZeroVector };
-	FVector BladePointsWas[2][3];
+	FVector BladePointsWas[2][4];
+	// How fast each of those places went the frame before (cm/s, against the world): what struck is stopped at the surface
+	// by the bodies' own collision within the frame it meets it, so it came in as fast as it went then.
+	FVector BladePointsGoingWas[2][4];
+	// Where on the blade, off its line, the place that meets something lies (item frame): an axe's bit stands out from the haft.
+	FVector MeetOffLine = FVector::ZeroVector;
+	FVector CaughtOffLine = FVector::ZeroVector;
+	// The middle of an axe's bit in the item's own frame, or zero for a blade without one.
+	FVector GetBitEdgeLocal(const class AAedirItemActor* Item) const;
 	bool bBladePointsKnown[2] = { false, false };
 	// A shudder going through the blade after it was stopped hard: how long it has left, how big it was and across which way.
 	float ShudderLeft = 0.f;
@@ -1162,9 +1778,12 @@ private:
 	bool bArmed[2] = { false, false };
 	float BladeAhead[2] = { 0.f, 0.f };
 	float BladeAim[2] = { 0.f, 0.f };
+	// How far each was raised, going back to nothing over BladeCarryRaisedSeconds.
+	float BladeRaisedLately[2] = { 0.f, 0.f };
 	float BladeWristUp[2] = { 0.f, 0.f };
 	FVector BladeLean[2] = { FVector::UpVector, FVector::UpVector };
 	FVector BladeAimWay[2] = { FVector::ForwardVector, FVector::ForwardVector };
+	float BladeFlat[2] = { 0.f, 0.f };
 	bool bTwoHand = false;
 	bool bOffHandOut = false;
 	float GripAlpha = 0.f;
@@ -1180,6 +1799,25 @@ private:
 	bool bPunchRising = false;
 	float PunchArrivedLeft = 0.f;
 	FVector2D PeakAim = FVector2D::ZeroVector;
+	// A polearm's thrust: how far out, how far it is wanted, how long it is held out yet; and how much of its guard is held.
+	float PoleThrust = 0.f;
+	float PoleThrustWanted = 0.f;
+	float PoleThrustHoldLeft = 0.f;
+	// The thrust could go no further out last frame (out of breath): it is held where it got to and drawn back as if there.
+	bool bPoleThrustStalled = false;
+	// The weapon each hand held when its spring was last told of, so a new one is told once.
+	TWeakObjectPtr<const class AAedirItemActor> BladeSpringToldItem[2];
+	// Whether the spring was on when each hand's weapon was last told of, so turning it on or off tells it again.
+	bool bBladeSpringTold[2] = { false, false };
+	// How far each hand is held shut as the empty one not in use in the fight stance (EmptyHandFistSeconds).
+	float EmptyHandFist[2] = { 0.f, 0.f };
+	// The pitch the blade hangs at in both hands at ease, eased as the ground under its point changes (none yet: -1000).
+	float TwoHandRestPitchNow = -1000.f;
+	float PoleGuardShare = 0.f;
+	// How far the polearm's guard pose is tipped down (degrees) for the haft to lie as asked.
+	float PoleTrimDown = 0.f;
+	// And how far its right hand is asked off its guard place, in the body's own frame (cm).
+	FVector PoleHandTrim = FVector::ZeroVector;
 	bool bDevFrozen = false;
 	float HipDrop = 0.f;
 };

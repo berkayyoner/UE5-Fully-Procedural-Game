@@ -9,14 +9,15 @@
 struct FHitResult;
 
 // What a blow or a knock lands on, as far as the dust it throws goes: dry ground or a thing gives the most, a body less,
-// wood less again, stone only a little.
+// wood less again, stone only a little, metal (an anvil, an iron fitting) hardly any.
 UENUM(BlueprintType)
 enum class EAedirDustGround : uint8
 {
 	Dry,
 	Body,
 	Wood,
-	Stone
+	Stone,
+	Metal
 };
 
 // How a puff looks: how long it lasts, how many specks, how big they start and grow to (cm), how fast they are thrown
@@ -25,6 +26,12 @@ USTRUCT(BlueprintType)
 struct FAedirDustLook
 {
 	GENERATED_BODY()
+
+	FAedirDustLook() = default;
+	FAedirDustLook(float InLife, int32 InSpecks, float InStart, float InEnd, float InThrow, float InDrag, float InOpacity, const FLinearColor& InColor)
+		: LifeSeconds(InLife), Specks(InSpecks), StartSizeCm(InStart), EndSizeCm(InEnd), ThrowSpeed(InThrow), Drag(InDrag), Opacity(InOpacity), Color(InColor)
+	{
+	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Dust", meta=(ClampMin="0.05", Units="s"))
 	float LifeSeconds = 0.6f;
@@ -83,6 +90,10 @@ public:
 	// Logs every puff thrown or held back, and why (aedir.DustLog).
 	static bool IsLogging();
 
+	// How a puff knocked off a fixed thing by a body's blow looks for what it is: dry earth, wood (bark), stone (grit);
+	// metal and anything else as a blow's puff.
+	static const FAedirDustLook& LookOf(EAedirDustGround Ground);
+
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
@@ -107,7 +118,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Dust", meta=(ClampMin="0", Units="s"))
 	float SourceCooldownSeconds = 0.12f;
 
-	// The share of a blow's energy that comes off as dust from a body, from wood and from stone; dry ground or any other
+	// The share of a blow's energy that comes off as dust from a body, from wood, stone and metal; dry ground or any other
 	// thing gives all of it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Dust", meta=(ClampMin="0", ClampMax="1"))
 	float BodyDustShare = 0.5f;
@@ -118,8 +129,24 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Dust", meta=(ClampMin="0", ClampMax="1"))
 	float StoneDustShare = 0.25f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Dust", meta=(ClampMin="0", ClampMax="1"))
+	float MetalDustShare = 0.1f;
+
+	// The puff a fist, a head or a foot knocks off a fixed thing, by what it is: a brown cloud of dry earth off the ground,
+	// fine dark bark dust off a tree's trunk, a quick pale grit off stone.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Dust")
+	FAedirDustLook EarthLook = FAedirDustLook(0.9f, 10, 6.f, 34.f, 170.f, 4.5f, 0.5f, FLinearColor(0.36f, 0.29f, 0.2f));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Dust")
+	FAedirDustLook WoodLook = FAedirDustLook(0.75f, 9, 4.f, 24.f, 160.f, 5.f, 0.5f, FLinearColor(0.3f, 0.22f, 0.14f));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Dust")
+	FAedirDustLook StoneLook = FAedirDustLook(0.55f, 8, 3.f, 18.f, 220.f, 6.f, 0.45f, FLinearColor(0.55f, 0.54f, 0.5f));
+
 private:
 	void Begin(const FVector& Normal, float Strength);
+	// Done: its specks taken away and the puff put by, hidden and still, for the next one thrown in its world.
+	void Finish();
 
 	UPROPERTY(Transient)
 	TObjectPtr<class UInstancedStaticMeshComponent> Puffs;
@@ -146,5 +173,12 @@ public:
 	int32 LivePuffs = 0;
 	int32 PuffsThrown = 0;
 	int32 PuffsHeldBack = 0;
+	// Bits of bark, grit or earth knocked off fixed things, flying or lying, now.
+	int32 LiveBits = 0;
 	TMap<FObjectKey, double> LastPuffTime;
+
+	// Puffs done and put by, thrown again from here before a new one is made: a step or a blow then costs no actor made
+	// and none left behind for the garbage collector.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<AAedirDustPuff>> SparePuffs;
 };

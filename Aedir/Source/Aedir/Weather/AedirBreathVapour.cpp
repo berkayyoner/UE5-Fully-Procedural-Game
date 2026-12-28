@@ -367,7 +367,7 @@ void AAedirBreathVapour::StepWisps(float DeltaSeconds, const FVector& Eye)
 	if (bAnyLive || bWasLive)
 	{
 		Wisps->SetVisibility(bAnyLive);
-		Wisps->BatchUpdateInstancesTransforms(0, Now, true, true, true);
+		Wisps->BatchUpdateInstancesTransforms(0, Now, true, false, true);
 	}
 	bWasLive = bAnyLive;
 }

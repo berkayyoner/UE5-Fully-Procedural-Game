@@ -45,7 +45,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Aedir|Menu")
 	void OpenMap();
 
-	void OpenDialogue(AAedirNpc* Npc);
+	// The talk with that person, or only the orders to give a follower. The world runs on meanwhile.
+	void OpenDialogue(AAedirNpc* Npc, bool bOrdersOnly = false);
+	// Ends a talk that cannot go on.
+	void UpdateDialogue();
 	void OpenMainMenu();
 	void CloseMainMenu();
 	void ChooseMainMenuRow(const FString& Name);
@@ -64,9 +67,13 @@ public:
 	UFUNCTION(BlueprintPure, Category="Aedir|Menu")
 	bool IsCharacterCreationOpen() const;
 
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
 private:
+	// The title screen lives on the local player, which outlives a level change: it is taken down before any new map loads.
+	void HandlePreLoadMap(const FString& MapName);
+	FDelegateHandle PreLoadMapHandle;
 	// Closes every menu and returns the controller when a new one may open.
 	APlayerController* PrepareToOpen();
 	void BeginUIMode(APlayerController* PlayerController, const TSharedRef<SWidget>& FocusWidget, bool bPause = true);
@@ -95,11 +102,7 @@ private:
 	TSharedPtr<SAedirCharacterCreation> CreationWidget;
 	bool bPausedByMenu = false;
 
-	// While two talk the rest of the world holds still, as in Skyrim; the speaker keeps moving.
-	void FreezeWorldFor(const AActor* Speaker, const AActor* Listener);
-	void ThawWorld();
+	// The one talked to, and the camera on their face.
 	TWeakObjectPtr<AAedirNpc> DialogueNpc;
 	TWeakObjectPtr<class ACameraActor> DialogueCamera;
-	TArray<TWeakObjectPtr<AActor>> FrozenActors;
-	TArray<TWeakObjectPtr<UActorComponent>> FrozenComponents;
 };

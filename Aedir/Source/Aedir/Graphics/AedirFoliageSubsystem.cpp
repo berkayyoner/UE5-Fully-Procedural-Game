@@ -9,6 +9,7 @@
 #include "DynamicWindParameters.h"
 #include "DynamicWindSubsystem.h"
 #include "Engine/SkeletalMesh.h"
+#include "Graphics/AedirTrunkFit.h"
 #include "Creature/AedirCreature.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -27,6 +28,11 @@ namespace
 	const TCHAR* const FoliageMeshRoot = TEXT("/Game/PN_OpenWorldFoliage/Meshes/");
 	constexpr float FoliageCullFromCm = 5000.f;
 	constexpr float FoliageCullToCm = 7500.f;
+	TAutoConsoleVariable<int32> CVarAedirTrunkFit(TEXT("aedir.TrunkFit"), 1, TEXT("Tree trunks stop things where their bark is drawn (1), or on the plain round trunk planted with them (0); read as the meadow is taken up."));
+	TAutoConsoleVariable<int32> CVarAedirGrassWholeRebuild(TEXT("aedir.Grass.WholeRebuild"), 0, TEXT("For measuring: a bent blade sends its whole patch to the renderer again (1), or only itself (0)."));
+	TAutoConsoleVariable<int32> CVarAedirGrassBladeGrid(TEXT("aedir.Grass.BladeGrid"), 1, TEXT("For measuring: the blades under a foot are looked up among those planted near it (1), among every blade of the patch as the engine does (0), or both, logging any difference (2)."));
+	// The side of a square of ground in a patch's blade grid.
+	constexpr float FoliageBladeCellCm = 200.f;
 	TAutoConsoleVariable<int32> CVarAedirGrassShadows(TEXT("aedir.Grass.Shadows"), 2, TEXT("Grass shadows: 0 off, 1 contact only, 2 cached, 3 swaying with the wind."));
 	TAutoConsoleVariable<int32> CVarAedirGrassDistance(TEXT("aedir.Grass.Distance"), 2, TEXT("How far grass is drawn: 0 short, 1 medium, 2 far, 3 the whole meadow."));
 	constexpr float FoliageSkipAboveCm = 160.f;
@@ -128,6 +134,38 @@ int32 UAedirFoliageSubsystem::GetInstanceCount() const
 }
 
 const FName UAedirFoliageSubsystem::MeadowTag(TEXT("AedirMeadow"));
+const FName UAedirFoliageSubsystem::TrunkTag(TEXT("AedirTrunk"));
+
+bool UAedirFoliageSubsystem::FitTrunk(const UInstancedSkinnedMeshComponent* Trees, const FTransform& Placed)
+{
+	const USkeletalMesh* Model = Trees ? Cast<USkeletalMesh>(Trees->GetSkinnedAsset()) : nullptr;
+	const TArray<FAedirTrunkRing>* Rings = CVarAedirTrunkFit.GetValueOnGameThread() != 0 ? FAedirTrunkFit::FindRings(Model) : nullptr;
+	if (!Rings || Rings->Num() < 2 || !MeadowActor)
+	{
+		return false;
+	}
+	const float Scale = static_cast<float>(Placed.GetScale3D().Z);
+	for (int32 Index = 0; Index + 1 < Rings->Num(); ++Index)
+	{
+		const FAedirTrunkRing& Low = (*Rings)[Index];
+		const FAedirTrunkRing& High = (*Rings)[Index + 1];
+		const FVector From = Placed.TransformPosition(FVector(Low.Middle.X, Low.Middle.Y, Low.Height));
+		const FVector To = Placed.TransformPosition(FVector(High.Middle.X, High.Middle.Y, High.Height));
+		const float Radius = (Low.Radius + High.Radius) * 0.5f * Scale;
+		if (Radius <= 0.5f)
+		{
+			break;
+		}
+		// From one ring's middle to the next's, its round ends reaching into the pieces either side.
+		UCapsuleComponent* Piece = NewObject<UCapsuleComponent>(MeadowActor);
+		Piece->InitCapsuleSize(Radius, static_cast<float>(FVector::Dist(From, To)) * 0.5f + Radius);
+		Piece->SetCollisionProfileName(TEXT("BlockAll"));
+		Piece->ComponentTags.Add(TrunkTag);
+		Piece->SetWorldLocationAndRotation((From + To) * 0.5, FRotationMatrix::MakeFromZ((To - From).GetSafeNormal()).Rotator());
+		AddToMeadow(Piece);
+	}
+	return true;
+}
 
 void UAedirFoliageSubsystem::EnsureMeadowActor()
 {
@@ -234,13 +272,36 @@ void UAedirFoliageSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		ReplantWithScannedGrass(*It);
 		TArray<UInstancedSkinnedMeshComponent*> Trees;
 		It->GetComponents(Trees);
+		TArray<UCapsuleComponent*> Trunks;
+		It->GetComponents(Trunks);
+		const double Start = FPlatformTime::Seconds();
+		int32 Fitted = 0;
 		for (UInstancedSkinnedMeshComponent* Tree : Trees)
 		{
 			Tree->SetTransformProvider(Cast<UTransformProviderData>(TreeWindData));
 			FoliageFaceTreesIntoWind(Tree);
 			TreeMeshes.AddUnique(Tree);
 			TreeCount += Tree->GetInstanceCount();
+			// The trunks saved with the level give way to ones fitted to the bark now, each where its tree stands.
+			for (int32 Index = 0; Index < Tree->GetInstanceCount(); ++Index)
+			{
+				FTransform Placed;
+				if (!Tree->GetInstanceTransform(Tree->GetInstanceId(Index), Placed, true) || !FitTrunk(Tree, Placed))
+				{
+					continue;
+				}
+				++Fitted;
+				for (UCapsuleComponent*& Old : Trunks)
+				{
+					if (Old && FVector::DistSquared2D(Old->GetComponentLocation(), Placed.GetLocation()) < FMath::Square(FoliageTrunkRadiusCm * 2.f))
+					{
+						Old->DestroyComponent();
+						Old = nullptr;
+					}
+				}
+			}
 		}
+		UE_CLOG(Fitted > 0, LogAedir, Log, TEXT("[Trunk] fitted the trunks of %d trees to their bark in %.1f ms"), Fitted, (FPlatformTime::Seconds() - Start) * 1000.0);
 		UE_LOG(LogAedir, Log, TEXT("Took up the saved meadow: %d grass patches, %d trees."), Patches.Num(), TreeCount);
 	}
 }
@@ -307,18 +368,109 @@ void UAedirFoliageSubsystem::PlantTrees(const FVector& Around, float InnerCm, fl
 		const float Yaw = Facing * (360.f / FoliageWindSlices) + Random.FRandRange(-FoliageTreeYawJitterDegrees, FoliageTreeYawJitterDegrees);
 		Trees->AddInstance(FTransform(FRotator(0.f, Yaw, 0.f), Ground, FVector(Scale)), FoliageWindSliceForYaw(Yaw), true);
 
-		// The trunk stops whoever walks into it. The branches give way.
-		UCapsuleComponent* Trunk = NewObject<UCapsuleComponent>(MeadowActor);
-		Trunk->InitCapsuleSize(FoliageTrunkRadiusCm * Scale, FoliageTrunkHalfCm);
-		Trunk->SetCollisionProfileName(TEXT("BlockAll"));
-		Trunk->SetWorldLocation(Ground + FVector(0.f, 0.f, FoliageTrunkHalfCm));
-		AddToMeadow(Trunk);
+		// The trunk stops whoever walks into it, where its bark is; a plain round one where that cannot be read. The branches give way.
+		if (!FitTrunk(Trees, FTransform(FRotator(0.f, Yaw, 0.f), Ground, FVector(Scale))))
+		{
+			UCapsuleComponent* Trunk = NewObject<UCapsuleComponent>(MeadowActor);
+			Trunk->InitCapsuleSize(FoliageTrunkRadiusCm * Scale, FoliageTrunkHalfCm);
+			Trunk->SetCollisionProfileName(TEXT("BlockAll"));
+			Trunk->SetWorldLocation(Ground + FVector(0.f, 0.f, FoliageTrunkHalfCm));
+			AddToMeadow(Trunk);
+		}
 		++TreeCount;
 	}
 	UE_LOG(LogAedir, Log, TEXT("Planted %d trees around %s, wind data %s"), TreeCount, *Around.ToCompactString(), *GetNameSafe(TreeWindData));
 }
 
-void UAedirFoliageSubsystem::PlantMeadow(const FVector& Around, float HalfSizeCm, float DensityPerSquareMeter, int32 RandomSeed)
+int32 UAedirFoliageSubsystem::PlantTreesAt(const TArray<FTransform>& Places)
+{
+	UWorld* World = GetWorld();
+	if (!World || Places.IsEmpty())
+	{
+		return 0;
+	}
+	TArray<USkeletalMesh*> Models;
+	for (const TCHAR* Variant : { TEXT("A"), TEXT("B"), TEXT("C"), TEXT("D") })
+	{
+		const FString Name = FString::Printf(TEXT("%s_%s"), FoliageTreeName, Variant);
+		if (USkeletalMesh* Model = LoadObject<USkeletalMesh>(nullptr, *FString::Printf(TEXT("%s%s.%s"), FoliageTreeRoot, *Name, *Name), nullptr, LOAD_NoWarn | LOAD_Quiet))
+		{
+			Models.Add(Model);
+		}
+	}
+	UStaticMesh* Post = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (Models.IsEmpty())
+	{
+		UE_LOG(LogAedir, Warning, TEXT("No tree models found under %s"), FoliageTreeRoot);
+		return 0;
+	}
+	EnsureMeadowActor();
+	EnsureTreeWindData();
+
+	// One drawn mesh per model, and one unseen mesh of round posts that stops whoever walks into a trunk.
+	TArray<UInstancedSkinnedMeshComponent*> ByModel;
+	for (USkeletalMesh* Model : Models)
+	{
+		UInstancedSkinnedMeshComponent* Trees = NewObject<UInstancedSkinnedMeshComponent>(MeadowActor);
+		Trees->SetSkinnedAsset(Model);
+		Trees->SetMobility(EComponentMobility::Movable);
+		Trees->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		if (World->IsGameWorld())
+		{
+			Trees->SetTransformProvider(Cast<UTransformProviderData>(TreeWindData));
+		}
+		AddToMeadow(Trees);
+		TreeMeshes.Add(Trees);
+		ByModel.Add(Trees);
+	}
+	UInstancedStaticMeshComponent* Posts = nullptr;
+	if (Post)
+	{
+		Posts = NewObject<UInstancedStaticMeshComponent>(MeadowActor);
+		Posts->SetStaticMesh(Post);
+		Posts->SetMobility(EComponentMobility::Movable);
+		Posts->SetCollisionProfileName(TEXT("BlockAll"));
+		Posts->SetHiddenInGame(true);
+		Posts->SetVisibility(false);
+		Posts->SetCastShadow(false);
+		Posts->ComponentTags.Add(TrunkTag);
+		AddToMeadow(Posts);
+	}
+	// The engine's cylinder is a metre across and a metre tall, standing on its middle.
+	const FVector PostScale(FoliageTrunkRadiusCm * 2.f / 100.f, FoliageTrunkRadiusCm * 2.f / 100.f, FoliageTrunkHalfCm * 2.f / 100.f);
+	FRandomStream Random(Places.Num() * 7919);
+	// Gathered per model and handed over at once: adding thousands one by one rebuilds the meshes' data each time.
+	TArray<TArray<FTransform>> Placed;
+	TArray<TArray<int32>> Facings;
+	Placed.SetNum(ByModel.Num());
+	Facings.SetNum(ByModel.Num());
+	TArray<FTransform> PostPlaces;
+	PostPlaces.Reserve(Places.Num());
+	for (const FTransform& Place : Places)
+	{
+		const float Scale = static_cast<float>(Place.GetScale3D().Z);
+		// Each tree faces one of the eight ways the wind is worked out for, so every tree bends the same way in the world.
+		const float Yaw = FoliageWindSliceForYaw(Place.Rotator().Yaw) * (360.f / FoliageWindSlices) + Random.FRandRange(-FoliageTreeYawJitterDegrees, FoliageTreeYawJitterDegrees);
+		const int32 Model = Random.RandHelper(ByModel.Num());
+		Placed[Model].Add(FTransform(FRotator(0.f, Yaw, 0.f), Place.GetLocation(), FVector(Scale)));
+		Facings[Model].Add(FoliageWindSliceForYaw(Yaw));
+		PostPlaces.Add(FTransform(FRotator::ZeroRotator, Place.GetLocation() + FVector(0.f, 0.f, FoliageTrunkHalfCm), PostScale * FVector(Scale, Scale, 1.f)));
+	}
+	for (int32 Model = 0; Model < ByModel.Num(); ++Model)
+	{
+		ByModel[Model]->AddInstances(Placed[Model], Facings[Model], false, true);
+	}
+	if (Posts)
+	{
+		Posts->AddInstances(PostPlaces, false, true, false);
+	}
+	const int32 Planted = Places.Num();
+	TreeCount += Planted;
+	UE_LOG(LogAedir, Log, TEXT("Planted %d trees at given places, wind data %s"), Planted, *GetNameSafe(TreeWindData));
+	return Planted;
+}
+
+void UAedirFoliageSubsystem::PlantMeadow(const FVector& Around, float HalfSizeCm, float DensityPerSquareMeter, int32 RandomSeed, float FlowerShare)
 {
 	UWorld* World = GetWorld();
 	if (!World)
@@ -426,7 +578,7 @@ void UAedirFoliageSubsystem::PlantMeadow(const FVector& Around, float HalfSizeCm
 			continue;
 		}
 
-		const bool bFlower = !Flowers.IsEmpty() && Random.FRand() < FoliageFlowerShare;
+		const bool bFlower = !Flowers.IsEmpty() && Random.FRand() < (FlowerShare < 0.f ? FoliageFlowerShare : FlowerShare);
 		const TArray<UStaticMesh*>& Pool = bFlower ? Flowers : Grasses;
 		UStaticMesh* Mesh = Pool[Random.RandHelper(Pool.Num())];
 		const FRotator Turn(0.f, Random.FRandRange(0.f, 360.f), 0.f);
@@ -446,9 +598,14 @@ bool UAedirFoliageSubsystem::IsGrassAt(const FVector& Point, float RadiusCm) con
 {
 	for (const TObjectPtr<UInstancedStaticMeshComponent>& Patch : Patches)
 	{
-		if (Patch && Patch->Bounds.GetSphere().IsInside(Point, RadiusCm) && !Patch->GetInstancesOverlappingSphere(Point, RadiusCm, false).IsEmpty())
+		if (Patch && Patch->Bounds.GetSphere().IsInside(Point, RadiusCm))
 		{
-			return true;
+			TArray<int32> Blades;
+			FindBladesInSphere(Patch, Point, RadiusCm, false, Blades);
+			if (!Blades.IsEmpty())
+			{
+				return true;
+			}
 		}
 	}
 	return false;
@@ -520,6 +677,7 @@ void UAedirFoliageSubsystem::ApplyGrassSettings()
 		Patch->ShadowCacheInvalidationBehavior = Shadows >= 3 ? EShadowCacheInvalidationBehavior::Auto : EShadowCacheInvalidationBehavior::Rigid;
 		Patch->SetWorldPositionOffsetDisableDistance(Shadows >= 3 ? 3000 : 2000);
 		Patch->SetCullDistances(CullFrom[DistanceIndex], CullTo[DistanceIndex]);
+		Patch->SetUseConservativeBounds(bGrassGrowingBounds);
 		Patch->MarkRenderStateDirty();
 	}
 	UE_LOG(LogAedir, Log, TEXT("[Grass] %d patches: shadows %d, distance %d"), Patches.Num(), Shadows, Distance);
@@ -632,7 +790,9 @@ void UAedirFoliageSubsystem::CrushUnderFeet()
 			}
 			for (UInstancedStaticMeshComponent* Patch : Patches)
 			{
-				for (const int32 Instance : Patch->GetInstancesOverlappingSphere(FVector(Foot.X, Foot.Y, Feet.Z), FoliageCrushRadiusCm, true))
+				TArray<int32> Blades;
+				FindBladesInSphere(Patch, FVector(Foot.X, Foot.Y, Feet.Z), FoliageCrushRadiusCm, true, Blades);
+				for (const int32 Instance : Blades)
 				{
 					const TPair<UInstancedStaticMeshComponent*, int32> Key(Patch, Instance);
 					if (!CrushedKeys.Contains(Key))
@@ -661,6 +821,78 @@ void UAedirFoliageSubsystem::CrushUnderFeet()
 	}
 }
 
+void UAedirFoliageSubsystem::FindBladesInSphere(UInstancedStaticMeshComponent* Patch, const FVector& Center, float Radius, bool bWorldSpace, TArray<int32>& OutBlades) const
+{
+	OutBlades.Reset();
+	const UStaticMesh* Mesh = Patch ? Patch->GetStaticMesh() : nullptr;
+	if (!Mesh)
+	{
+		return;
+	}
+	const int32 Mode = CVarAedirGrassBladeGrid.GetValueOnGameThread();
+	if (Mode == 0)
+	{
+		OutBlades = Patch->GetInstancesOverlappingSphere(Center, Radius, bWorldSpace);
+		return;
+	}
+	// The same test as UInstancedStaticMeshComponent::GetInstancesOverlappingSphere, which goes through every blade of the
+	// patch: some thousands, for each foot of each body ten times a second.
+	FSphere Sphere(Center, Radius);
+	if (bWorldSpace)
+	{
+		Sphere = Sphere.TransformBy(Patch->GetComponentTransform().Inverse());
+	}
+	const FSphere MeshSphere = Mesh->GetBounds().GetSphere();
+	const TArray<FInstancedStaticMeshInstanceData>& Data = Patch->PerInstanceSMData;
+	FBladeGrid& Grid = BladeGrids.FindOrAdd(TObjectKey<UInstancedStaticMeshComponent>(Patch));
+	if (Grid.Blades != Data.Num())
+	{
+		Grid.Blades = Data.Num();
+		Grid.Reach = 0.f;
+		Grid.Cells.Reset();
+		for (int32 Index = 0; Index < Data.Num(); ++Index)
+		{
+			// The model's sphere on a blade lies within its largest scale times (the sphere's radius and its middle's way
+			// from the root), however the blade is turned.
+			const FMatrix& Placed = Data[Index].Transform;
+			const double Scale = Placed.GetMaximumAxisScale();
+			Grid.Reach = FMath::Max(Grid.Reach, static_cast<float>((MeshSphere.W + MeshSphere.Center.Size()) * Scale));
+			const FVector Root = Placed.GetOrigin();
+			Grid.Cells.FindOrAdd(FIntPoint(FMath::FloorToInt32(Root.X / FoliageBladeCellCm), FMath::FloorToInt32(Root.Y / FoliageBladeCellCm))).Add(Index);
+		}
+	}
+	const double Range = Sphere.W + Grid.Reach;
+	const int32 MinX = FMath::FloorToInt32((Sphere.Center.X - Range) / FoliageBladeCellCm);
+	const int32 MaxX = FMath::FloorToInt32((Sphere.Center.X + Range) / FoliageBladeCellCm);
+	const int32 MinY = FMath::FloorToInt32((Sphere.Center.Y - Range) / FoliageBladeCellCm);
+	const int32 MaxY = FMath::FloorToInt32((Sphere.Center.Y + Range) / FoliageBladeCellCm);
+	for (int32 X = MinX; X <= MaxX; ++X)
+	{
+		for (int32 Y = MinY; Y <= MaxY; ++Y)
+		{
+			if (const TArray<int32>* Cell = Grid.Cells.Find(FIntPoint(X, Y)))
+			{
+				for (const int32 Index : *Cell)
+				{
+					if (Data.IsValidIndex(Index) && Sphere.Intersects(MeshSphere.TransformBy(Data[Index].Transform)))
+					{
+						OutBlades.Add(Index);
+					}
+				}
+			}
+		}
+	}
+	// In the patch's order, as the engine gives them.
+	OutBlades.Sort();
+	if (Mode == 2)
+	{
+		const TArray<int32> Engine = Patch->GetInstancesOverlappingSphere(Center, Radius, bWorldSpace);
+		UE_CLOG(Engine != OutBlades, LogAedir, Warning, TEXT("[Grass] %s: the blade grid found %d blades, the engine %d"), *Patch->GetName(), OutBlades.Num(), Engine.Num());
+		static int32 Compared = 0;
+		UE_CLOG(++Compared % 500 == 0, LogAedir, Display, TEXT("[Grass] blade grid compared with the engine %d times"), Compared);
+	}
+}
+
 void UAedirFoliageSubsystem::SetInstanceFlatness(FCrushed& Entry)
 {
 	if (UInstancedStaticMeshComponent* Patch = Entry.Mesh.Get())
@@ -668,7 +900,9 @@ void UAedirFoliageSubsystem::SetInstanceFlatness(FCrushed& Entry)
 		FTransform Now;
 		Patch->GetInstanceTransform(Entry.Instance, Now, true);
 		Now.SetRotation(FQuat(Entry.TipAxis, FMath::DegreesToRadians(FoliageTipDegrees * Entry.Share)) * Entry.StandingRotation);
-		Patch->UpdateInstanceTransform(Entry.Instance, Now, true, true, true);
+		// The bent blade alone goes to the renderer; marking the render state dirty would build the whole patch (thousands of
+		// blades) again in every frame a blade bends or rises.
+		Patch->UpdateInstanceTransform(Entry.Instance, Now, true, CVarAedirGrassWholeRebuild.GetValueOnGameThread() != 0, true);
 	}
 }
 
@@ -768,4 +1002,42 @@ void UAedirFoliageSubsystem::ReplantWithScannedGrass(AActor* Meadow)
 		Patch->DestroyComponent();
 	}
 	UE_CLOG(Replanted > 0, LogAedir, Log, TEXT("Replanted the meadow with %d clumps of scanned grass."), Replanted);
+}
+
+int32 UAedirFoliageSubsystem::ClearGrassWhere(TFunctionRef<float(const FVector2D&)> Share, int32 RandomSeed)
+{
+	FRandomStream Random(RandomSeed);
+	int32 Cleared = 0;
+	for (UInstancedStaticMeshComponent* Patch : Patches)
+	{
+		if (!Patch)
+		{
+			continue;
+		}
+		TArray<int32> Worn;
+		for (int32 Index = 0; Index < Patch->GetInstanceCount(); ++Index)
+		{
+			FTransform Where;
+			if (Patch->GetInstanceTransform(Index, Where, true) && Random.FRand() < Share(FVector2D(Where.GetLocation())))
+			{
+				Worn.Add(Index);
+			}
+		}
+		if (Worn.IsEmpty())
+		{
+			continue;
+		}
+		// The blades lying crushed keep their places by index: those of this patch are let go before the indices move.
+		for (int32 Entry = Crushed.Num() - 1; Entry >= 0; --Entry)
+		{
+			if (Crushed[Entry].Mesh.Get() == Patch)
+			{
+				CrushedKeys.Remove(TPair<UInstancedStaticMeshComponent*, int32>(Patch, Crushed[Entry].Instance));
+				Crushed.RemoveAtSwap(Entry);
+			}
+		}
+		Patch->RemoveInstances(Worn);
+		Cleared += Worn.Num();
+	}
+	return Cleared;
 }

@@ -130,6 +130,9 @@ AAedirCreature::AAedirCreature(const FObjectInitializer& ObjectInitializer)
 		MeshComponent->SetAnimInstanceClass(UAedirProceduralAnimInstance::StaticClass());
 		MeshComponent->bEnableUpdateRateOptimizations = false;
 		MeshComponent->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		// Nothing listens for the body's overlaps (the capsule's are kept), and finding them for every bone's body each
+		// time it moves cost about a millisecond a frame in a fight.
+		MeshComponent->SetGenerateOverlapEvents(false);
 	}
 	Face = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("Face"));
 	Face->SetupAttachment(GetMesh());
@@ -166,6 +169,13 @@ void AAedirCreature::UseManBody()
 			Face->SetLeaderPoseComponent(nullptr);
 			Face->SetAnimationMode(EAnimationMode::AnimationBlueprint);
 			Face->SetAnimInstanceClass(FaceAnim);
+			// It takes the body's bones once physics has moved them: taken before, it copied the animated pose, and the head
+			// stood upright where the pose had it while the struck or falling body bent and turned under it.
+			if (bFaceAfterPhysics)
+			{
+				Face->SetTickGroup(TG_PostPhysics);
+				Face->AddTickPrerequisiteComponent(GetMesh());
+			}
 		}
 		else
 		{
@@ -298,8 +308,20 @@ void AAedirCreature::UpdateBraies()
 	if (UMaterialInstanceDynamic* Look = Cast<UMaterialInstanceDynamic>(Braies->GetMaterial(0)))
 	{
 		Look->SetScalarParameterValue(TEXT("DebugLook"), static_cast<float>(CVarAedirLinenDebug.GetValueOnGameThread()));
+		// Under a shirt the linen is drawn nearer the eye only down the legs, below the crotch, so the seat never shows
+		// through the shirt hanging over it; the groin is under the shirt there anyway.
+		const bool bUnderShirt = Interaction->GetArmorAt(TEXT("spine_01"), GetMesh()->GetBoneLocation(TEXT("spine_01")), EAedirDamageType::Blunt).bCovered;
+		Look->SetScalarParameterValue(TEXT("NearerTopCm"), bUnderShirt ? BraiesNearerUnderShirtTopCm : BraiesNearerTopCm);
 	}
 	const bool bShown = CVarAedirBraies.GetValueOnGameThread() != 0 && !Interaction->GetArmorAt(TEXT("thigh_l"), GetMesh()->GetBoneLocation(TEXT("thigh_l")), EAedirDamageType::Blunt).bCovered;
+	// A shirt is drawn out over the trousers' waist only while trousers are worn under it.
+	for (AAedirItemActor* Worn : Interaction->GetWornItemsCopy())
+	{
+		if (AAedirCatalogItem* Garment = Cast<AAedirCatalogItem>(Worn))
+		{
+			Garment->SetLayeredOver(!bShown);
+		}
+	}
 	if (Braies->IsVisible() != bShown)
 	{
 		Braies->SetVisibility(bShown);
@@ -331,6 +353,7 @@ void AAedirCreature::ApplyBraiesLook()
 	Look->SetScalarParameterValue(TEXT("StainAmount"), BraiesStain);
 	Look->SetScalarParameterValue(TEXT("Fuzz"), BraiesFuzz);
 	Look->SetScalarParameterValue(TEXT("FrayAmount"), BraiesFray);
+	Look->SetScalarParameterValue(TEXT("NearerCm"), BraiesNearerCm);
 	Look->SetScalarParameterValue(TEXT("DebugLook"), static_cast<float>(CVarAedirLinenDebug.GetValueOnGameThread()));
 	for (int32 Slot = 0; Slot < FMath::Max(Braies->GetNumMaterials(), 1); ++Slot)
 	{
@@ -761,12 +784,47 @@ static TAutoConsoleVariable<int32> CVarAedirBodySizeScale(TEXT("aedir.BodySizeSc
 
 void AAedirCreature::ApplySizeScale(float NewSizeScale)
 {
+	ApplyStrengthShape();
 	if (CVarAedirBodySizeScale.GetValueOnGameThread() == 0)
 	{
 		SetActorScale3D(FVector::OneVector);
 		return;
 	}
 	SetActorScale3D(FVector(NewSizeScale * AppearanceHeight));
+}
+
+void AAedirCreature::ApplyStrengthShape()
+{
+	USkeletalMeshComponent* Body = GetMesh();
+	const USkeletalMesh* BodyMesh = Body ? Body->GetSkeletalMeshAsset() : nullptr;
+	const bool bHasMorph = BodyMesh && !StrengthMorphName.IsNone() && BodyMesh->FindMorphTarget(StrengthMorphName) != nullptr;
+	if (Stats)
+	{
+		Stats->bBulkFromShape = bHasMorph;
+	}
+	if (!bHasMorph)
+	{
+		return;
+	}
+	const float Share = Stats ? Stats->GetStrengthShare() : 0.f;
+	const float Weight = FMath::Clamp(Share + (AppearanceBulk - 1.f) * AppearanceBulkMorphShare, 0.f, 1.f);
+	Body->SetMorphTarget(StrengthMorphName, Weight, false);
+	if (Face && Face->GetSkeletalMeshAsset() && Face->GetSkeletalMeshAsset()->FindMorphTarget(StrengthMorphName))
+	{
+		Face->SetMorphTarget(StrengthMorphName, Weight, false);
+	}
+	// What is worn over the body (the braies, the garments of worn items) follows the body's pose but not its morph
+	// weights, so each piece carrying the morph is given the same weight.
+	TArray<USceneComponent*> Worn;
+	Body->GetChildrenComponents(true, Worn);
+	for (USceneComponent* Child : Worn)
+	{
+		USkeletalMeshComponent* Piece = Cast<USkeletalMeshComponent>(Child);
+		if (Piece && Piece != Face && Piece->GetSkeletalMeshAsset() && Piece->GetSkeletalMeshAsset()->FindMorphTarget(StrengthMorphName))
+		{
+			Piece->SetMorphTarget(StrengthMorphName, Weight, false);
+		}
+	}
 }
 
 void AAedirCreature::ApplyAppearance()

@@ -25,7 +25,7 @@ struct AEDIR_API FAedirEyeState
 };
 
 // The eyes, read from the wounds on the face: a cut or stab at an eye bleeds into it and reddens its half of the view; one
-// cut deep, stabbed or crushed blackens its half, after which the other eye's sight widens over the whole view but cannot
+// cut deep, stabbed or crushed blurs its half past seeing anything in it, after which the other eye's sight widens over the whole view but cannot
 // judge how far things are; both gone, the view is black, and after a while the body comes to sense itself and the ground
 // right round it, grey, and nothing further. Drawn by one post-process pass on the view of the one playing this body, under
 // the interface, which is drawn after it.
@@ -111,9 +111,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Eyes", meta=(ClampMin="0.02", Units="s"))
 	float ReadSeconds = 0.1f;
 
-	// One eye put out: its half stays black this long, then the other's sight widens over the whole view in WidenSeconds.
+	// One eye put out: its half stays blurred this long, then the other's sight widens over the whole view in WidenSeconds.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Eyes|Screen", meta=(ClampMin="0", Units="s"))
-	float HalfBlackSeconds = 1.5f;
+	float HalfBlurSeconds = 1.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Eyes|Screen", meta=(ClampMin="0.05", Units="s"))
 	float WidenSeconds = 2.5f;
@@ -147,9 +147,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Eyes|Screen", meta=(ClampMin="0.01", ClampMax="0.5"))
 	float RedSoftness = 0.22f;
 
-	// The black half's edge is this soft, a share of the screen's width.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Eyes|Screen", meta=(ClampMin="0.001", ClampMax="0.2"))
-	float BlackFeather = 0.03f;
+	// The lost eye's half is blurred over this far, a share of the screen's width: shapes melt into patches of colour and
+	// nothing in it can be made out.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Eyes|Screen", meta=(ClampMin="0", ClampMax="0.15"))
+	float LostBlurShare = 0.045f;
+
+	// The blurred half fades into the seeing one over this share of the screen's width, about the middle.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Eyes|Screen", meta=(ClampMin="0.01", ClampMax="1"))
+	float LostSeamShare = 0.35f;
 
 	// One eye's sight cannot judge distance: everything is seen twice, the two pictures apart by up to DoubleImageShare of
 	// the screen, the more the further a thing is from a distance that wanders round FocusDistanceCm at FocusDriftSpeed
@@ -193,12 +198,12 @@ private:
 
 	// The view's settings last set, and last logged.
 	float ShownRed[2] = { 0.f, 0.f };
-	float ShownBlack[2] = { 0.f, 0.f };
+	float ShownLost[2] = { 0.f, 0.f };
 	float ShownBreak = 0.f;
 	float ShownBlind = 0.f;
 	float ShownSelf = 0.f;
 	float LoggedRed[2] = { 0.f, 0.f };
-	float LoggedBlack[2] = { 0.f, 0.f };
+	float LoggedLost[2] = { 0.f, 0.f };
 	float LoggedBreak = 0.f;
 	float LoggedBlind = 0.f;
 	float LoggedSelf = 0.f;

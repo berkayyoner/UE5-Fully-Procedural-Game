@@ -40,6 +40,14 @@ public:
 	// Back to the title screen, saving a guest's character on the way.
 	void ReturnToMainMenu();
 
+	// The editor's Play starts in whichever level is open. The first world of a play session asks this once: true means it should
+	// make way for the title screen, as a launched game starts there. Automated and command-line runs, listen servers and
+	// "-AedirSkipMenu" go straight in; "-AedirTitleFirst" asks for the title screen outside the editor too.
+	bool ShouldOpenTitleScreenFirst(const UWorld* World);
+	// The title screen came up, so no later world of this session is sent back to it.
+	void MarkTitleScreenReached() { bTitleScreenChecked = true; }
+	void OpenTitleScreen();
+
 	UFUNCTION(BlueprintCallable, Category="Aedir|Session")
 	void LeaveGame(FName MenuMap);
 
@@ -66,4 +74,5 @@ private:
 	FDelegateHandle PostWorldInitHandle;
 	FTimerHandle PlayerCountTimerHandle;
 	int32 LastPlayerCount = -1;
+	bool bTitleScreenChecked = false;
 };

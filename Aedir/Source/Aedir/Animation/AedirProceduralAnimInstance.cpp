@@ -2,6 +2,7 @@
 #include "Aedir.h"
 
 #include "Items/AedirItemActor.h"
+#include "Physics/AedirBodyControlComponent.h"
 #include "Fists/AedirFistArms.h"
 
 #include "Animation/AnimNodeBase.h"
@@ -25,8 +26,6 @@ namespace
 	constexpr float AedirKneePoleDistance = 100.f;
 	// As the grip comes down below the shoulder, from the first to the second of these depths (cm), the left elbow goes over
 	// from the right elbow's mirror to hanging down and out at its own side.
-	constexpr double AedirGripLowFromCm = 5.0;
-	constexpr double AedirGripLowFullCm = 35.0;
 	constexpr float AedirKneePoleDropDistance = 30.f;
 	constexpr float AedirLegMinReachShare = 0.3f;
 	constexpr float AedirLegMaxReachShare = 0.998f;
@@ -36,7 +35,6 @@ namespace
 	constexpr float AedirFootLooseGain = 3.f;
 	// A loose foot's toes are turned to the planted way only while they reach out this share of the foot at least, level.
 	constexpr double AedirLooseFootToesLevelShare = 0.2;
-	constexpr float AedirWristFollowShare = 0.25f;
 	// At a full run (the run spread at its most, 0.6) the free hand is turned about 20 degrees in.
 	constexpr float AedirRunWristInwardDegrees = 34.f;
 	// A bent elbow carries the forearm in across the belly, as a runner's does.
@@ -52,6 +50,7 @@ namespace
 	// A hand above the shoulder bends its elbow out to the side and a little forward.
 	constexpr float AedirElbowRaiseRangeCm = 25.f;
 	constexpr float AedirElbowRaisedOutCm = 60.f;
+	TAutoConsoleVariable<int32> CVarAedirArmCarried(TEXT("aedir.ArmCarried"), 0, TEXT("A hanging arm turned at the shoulder or the elbow takes its hand round with it (1), or leaves the hand's turn behind for the wrist to take up (0)."));
 	TAutoConsoleVariable<int32> CVarAedirElbowGuard(TEXT("aedir.ElbowGuard"), 1, TEXT("Keep every elbow from bending the wrong way (1)."));
 	// The elbow may rise over the arm's line only with the hand this far above the shoulder, fully from the second height,
 	// and then by at most this share of its way out; it may come in across the chest by at most this share.
@@ -97,7 +96,6 @@ namespace
 	// Each joint of the arm turns no faster than this, in degrees a second against its parent (collarbone, shoulder, elbow,
 	// wrist): a strong swing reaches about this, the wrist that turns a blade edge on through a cut the most of them, and a
 	// pose that jumps further in one frame is followed round over a few.
-	constexpr float AedirArmJointMaxDegrees[4] = { 300.f, 700.f, 800.f, 1800.f };
 	constexpr float AedirArmJointGapSeconds = 0.1f;
 	TAutoConsoleVariable<int32> CVarAedirArmJointSpeed(TEXT("aedir.ArmJointSpeed"), 1, TEXT("The arm's joints in the pose turn no faster than a living arm's (1), or jump as the pose does (0)."));
 	// A second hand on a grip takes it the other way round past this much turn of the forearm, if that saves this much.
@@ -163,6 +161,26 @@ namespace
 		CSPose.SetComponentSpaceTransform(Bone, BoneTransform);
 	}
 
+	// The same for a bone whose arm has been worked out already: what hangs on it is carried round with it. Turned alone, it
+	// left the hand where it was and as it was, and the wrist took up the whole turn.
+	void RotateBoneCarrying(FCSPose<FCompactPose>& CSPose, const FCompactPoseBoneIndex& Bone, std::initializer_list<FCompactPoseBoneIndex> Carried, const FQuat& MeshSpaceDelta)
+	{
+		const FVector Pivot = CSPose.GetComponentSpaceTransform(Bone).GetLocation();
+		if (CVarAedirArmCarried.GetValueOnAnyThread() == 0)
+		{
+			RotateBone(CSPose, Bone, MeshSpaceDelta);
+			return;
+		}
+		for (const FCompactPoseBoneIndex& Under : Carried)
+		{
+			FTransform Moved = CSPose.GetComponentSpaceTransform(Under);
+			Moved.SetLocation(Pivot + MeshSpaceDelta.RotateVector(Moved.GetLocation() - Pivot));
+			Moved.SetRotation((MeshSpaceDelta * Moved.GetRotation()).GetNormalized());
+			CSPose.SetComponentSpaceTransform(Under, Moved);
+		}
+		RotateBone(CSPose, Bone, MeshSpaceDelta);
+	}
+
 	FTransform BlendBoneTransform(const FTransform& From, const FTransform& To, float Alpha)
 	{
 		FTransform Result = From;
@@ -201,17 +219,71 @@ void FAedirProceduralAnimProxy::PreUpdate(UAnimInstance* InAnimInstance, float D
 	FistCurlAxis = Instance->FistCurlAxis;
 	FistCurlSignLeft = Instance->FistCurlSignLeft;
 	FistCurlSignRight = Instance->FistCurlSignRight;
+	ForearmTwistMostDegrees = Instance->ForearmTwistMostDegrees;
+	ForearmTwistSoftFromShare = Instance->ForearmTwistSoftFromShare;
+	ArmedElbowFreeLowDegrees = Instance->ArmedElbowFreeLowDegrees;
+	ArmedElbowFreeRiseMinMax = Instance->ArmedElbowFreeRiseMinMax;
+	BladeSideLevelShareMinMax = Instance->BladeSideLevelShareMinMax;
+	// An arm strong enough for what it carries is let turn faster in the pose too.
+	const UAedirBodyControlComponent* Muscles = Owner->FindComponentByClass<UAedirBodyControlComponent>();
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const float Carry = Muscles ? Muscles->GetArmCarry(Side) : 0.f;
+		const FVector Most = FMath::Lerp(Instance->ArmJointMostDegreesPerSecond, Instance->ArmJointCarryDegreesPerSecond, static_cast<double>(Carry));
+		ArmJointMost[Side][0] = static_cast<float>(Most.X);
+		ArmJointMost[Side][1] = static_cast<float>(Most.Y);
+		ArmJointMost[Side][2] = static_cast<float>(Most.Z);
+		ArmJointMost[Side][3] = FMath::Lerp(Instance->HandJointMostDegreesPerSecond, Instance->HandJointCarryDegreesPerSecond, Carry);
+		// 0 stays "at once".
+		ForearmTwistPerSecond[Side] = Instance->ForearmTwistDegreesPerSecond > 0.f ? FMath::Lerp(Instance->ForearmTwistDegreesPerSecond, Instance->ForearmTwistCarryDegreesPerSecond, Carry) : 0.f;
+	}
+	GripRollFreeDegrees = Instance->GripRollFreeDegrees;
+	GripRollMostDegrees = Instance->GripRollMostDegrees;
+	GripRollHz = Instance->GripRollHz;
+	GripElbowHz = Instance->GripElbowHz;
+	GripBendFreeDegrees = Instance->GripBendFreeDegrees;
+	GripTurnFreeDegrees = Instance->GripTurnFreeDegrees;
+	GripForearmTurnMostDegrees = Instance->GripForearmTurnMostDegrees;
+	GripWristBendDegreesMinMax = Instance->GripWristBendDegreesMinMax;
+	GripElbowNaturalWay = Instance->GripElbowNaturalWay;
+	GripElbowNaturalWeight = Instance->GripElbowNaturalWeight;
+	GripElbowInWeight = Instance->GripElbowInWeight;
+	GripKeepWeight = Instance->GripKeepWeight;
+	GripShoulderWidthCm = Instance->GripShoulderWidthCm;
+	GripTrunkHalfWidthCm = Instance->GripTrunkHalfWidthCm;
+	GripTrunkHalfDepthCm = Instance->GripTrunkHalfDepthCm;
+	GripArmClearCm = Instance->GripArmClearCm;
+	if (const UAedirFistArms* Fists = Owner->FindComponentByClass<UAedirFistArms>())
+	{
+		BladeSpringHz[0] = Fists->GetBladeSpringHz(EAedirHand::Left);
+		BladeSpringHz[1] = Fists->GetBladeSpringHz(EAedirHand::Right);
+		BladeSpringMostAccel[0] = Fists->GetBladeSpringMostAccel(EAedirHand::Left);
+		BladeSpringMostAccel[1] = Fists->GetBladeSpringMostAccel(EAedirHand::Right);
+		BladeSpringDamping = Fists->GetBladeSpringDamping();
+		BladeSpringMostTip = Fists->GetBladeSpringMostTipCmPerSec();
+	}
+	else
+	{
+		BladeSpringHz[0] = BladeSpringHz[1] = 0.f;
+	}
 
 	ArmRestAdductionLeft = Gait->ArmRestAdductionDegrees * Gait->ArmRestSignLeft;
 	ArmRestAdductionRight = Gait->ArmRestAdductionDegrees * Gait->ArmRestSignRight;
 	ArmRestForwardDegrees = Gait->ArmRestForwardDegrees;
 	ElbowRestBendDegrees = Gait->ElbowRestBendDegrees;
+	bRestArmByShape = Gait->bRestArmByShape;
+	RestElbowShapeDegrees = Gait->RestElbowShapeDegrees;
+	RestArmOutDegrees = Gait->RestArmOutDegrees;
+	RestForearmTrailShare = Gait->RestForearmTrailShare;
 	RunArmSpreadFull = Gait->RunArmSpreadShare;
 	if (const UAedirFistArms* Fists = Owner->FindComponentByClass<UAedirFistArms>())
 	{
 		CarriedBladeRunSwingShare = Fists->CarriedBladeRunSwingShare;
 		CarriedBladeRunElbowShare = Fists->CarriedBladeRunElbowShare;
 		CarriedBladeRunWristDownDegrees = Fists->CarriedBladeRunWristDownDegrees;
+		RestWristThumbwardShare = Fists->RestWristThumbwardShare;
+		EmptyHandFist[0] = Fists->GetEmptyHandFist(0);
+		EmptyHandFist[1] = Fists->GetEmptyHandFist(1);
 		CarriedBladeRunSteadyShare = Fists->CarriedBladeRunSteadyShare;
 		CarriedBladeRunSteadySeconds = Fists->CarriedBladeRunSteadySeconds;
 	}
@@ -354,8 +426,8 @@ bool FAedirProceduralAnimProxy::Evaluate(FPoseContext& Output)
 		}
 	}
 	// Fingers are children of the final hand pose, so they are curled after the arm IK.
-	ApplyFingers(CSPose, Bones, LeftFingerBoneNames, GaitData.FistAlphaLeft, FistCurlSignLeft, GaitData.PointAlpha[0]);
-	ApplyFingers(CSPose, Bones, RightFingerBoneNames, GaitData.FistAlphaRight, FistCurlSignRight, GaitData.PointAlpha[1]);
+	ApplyFingers(CSPose, Bones, LeftFingerBoneNames, FingerFist(0), FistCurlSignLeft, GaitData.PointAlpha[0]);
+	ApplyFingers(CSPose, Bones, RightFingerBoneNames, FingerFist(1), FistCurlSignRight, GaitData.PointAlpha[1]);
 	ApplyPointingFinger(CSPose, Bones, 0);
 	ApplyPointingFinger(CSPose, Bones, 1);
 
@@ -385,6 +457,15 @@ bool FAedirProceduralAnimProxy::Evaluate(FPoseContext& Output)
 	return true;
 }
 
+float FAedirProceduralAnimProxy::FingerFist(int32 Slot) const
+{
+	const int32 Hand = Slot & 1;
+	const float Gait = Hand == 0 ? GaitData.FistAlphaLeft : GaitData.FistAlphaRight;
+	// Reaching for something, held to a hurt place or on a big thing in both hands, the empty hand opens for it.
+	const float Busy = FMath::Clamp(FMath::Max3(GaitData.HandJobAlpha[Hand], GaitData.ClutchHandAlpha[Hand], GaitData.ObjectAlpha), 0.f, 1.f);
+	return FMath::Max(Gait, EmptyHandFist[Hand] * (1.f - Busy));
+}
+
 void FAedirProceduralAnimProxy::LimitArmJointSpeed(FCompactPose& Pose, const FBoneContainer& Bones) const
 {
 	const float DeltaSeconds = GetDeltaSeconds();
@@ -406,7 +487,7 @@ void FAedirProceduralAnimProxy::LimitArmJointSpeed(FCompactPose& Pose, const FBo
 			if (bOn && bLastArmJointValid[Slot][Part] && DeltaSeconds > 0.f && DeltaSeconds < AedirArmJointGapSeconds)
 			{
 				const float Step = static_cast<float>(LastArmJoint[Slot][Part].AngularDistance(Turn));
-				const float MaxStep = FMath::DegreesToRadians(AedirArmJointMaxDegrees[Part]) * DeltaSeconds;
+				const float MaxStep = FMath::DegreesToRadians(FMath::Max(ArmJointMost[Slot][Part], 1.f)) * DeltaSeconds;
 				if (Step > MaxStep)
 				{
 					Turn = FQuat::Slerp(LastArmJoint[Slot][Part], Turn, MaxStep / Step).GetNormalized();
@@ -834,7 +915,10 @@ void FAedirProceduralAnimProxy::ApplyArm(FCSPose<FCompactPose>& CSPose, const FB
 	const FCompactPoseBoneIndex Clavicle = ResolveCompactBone(Bones, ClavicleName);
 	if (Clavicle.IsValid())
 	{
-		RotateBone(CSPose, Clavicle, ActorRotationToMesh(FRotator(ArmSwingDegrees * AedirClavicleFollowShare, 0.f, ClavicleRollDegrees).Quaternion()));
+		// A hand reaching across the body draws its shoulder blade forward round the chest: the left collarbone turns its
+		// outer end forward with a positive yaw, the right one with a negative.
+		const float ForwardYaw = GaitData.ClavicleForwardDegrees[ArmSlot] * (ArmSlot == 0 ? 1.f : -1.f);
+		RotateBone(CSPose, Clavicle, ActorRotationToMesh(FRotator(ArmSwingDegrees * AedirClavicleFollowShare, ForwardYaw, ClavicleRollDegrees).Quaternion()));
 	}
 
 	const FCompactPoseBoneIndex Humerus = ResolveCompactBone(Bones, HumerusName);
@@ -860,12 +944,53 @@ void FAedirProceduralAnimProxy::ApplyArm(FCSPose<FCompactPose>& CSPose, const FB
 		// Running, a free hand turns in towards the body at the wrist, as a runner's does.
 		const float InwardSign = ClavicleName == BoneNameSet.LeftClavicle ? 1.f : -1.f;
 		const float RunWristDegrees = InwardSign * AedirRunWristInwardDegrees * GaitData.ArmRunSpread * RestAlpha;
-		RotateBone(CSPose, Hand, ActorRotationToMesh(FRotator(RestElbowDegrees * AedirWristFollowShare - CarriedBladeRunWristDownDegrees * Carried, RunWristDegrees, 0.f).Quaternion()));
+		RotateBone(CSPose, Hand, ActorRotationToMesh(FRotator(RestElbowDegrees * RestWristThumbwardShare - CarriedBladeRunWristDownDegrees * Carried, RunWristDegrees, 0.f).Quaternion()));
+	}
+
+	// The relaxed arm by its real shape: the elbow opened or closed to the bend asked for between upper arm and forearm, then
+	// the whole arm turned at the shoulder so it hangs the way asked, swung by the walk like a pendulum from the shoulder.
+	// Only the free hanging arm: never in the fight stance or while the arm holds or reaches for anything (those poses are
+	// the stance's and the reach's own).
+	const float Taken = FMath::Max(FMath::Max(GaitData.StanceAlpha, GaitData.FistArmAlpha[ArmSlot]), FMath::Max(GaitData.FistArmGripAlpha, ArmSlot == 0 ? GaitData.FistAlphaLeft : GaitData.FistAlphaRight));
+	const float ShapeAlpha = RestAlpha * (1.f - FMath::SmoothStep(0.f, 0.2f, FMath::Max(Taken, ReachAlpha)));
+	if (bRestArmByShape && ShapeAlpha > KINDA_SMALL_NUMBER && Humerus.IsValid() && Radius.IsValid() && Hand.IsValid())
+	{
+		const FVector S = CSPose.GetComponentSpaceTransform(Humerus).GetLocation();
+		const FVector E = CSPose.GetComponentSpaceTransform(Radius).GetLocation();
+		const FVector W = CSPose.GetComponentSpaceTransform(Hand).GetLocation();
+		const FVector Upper = S - E;
+		const FVector Fore = W - E;
+		const FVector Hinge = FVector::CrossProduct(Upper, Fore).GetSafeNormal();
+		if (!Hinge.IsNearlyZero() && Upper.SizeSquared() > 1.0 && Fore.SizeSquared() > 1.0)
+		{
+			const float Bend = 180.f - FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(Upper.GetSafeNormal(), Fore.GetSafeNormal())), -1.f, 1.f)));
+			// The walk's and the run's own bend comes on top, and the forearm trails the swing forward.
+			const float Want = RestElbowShapeDegrees + ElbowDegrees + RestForearmTrailShare * FMath::Max(ArmSwingDegrees, 0.f);
+			// Turning the forearm about the hinge by a positive angle opens the elbow.
+			RotateBoneCarrying(CSPose, Radius, { Hand }, FQuat(Hinge, FMath::DegreesToRadians((Bend - Want) * ShapeAlpha)));
+		}
+		// Then the whole arm is turned out from the trunk at the shoulder, about the body's forward line.
+		const FVector Out = ActorToMesh.RotateVector(ArmSlot == 0 ? -FVector::RightVector : FVector::RightVector);
+		const FVector Down = ActorToMesh.RotateVector(-FVector::UpVector);
+		const FVector Abduct = FVector::CrossProduct(Down, Out).GetSafeNormal();
+		if (!Abduct.IsNearlyZero())
+		{
+			RotateBoneCarrying(CSPose, Humerus, { Radius, Hand }, FQuat(Abduct, FMath::DegreesToRadians(RestArmOutDegrees * ShapeAlpha)));
+		}
+		// Running, the upper arm turns outward about its own length: the bent forearm and hand swing past outside the hip.
+		const FVector TwistAxis = (CSPose.GetComponentSpaceTransform(Radius).GetLocation() - CSPose.GetComponentSpaceTransform(Humerus).GetLocation()).GetSafeNormal();
+		const FVector TwistFore = CSPose.GetComponentSpaceTransform(Hand).GetLocation() - CSPose.GetComponentSpaceTransform(Radius).GetLocation();
+		const float OutwardSign = FVector::DotProduct(FVector::CrossProduct(TwistAxis, TwistFore), Out) >= 0.0 ? 1.f : -1.f;
+		const float RunTwist = ArmSlot == 0 ? GaitData.RunArmTwistLeft : GaitData.RunArmTwistRight;
+		if (!TwistAxis.IsNearlyZero() && RunTwist > KINDA_SMALL_NUMBER)
+		{
+			RotateBoneCarrying(CSPose, Humerus, { Radius, Hand }, FQuat(TwistAxis, OutwardSign * FMath::DegreesToRadians(RunTwist * ShapeAlpha)));
+		}
 	}
 
 	// The carried blade's hand is steadied against the trunk's bob and turn: the upper arm turns it part way back towards
 	// where it has been of late.
-	if (Humerus.IsValid() && Hand.IsValid())
+	if (Humerus.IsValid() && Radius.IsValid() && Hand.IsValid())
 	{
 		const FVector Shoulder = CSPose.GetComponentSpaceTransform(Humerus).GetLocation();
 		const FVector HandNow = CSPose.GetComponentSpaceTransform(Hand).GetLocation();
@@ -877,7 +1002,7 @@ void FAedirProceduralAnimProxy::ApplyArm(FCSPose<FCompactPose>& CSPose, const FB
 		if (Steady > KINDA_SMALL_NUMBER)
 		{
 			const FVector Want = FMath::Lerp(HandNow, Kept, Steady);
-			RotateBone(CSPose, Humerus, FQuat::FindBetweenVectors(HandNow - Shoulder, Want - Shoulder));
+			RotateBoneCarrying(CSPose, Humerus, { Radius, Hand }, FQuat::FindBetweenVectors(HandNow - Shoulder, Want - Shoulder));
 		}
 	}
 }
@@ -1141,7 +1266,7 @@ void FAedirProceduralAnimProxy::ApplyGripOnBlade(FCSPose<FCompactPose>& CSPose, 
 	const FCompactPoseBoneIndex Little = ResolveCompactBone(Bones, TEXT("pinky_01_r"));
 	if (Alpha <= 0.f || !RightHand.IsValid() || !LeftHand.IsValid() || !LeftHumerus.IsValid() || !Middle.IsValid() || !First.IsValid() || !Little.IsValid())
 	{
-		bGripPalmTurnKnown = false;
+		bGripRollKnown = false;
 		return;
 	}
 	// The blade as the right hand has it now: its grip, and the way it runs.
@@ -1180,137 +1305,276 @@ void FAedirProceduralAnimProxy::ApplyGripOnBlade(FCSPose<FCompactPose>& CSPose, 
 	const FQuat LeftRest = RefCSPose.GetComponentSpaceTransform(LeftHand).GetRotation();
 	const auto LeftAxis = [&](const FVector& Axis) { return Reflect(RightRotation.RotateVector(RightRest.Inverse().RotateVector(Sideways(LeftRest.RotateVector(Axis))))); };
 	const FQuat LeftRotation = FMatrix(LeftAxis(FVector::XAxisVector), LeftAxis(FVector::YAxisVector), LeftAxis(FVector::ZAxisVector), FVector::ZeroVector).ToQuat().GetNormalized();
-	// The elbow hangs down and out to its own side, behind the hand.
-	const FVector Shoulder = CSPose.GetComponentSpaceTransform(LeftHumerus).GetLocation();
-	const FVector Down = ActorToMesh.RotateVector(FVector::DownVector);
-	const FVector Out = ActorToMesh.RotateVector(FVector::LeftVector);
-	const FVector Back = ActorToMesh.RotateVector(FVector::BackwardVector);
-	FVector Elbow = (Shoulder + Wrist) * 0.5 + (Down * 0.8 + Out * 0.6 + Back * 0.2).GetSafeNormal() * 40.0;
-	const FVector Hanging = Elbow;
-	// The left forearm comes to the grip as the right one's mirror, so the wrist is bent no more than the right one: the
-	// elbow is pointed where the right elbow's mirror is.
+	const FCompactPoseBoneIndex LeftRadius = ResolveCompactBone(Bones, BoneNameSet.LeftRadius);
+	const FCompactPoseBoneIndex RightHumerus = ResolveCompactBone(Bones, BoneNameSet.RightHumerus);
 	const FCompactPoseBoneIndex RightRadius = ResolveCompactBone(Bones, BoneNameSet.RightRadius);
-	if (RightRadius.IsValid())
+	const FCompactPoseBoneIndex Pelvis = ResolveCompactBone(Bones, TEXT("pelvis"));
+	const FCompactPoseBoneIndex LeftMiddle = ResolveCompactBone(Bones, TEXT("middle_01_l"));
+	const FCompactPoseBoneIndex LeftFirst = ResolveCompactBone(Bones, TEXT("index_01_l"));
+	const FCompactPoseBoneIndex LeftLittle = ResolveCompactBone(Bones, TEXT("pinky_01_l"));
+	if (!LeftRadius.IsValid() || !RightHumerus.IsValid() || !RightRadius.IsValid() || !Pelvis.IsValid() || !LeftMiddle.IsValid() || !LeftFirst.IsValid() || !LeftLittle.IsValid())
 	{
-		Elbow = Grip + Reflect(CSPose.GetComponentSpaceTransform(RightRadius).GetLocation() - Grip) - Blade * GaitData.FistArmGripGapCm;
+		return;
 	}
-	// Striking low, the right elbow's mirror throws the left one up into the air: the lower the grip below the shoulder, the
-	// more the left elbow hangs at its own side instead, going over smoothly so it never jumps.
+	// With its hand on the grip the second arm still has two ways to give: the elbow round the line from the shoulder to the
+	// wrist, and the hand round the grip. Both are chosen together, for the arm a person would have there: the wrist bent
+	// little, the forearm turned no further than it goes, the elbow and the forearm clear of the trunk, the head, the blade
+	// and the first arm, and the elbow hanging down and out where nothing else asks it away. Each goes to its choice on a
+	// spring, so neither ever jumps.
+	const FVector Shoulder = CSPose.GetComponentSpaceTransform(LeftHumerus).GetLocation();
+	const FVector OtherShoulder = CSPose.GetComponentSpaceTransform(RightHumerus).GetLocation();
+	const FVector ChestMiddle = (Shoulder + OtherShoulder) * 0.5;
+	const FVector TrunkDown = (CSPose.GetComponentSpaceTransform(Pelvis).GetLocation() - ChestMiddle).GetSafeNormal();
+	const FVector TrunkOut = FVector::VectorPlaneProject(Shoulder - OtherShoulder, TrunkDown).GetSafeNormal();
+	const FVector TrunkAhead = FVector::CrossProduct(TrunkOut, TrunkDown).GetSafeNormal();
+	if (TrunkDown.IsNearlyZero() || TrunkOut.IsNearlyZero() || TrunkAhead.IsNearlyZero())
 	{
-		const double Below = FVector::DotProduct(Shoulder - Wrist, -Down);
-		const double Low = FMath::SmoothStep(AedirGripLowFromCm, AedirGripLowFullCm, Below);
-		// Drawn round to the right the mirror throws it up the same way.
-		const double Round = FMath::SmoothStep(0.0, 1.0, static_cast<double>(GaitData.FistArmGripRight)) * GaitData.FistArmGripRightHang;
-		Elbow = FMath::Lerp(Elbow, Hanging, FMath::Max(Low, Round));
+		return;
 	}
-	// Still the elbow stays out at its own side: the mirror can fall across the middle of the body, and the arm would bend
-	// in through the chest.
-	const FVector ArmMiddle = (Shoulder + Wrist) * 0.5;
-	FVector Pole = (Elbow - ArmMiddle).GetSafeNormal();
-	const double Outward = FVector::DotProduct(Pole, Out);
-	if (Outward < GaitData.FistArmGripElbowOutShare)
+	// The body's own size, against the one the lengths are given for.
+	const double Size = FMath::Max(FVector::Dist(Shoulder, OtherShoulder) / FMath::Max(static_cast<double>(GripShoulderWidthCm), 1.0), 0.1);
+	const double UpperLength = FVector::Dist(Shoulder, CSPose.GetComponentSpaceTransform(LeftRadius).GetLocation());
+	const double LowerLength = FVector::Dist(CSPose.GetComponentSpaceTransform(LeftRadius).GetLocation(), CSPose.GetComponentSpaceTransform(LeftHand).GetLocation());
+	const FVector RightElbowAt = CSPose.GetComponentSpaceTransform(RightRadius).GetLocation();
+	const FVector RightWristAt = Right.GetLocation();
+	const auto InLeft = [&CSPose, &LeftHand](FCompactPoseBoneIndex Bone)
 	{
-		Pole = (Pole + Out * (GaitData.FistArmGripElbowOutShare - Outward)).GetSafeNormal();
-	}
-	Elbow = ArmMiddle + Pole * 40.0;
-	// Nor does it go into the trunk: right of the left shoulder it is kept out before the chest.
-	const FVector Ahead = ActorToMesh.RotateVector(FVector::ForwardVector);
-	const double InFront = FVector::DotProduct(Elbow - Shoulder, Ahead);
-	if (FVector::DotProduct(Elbow - Shoulder, Out) < 0.0 && InFront < GaitData.FistArmGripElbowFrontCm)
-	{
-		Elbow += Ahead * (GaitData.FistArmGripElbowFrontCm - InFront);
-	}
-	// Drawn round to the right the elbow rises, so the forearm comes along the grip; carried low it stays down, below the
-	// shoulder, whichever way the right arm has turned with the view.
-	const FVector Up = -Down;
-	Elbow += Up * (GaitData.FistArmGripRight * GaitData.FistArmGripElbowRiseCm);
-	const float Lowered = 1.f - FMath::Clamp(GaitData.FistArmGripRaised, 0.f, 1.f);
-	const double Over = FVector::DotProduct(Elbow - Shoulder, Up) + GaitData.FistArmGripRestElbowBelowCm;
-	if (Lowered > 0.f && Over > 0.0)
-	{
-		Elbow -= Up * (Over * Lowered);
-	}
-	ApplyFistArm(CSPose, Bones, BoneNameSet.LeftHumerus, BoneNameSet.LeftRadius, BoneNameSet.LeftHand, MeshToWorld.TransformPosition(Wrist), MeshToWorld.TransformPosition(Elbow), Alpha, 0.f, false, 0.f, FQuat::Identity, 0.f, Blade);
-	FTransform Left = CSPose.GetComponentSpaceTransform(LeftHand);
-	// First the hand is turned about its forearm until its palm faces as its hold on the grip has it. Turning it to lay its
-	// knuckles along the grip alone is not enough: with the forearm come round along the grip the knuckles' way across it
-	// all but vanishes and flips over, and the hand with it, the wrong way round.
-	{
-		const FCompactPoseBoneIndex LeftRadius = ResolveCompactBone(Bones, BoneNameSet.LeftRadius);
-		const FCompactPoseBoneIndex LeftMiddle = ResolveCompactBone(Bones, TEXT("middle_01_l"));
-		const FCompactPoseBoneIndex LeftFirst = ResolveCompactBone(Bones, TEXT("index_01_l"));
-		const FCompactPoseBoneIndex LeftLittle = ResolveCompactBone(Bones, TEXT("pinky_01_l"));
-		if (LeftRadius.IsValid() && LeftMiddle.IsValid() && LeftFirst.IsValid() && LeftLittle.IsValid())
+		FTransform Place = CSPose.GetPose()[Bone];
+		for (FCompactPoseBoneIndex Parent = CSPose.GetPose().GetParentBoneIndex(Bone); Parent.IsValid() && Parent != LeftHand; Parent = CSPose.GetPose().GetParentBoneIndex(Parent))
 		{
-			const auto InLeft = [&CSPose, &LeftHand](FCompactPoseBoneIndex Bone)
+			Place = Place * CSPose.GetPose()[Parent];
+		}
+		return Place.GetLocation();
+	};
+	// The hand's own line (from the wrist to the middle knuckle) and its palm's side, in its own frame.
+	const FVector HandLine = InLeft(LeftMiddle).GetSafeNormal();
+	const FVector HandPalm = FVector::CrossProduct(InLeft(LeftMiddle), InLeft(LeftFirst) - InLeft(LeftLittle)).GetSafeNormal();
+	const FVector Natural = (TrunkDown * GripElbowNaturalWay.Z + TrunkOut * GripElbowNaturalWay.Y + TrunkAhead * GripElbowNaturalWay.X).GetSafeNormal();
+	struct FSecondArm
+	{
+		FVector Wrist = FVector::ZeroVector;
+		FVector Elbow = FVector::ZeroVector;
+		FVector Axis = FVector::ZeroVector;
+		FQuat Hand = FQuat::Identity;
+		double Bend = 0.0;
+		double Turn = 0.0;
+		double Cost = 0.0;
+	};
+	const auto ToBlade = [](const FVector& Point, const FVector& From, const FVector& To) { return FMath::PointDistToSegment(Point, From, To); };
+	const auto Past = [](double Value, double Free, double Unit) { const double Over = FMath::Max(Value - Free, 0.0) / FMath::Max(Unit, 0.01); return Over * Over; };
+	// The arm with its elbow lying this way off the line to the wrist and its hand this far round the grip, and what it costs.
+	const auto ArmFor = [&](const FVector& PoleWay, double RollDegrees)
+	{
+		FSecondArm Arm;
+		const FQuat Round(Blade, FMath::DegreesToRadians(RollDegrees));
+		Arm.Hand = (Round * LeftRotation).GetNormalized();
+		Arm.Wrist = Grip + Round.RotateVector(Wrist - Grip);
+		const FVector Reach = Arm.Wrist - Shoulder;
+		const double Far = FMath::Max(Reach.Size(), 1.0);
+		const double Whole = (UpperLength + LowerLength) * 0.995;
+		const double Taken = FMath::Min(Far, Whole);
+		Arm.Axis = Reach / Far;
+		const double Cos = FMath::Clamp((UpperLength * UpperLength + Taken * Taken - LowerLength * LowerLength) / FMath::Max(2.0 * UpperLength * Taken, 0.01), -1.0, 1.0);
+		const FVector Pole = FVector::VectorPlaneProject(PoleWay, Arm.Axis).GetSafeNormal();
+		Arm.Elbow = Shoulder + Arm.Axis * (UpperLength * Cos) + Pole * (UpperLength * FMath::Sqrt(FMath::Max(1.0 - Cos * Cos, 0.0)));
+		const FVector Along = (Arm.Elbow - Shoulder).GetSafeNormal();
+		const FVector Fore = (Arm.Wrist - Arm.Elbow).GetSafeNormal();
+		Arm.Bend = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Fore, Arm.Hand.RotateVector(HandLine)), -1.0, 1.0)));
+		// The forearm's turn about itself, from the hand held thumb up with the elbow folded.
+		const FVector Hinge = FVector::CrossProduct(Along, Fore);
+		const FVector PalmSide = FVector::VectorPlaneProject(Arm.Hand.RotateVector(HandPalm), Fore).GetSafeNormal();
+		Arm.Turn = Hinge.IsNearlyZero() || PalmSide.IsNearlyZero() ? 0.0 : FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(Hinge.GetSafeNormal(), PalmSide), Fore), FVector::DotProduct(Hinge.GetSafeNormal(), PalmSide)));
+		Arm.Cost = Past(Arm.Bend, GripBendFreeDegrees, 25.0) + Past(FMath::Abs(Arm.Turn), GripTurnFreeDegrees, 25.0) * FMath::Min(Hinge.Size() * 2.0, 1.0)
+			+ Past(FMath::Abs(RollDegrees), GripRollFreeDegrees, 60.0) + Past(Far - Whole, 0.0, 3.0 * Size);
+		const FVector ForeMiddle = FMath::Lerp(Arm.Elbow, Arm.Wrist, 0.4);
+		const FVector ForeFar = FMath::Lerp(Arm.Elbow, Arm.Wrist, 0.75);
+		// Clear of the trunk, an upright oval under the shoulders, and of the head.
+		const FVector Head = ChestMiddle - TrunkDown * (24.0 * Size) + TrunkAhead * (4.0 * Size);
+		const double Thick[3] = { 6.0, 5.0, 4.0 };
+		const FVector Spots[3] = { Arm.Elbow, ForeMiddle, ForeFar };
+		for (int32 Spot = 0; Spot < 3; ++Spot)
+		{
+			const FVector From = Spots[Spot] - ChestMiddle;
+			const double Deep = (GripTrunkHalfDepthCm + Thick[Spot]) * Size;
+			const double Wide = (GripTrunkHalfWidthCm + Thick[Spot]) * Size;
+			const double Ahead = FVector::DotProduct(From, TrunkAhead) / Deep;
+			const double Aside = FVector::DotProduct(From, TrunkOut) / Wide;
+			const double Below = FMath::Clamp(1.0 + FVector::DotProduct(From, TrunkDown) / (12.0 * Size), 0.0, 1.0);
+			Arm.Cost += Past((1.0 - FMath::Sqrt(Ahead * Ahead + Aside * Aside)) * Deep * Below, 0.0, 3.0 * Size);
+			Arm.Cost += Past((12.0 + Thick[Spot]) * Size - FVector::Dist(Spots[Spot], Head), 0.0, 3.0 * Size);
+		}
+		// Clear of the blade beyond the hands, and of the first forearm.
+		const FVector BladeFrom = Grip + Blade * (8.0 * Size);
+		const FVector BladeTo = Grip + Blade * 95.0;
+		const double Clear = GripArmClearCm * Size;
+		for (const FVector& Spot : { Arm.Elbow, FMath::Lerp(Shoulder, Arm.Elbow, 0.6), ForeMiddle })
+		{
+			Arm.Cost += Past(Clear - ToBlade(Spot, BladeFrom, BladeTo), 0.0, 3.0 * Size);
+		}
+		for (const FVector& Spot : { Arm.Elbow, ForeMiddle, ForeFar })
+		{
+			Arm.Cost += Past(Clear - ToBlade(Spot, RightElbowAt, RightWristAt), 0.0, 3.0 * Size);
+		}
+		// The elbow where it hangs, and the upper arm not drawn in across the chest.
+		const double Off = 1.0 - FVector::DotProduct(Pole, Natural);
+		Arm.Cost += GripElbowNaturalWeight * Off * Off + FMath::Max(-FVector::DotProduct(Along, TrunkOut), 0.0) * GripElbowInWeight;
+		return Arm;
+	};
+	const auto ToTrunk = [&](const FVector& V) { return FVector(FVector::DotProduct(V, TrunkAhead), FVector::DotProduct(V, TrunkOut), FVector::DotProduct(V, TrunkDown)); };
+	const auto FromTrunk = [&](const FVector& V) { return TrunkAhead * V.X + TrunkOut * V.Y + TrunkDown * V.Z; };
+	const double RollMost = FMath::Clamp(static_cast<double>(GripRollMostDegrees), 0.0, 180.0);
+	if (!bGripRollKnown)
+	{
+		GripPoleNow = ToTrunk(Natural);
+		GripRollNow = 0.0;
+		GripPoleSpeed = GripRollSpeed = 0.0;
+	}
+	// Turned about the line to the wrist from where the elbow is now.
+	FVector PoleNow = FromTrunk(GripPoleNow);
+	{
+		const FVector Axis = ArmFor(PoleNow, GripRollNow).Axis;
+		const FVector Flat = FVector::VectorPlaneProject(PoleNow, Axis);
+		PoleNow = (Flat.Size() > 0.05 ? Flat : FVector::VectorPlaneProject(Natural + TrunkAhead * 0.1, Axis)).GetSafeNormal();
+	}
+	const auto CostAt = [&](double PoleDegrees, double RollDegrees)
+	{
+		// The elbow turns about the wrist's line for the hold being tried. A choice far from the present one must be clearly better, so between two near
+		// alike the arm does not waver.
+		const FVector Axis = (Grip + FQuat(Blade, FMath::DegreesToRadians(RollDegrees)).RotateVector(Wrist - Grip) - Shoulder).GetSafeNormal();
+		const double Away = PoleDegrees / 90.0;
+		const double RollAway = (RollDegrees - GripRollNow) / 90.0;
+		return ArmFor(FQuat(Axis, FMath::DegreesToRadians(PoleDegrees)).RotateVector(PoleNow), RollDegrees).Cost + (bGripRollKnown ? GripKeepWeight * (Away * Away + RollAway * RollAway) : 0.0);
+	};
+	double BestPole = 0.0;
+	double BestRoll = FMath::Clamp(GripRollNow, -RollMost, RollMost);
+	double BestCost = CostAt(BestPole, BestRoll);
+	for (double RollTry = -RollMost; RollTry <= RollMost + 0.1; RollTry += 20.0)
+	{
+		for (double PoleTry = -165.0; PoleTry <= 180.0; PoleTry += 15.0)
+		{
+			const double Cost = CostAt(PoleTry, RollTry);
+			if (Cost < BestCost)
 			{
-				FTransform Place = CSPose.GetPose()[Bone];
-				for (FCompactPoseBoneIndex Parent = CSPose.GetPose().GetParentBoneIndex(Bone); Parent.IsValid() && Parent != LeftHand; Parent = CSPose.GetPose().GetParentBoneIndex(Parent))
-				{
-					Place = Place * CSPose.GetPose()[Parent];
-				}
-				return Place.GetLocation();
-			};
-			const FVector PalmInHand = FVector::CrossProduct(InLeft(LeftMiddle), InLeft(LeftFirst) - InLeft(LeftLittle)).GetSafeNormal();
-			const FVector Forearm = (Left.GetLocation() - CSPose.GetComponentSpaceTransform(LeftRadius).GetLocation()).GetSafeNormal();
-			const FVector PalmNow = FVector::VectorPlaneProject(Left.GetRotation().RotateVector(PalmInHand), Forearm).GetSafeNormal();
-			const FVector PalmWanted = FVector::VectorPlaneProject(LeftRotation.RotateVector(PalmInHand), Forearm).GetSafeNormal();
-			if (!PalmNow.IsNearlyZero() && !PalmWanted.IsNearlyZero() && !Forearm.IsNearlyZero())
+				BestCost = Cost;
+				BestPole = PoleTry;
+				BestRoll = RollTry;
+			}
+		}
+		if (RollMost < 1.0)
+		{
+			break;
+		}
+	}
+	for (double Step = 10.0; Step > 0.2; Step *= 0.5)
+	{
+		for (int32 Again = 0; Again < 2; ++Again)
+		{
+			const double PoleTries[4] = { BestPole + Step, BestPole - Step, BestPole, BestPole };
+			const double RollTries[4] = { BestRoll, BestRoll, FMath::Min(BestRoll + Step, RollMost), FMath::Max(BestRoll - Step, -RollMost) };
+			for (int32 Try = 0; Try < 4; ++Try)
 			{
-				double Turn = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(PalmNow, PalmWanted), Forearm), FVector::DotProduct(PalmNow, PalmWanted));
-				// Going on from the turn it had: past half a turn the shortest way flips to the other side, and the hand went right
-				// round the other way in a frame. A forearm twists no further than TwoHandPalmMaxTurnDegrees either way.
-				if (bGripPalmTurnKnown)
+				const double Cost = CostAt(PoleTries[Try], RollTries[Try]);
+				if (Cost < BestCost)
 				{
-					Turn += UE_DOUBLE_TWO_PI * FMath::RoundToDouble((LastGripPalmTurn - Turn) / UE_DOUBLE_TWO_PI);
+					BestCost = Cost;
+					BestPole = PoleTries[Try];
+					BestRoll = RollTries[Try];
 				}
-				LastGripPalmTurn = Turn;
-				bGripPalmTurnKnown = Alpha > 0.f;
-				Turn = FMath::Clamp(Turn, -FMath::DegreesToRadians(static_cast<double>(GaitData.FistArmGripPalmMaxTurnBackDegrees)), FMath::DegreesToRadians(static_cast<double>(GaitData.FistArmGripPalmMaxTurnDegrees)));
-				// With the hold's palm all but along the forearm, the way it faces round the forearm is all but undecided and swings
-				// round fast as the blade moves: the hand turns to it only as far as it is clear, and keeps the knuckles' way there.
-				const double Clear = FVector::VectorPlaneProject(LeftRotation.RotateVector(PalmInHand), Forearm).Size();
-				const double Unclear = static_cast<double>(GaitData.FistArmGripPalmUnclearShare);
-				if (Unclear > 0.0)
-				{
-					Turn *= FMath::SmoothStep(Unclear, FMath::Min(Unclear + 0.4, 1.0), Clear);
-				}
-				static IConsoleVariable* PalmLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.GripLog"));
-				if (PalmLogVar && PalmLogVar->GetInt() != 0 && (PalmLogVar->GetInt() > 1 || GFrameCounter % 6 == 0))
-				{
-					static FQuat LastBase = FQuat::Identity;
-					static FQuat LastWanted = FQuat::Identity;
-					UE_LOG(LogAedir, Display, TEXT("[GripLog] the palm turned %.0f deg about the forearm to its hold, wanted off the forearm %.2f; since last the hand from the arm turned %.0f, its hold %.0f"), FMath::RadiansToDegrees(Turn),
-						FVector::VectorPlaneProject(LeftRotation.RotateVector(PalmInHand), Forearm).Size(), FMath::RadiansToDegrees(Left.GetRotation().AngularDistance(LastBase)), FMath::RadiansToDegrees(LeftRotation.AngularDistance(LastWanted)));
-					LastBase = Left.GetRotation();
-					LastWanted = LeftRotation;
-				}
-				Left.SetRotation((FQuat(Forearm, Turn * FMath::Clamp(Alpha, 0.f, 1.f)) * Left.GetRotation()).GetNormalized());
 			}
 		}
 	}
-	// The hand turns at the wrist towards its hold on the grip only so far: past that it would turn into the blade. The further
-	// off its hold it is, the less it reaches for it (none from TwoHandWristLetGoDegrees on): about half a turn off, the
-	// shortest way to it flips over from one frame to the next, and the hand went right round with it.
-	FQuat Towards = (LeftRotation * Left.GetRotation().Inverse()).GetNormalized();
-	if (Towards.W < 0.0)
+	double PoleTurn = BestPole;
+	if (bGripRollKnown)
 	{
-		Towards = -Towards;
+		// Critically damped, solved exactly over the frame, so it goes alike at any frame rate.
+		const double Seconds = FMath::Clamp(static_cast<double>(PoseDeltaSeconds), 0.0, 0.25);
+		const auto Spring = [Seconds](double Off, double& Speed, double Hz)
+		{
+			const double W = UE_DOUBLE_TWO_PI * FMath::Max(Hz, 0.1);
+			const double Fade = FMath::Exp(-W * Seconds);
+			const double B = Speed + W * Off;
+			const double Left = (Off + B * Seconds) * Fade;
+			Speed = (B - W * (Off + B * Seconds)) * Fade;
+			return Left;
+		};
+		PoleTurn = BestPole + Spring(-BestPole, GripPoleSpeed, GripElbowHz);
+		GripRollNow = BestRoll + Spring(GripRollNow - BestRoll, GripRollSpeed, GripRollHz);
 	}
-	FVector WristAxis;
-	float OffRadians = 0.f;
-	Towards.ToAxisAndAngle(WristAxis, OffRadians);
-	const float Off = FMath::RadiansToDegrees(OffRadians);
-	const float Turned = Off > GaitData.FistArmGripWristMaxDegrees ? GaitData.FistArmGripWristMaxDegrees / Off : 1.f;
-	const float LetGo = FMath::Max(GaitData.FistArmGripWristLetGoDegrees, 1.f);
-	const float Reach = LetGo >= 180.f ? 1.f : 1.f - FMath::SmoothStep(LetGo - 50.f, LetGo, Off);
-	static IConsoleVariable* OffLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.GripLog"));
-	if (OffLogVar && OffLogVar->GetInt() != 0 && (OffLogVar->GetInt() > 1 || GFrameCounter % 6 == 0))
+	else
 	{
-		UE_LOG(LogAedir, Display, TEXT("[GripLog] then %.0f deg off its hold, turned %.2f of that"), Off, Turned * Reach);
+		GripRollNow = BestRoll;
 	}
-	Left.SetRotation((FQuat(WristAxis, OffRadians * FMath::Clamp(Alpha, 0.f, 1.f) * Turned * Reach) * Left.GetRotation()).GetNormalized());
+	bGripRollKnown = true;
+	const FVector NewAxis = (Grip + FQuat(Blade, FMath::DegreesToRadians(GripRollNow)).RotateVector(Wrist - Grip) - Shoulder).GetSafeNormal();
+	const FVector PoleWay = FVector::VectorPlaneProject(FQuat(NewAxis, FMath::DegreesToRadians(PoleTurn)).RotateVector(PoleNow), NewAxis).GetSafeNormal();
+	GripPoleNow = ToTrunk(PoleWay);
+	const FSecondArm Arm = ArmFor(PoleWay, GripRollNow);
+	ApplyFistArm(CSPose, Bones, BoneNameSet.LeftHumerus, BoneNameSet.LeftRadius, BoneNameSet.LeftHand, MeshToWorld.TransformPosition(Arm.Wrist), MeshToWorld.TransformPosition(Arm.Elbow + PoleWay * 20.0), Alpha, 0.f, false, 0.f, FQuat::Identity, 0.f, Blade);
+	const float Share = FMath::Clamp(Alpha, 0.f, 1.f);
+	FTransform Upper = CSPose.GetComponentSpaceTransform(LeftHumerus);
+	FTransform Lower = CSPose.GetComponentSpaceTransform(LeftRadius);
+	FTransform Left = CSPose.GetComponentSpaceTransform(LeftHand);
+	const FVector Along = (Lower.GetLocation() - Upper.GetLocation()).GetSafeNormal();
+	const FVector Fore = (Left.GetLocation() - Lower.GetLocation()).GetSafeNormal();
+	// The wrist bends to the hold only as far as a wrist goes, eased in short of it; past that the hand lies aslant on the grip.
+	FQuat HandWanted = Arm.Hand;
+	{
+		const FVector Line = HandWanted.RotateVector(HandLine);
+		const double Bend = FMath::Acos(FMath::Clamp(FVector::DotProduct(Line, Fore), -1.0, 1.0));
+		const FVector Axis = FVector::CrossProduct(Line, Fore).GetSafeNormal();
+		const double From = FMath::DegreesToRadians(FMath::Max(GripWristBendDegreesMinMax.X, 0.0));
+		const double Most = FMath::Max(FMath::DegreesToRadians(GripWristBendDegreesMinMax.Y), From + 0.01);
+		if (Bend > From && !Axis.IsNearlyZero())
+		{
+			const double Kept = From + (Most - From) * (1.0 - FMath::Exp(-(Bend - From) / (Most - From)));
+			HandWanted = (FQuat(Axis, Bend - Kept) * HandWanted).GetNormalized();
+		}
+	}
+	// The shoulder turns the upper arm about its length until the elbow folds its own way, and the forearm turns about itself
+	// for the hand, no further than one goes, so the wrist is left only its bend: left to the wrist, the turn stood far past
+	// its end, and the hand was held there and shook.
+	{
+		const FVector Fold = FVector::VectorPlaneProject(Fore, Along);
+		const FVector Own = FVector::VectorPlaneProject(Upper.GetRotation().GetAxisY(), Along).GetSafeNormal();
+		const double Folded = FMath::SmoothStep(0.15, 0.45, Fold.Size());
+		if (!Own.IsNearlyZero() && Folded > 0.0)
+		{
+			const FVector Wanted = Fold.GetSafeNormal();
+			const double Round = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(Own, Wanted), Along), FVector::DotProduct(Own, Wanted)) * Folded * Share;
+			Upper.SetRotation((FQuat(Along, Round) * Upper.GetRotation()).GetNormalized());
+			Lower.SetRotation((FQuat(Fore, Round) * Lower.GetRotation()).GetNormalized());
+		}
+		const FQuat RestOnForearm = RefCSPose.GetComponentSpaceTransform(LeftRadius).GetRotation().Inverse() * RefCSPose.GetComponentSpaceTransform(LeftHand).GetRotation();
+		FQuat Swing;
+		FQuat Twist;
+		(HandWanted * (Lower.GetRotation() * RestOnForearm).Inverse()).GetNormalized().ToSwingTwist(Fore, Swing, Twist);
+		double Turn = Twist.GetTwistAngle(Fore);
+		// The same turn a whole one round either way: the one nearest the turn it has.
+		if (bForearmTwistKnown[0])
+		{
+			Turn += UE_DOUBLE_TWO_PI * FMath::RoundToDouble((ForearmTwistWas[0] - Turn) / UE_DOUBLE_TWO_PI);
+		}
+		const double Most = FMath::DegreesToRadians(static_cast<double>(FMath::Max(GripForearmTurnMostDegrees, 1.f)));
+		if (FMath::Abs(Turn) > UE_DOUBLE_PI + Most * 0.25)
+		{
+			Turn = FMath::UnwindRadians(Turn);
+		}
+		ForearmTwistWas[0] = Turn;
+		bForearmTwistKnown[0] = true;
+		const double From = Most * 0.75;
+		const double Kept = FMath::Abs(Turn) <= From ? Turn : FMath::Sign(Turn) * (From + (Most - From) * (1.0 - FMath::Exp(-(FMath::Abs(Turn) - From) / (Most - From))));
+		Lower.SetRotation((FQuat(Fore, Kept * Share) * Lower.GetRotation()).GetNormalized());
+	}
+	Left.SetRotation(FQuat::Slerp(Left.GetRotation(), HandWanted, Share).GetNormalized());
+	CSPose.SetComponentSpaceTransform(LeftHumerus, Upper);
+	CSPose.SetComponentSpaceTransform(LeftRadius, Lower);
 	CSPose.SetComponentSpaceTransform(LeftHand, Left);
+	static IConsoleVariable* GripLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.GripLog"));
+	if (GripLogVar && GripLogVar->GetInt() != 0 && (GripLogVar->GetInt() > 1 || GFrameCounter % 6 == 0))
+	{
+		UE_LOG(LogAedir, Display, TEXT("[GripArm] round the grip %.0f (to %.0f), elbow to go %.0f, wrist bent %.0f, forearm turned %.0f (from its own %.0f), cost %.2f, elbow ahead %.1f out %.1f below %.1f"), GripRollNow, BestRoll, BestPole, Arm.Bend, Arm.Turn, FMath::RadiansToDegrees(ForearmTwistWas[0]), Arm.Cost,
+			FVector::DotProduct(Arm.Elbow - ChestMiddle, TrunkAhead), FVector::DotProduct(Arm.Elbow - ChestMiddle, TrunkOut), FVector::DotProduct(Arm.Elbow - ChestMiddle, TrunkDown));
+	}
 }
 
 void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, const FBoneContainer& Bones, const FName& HumerusName, const FName& RadiusName, const FName& HandName, const FVector& FistWorld, const FVector& ElbowWorld, float Alpha, float TurnDegrees,
@@ -1344,9 +1608,51 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 	FTransform SolvedRadius = RadiusTransform;
 	SolvedRadius.SetTranslation(SolvedElbow);
 	SolvedRadius.SetRotation(RadiusDelta * HumerusDelta * RadiusTransform.GetRotation());
+	FQuat ArmRoll = FQuat::Identity;
+	// Held up with a weapon, the shoulder turns the upper arm about its length until the elbow folds its own way, and the
+	// forearm with it, here rather than after the hand is set: turned after, the forearm was rolled under a hand that kept
+	// its turn, and the wrist was asked round far past its end.
+	if (bArmed)
+	{
+		const FVector Along = (SolvedElbow - Shoulder).GetSafeNormal();
+		const FVector Fore = (SolvedWrist - SolvedElbow).GetSafeNormal();
+		const FVector Bend = FVector::VectorPlaneProject(Fore, Along);
+		// The way the elbow folds, as the upper arm carries it: the side of its own axis the forearm lies to in the pose the
+		// arm came in with, where that elbow is bent at all; the mirrored skeleton's sides otherwise.
+		const bool bLeftArm = HandName.ToString().EndsWith(TEXT("_l"));
+		const FVector CameAlong = (Elbow - Shoulder).GetSafeNormal();
+		const FVector CameFold = FVector::VectorPlaneProject((Wrist - Elbow).GetSafeNormal(), CameAlong);
+		const double CameSide = FVector::DotProduct(HumerusTransform.GetRotation().GetAxisY(), CameFold);
+		const double FoldSide = CameFold.Size() > 0.15 && FMath::Abs(CameSide) > 0.05 ? FMath::Sign(CameSide) : (bLeftArm ? 1.0 : -1.0);
+		const FVector Own = FVector::VectorPlaneProject(SolvedHumerus.GetRotation().GetAxisY() * FoldSide, Along).GetSafeNormal();
+		static const IConsoleVariable* FoldLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.SwingLog"));
+		const float Folded = FMath::SmoothStep(0.15f, 0.45f, static_cast<float>(Bend.Size()));
+		// How far round from its own fold side the solved elbow bends, about the upper arm (degrees, for the log).
+		const double SeenRound = Own.IsNearlyZero() || Bend.IsNearlyZero() ? 0.0 : FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(Own, Bend.GetSafeNormal()), Along), FVector::DotProduct(Own, Bend.GetSafeNormal())));
+		// Low, the elbow keeps close to its own fold (ArmedElbowFreeLowDegrees); raised, it is let lie as far round as the fists'.
+		const float Rise = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(static_cast<float>(FVector::DotProduct(Along, ActorToMesh.RotateVector(FVector::UpVector))), -1.f, 1.f)));
+		const float RiseShare = FMath::SmoothStep(static_cast<float>(ArmedElbowFreeRiseMinMax.X), FMath::Max(static_cast<float>(ArmedElbowFreeRiseMinMax.Y), static_cast<float>(ArmedElbowFreeRiseMinMax.X) + 1.f), Rise);
+		const float FreeDegrees = FMath::Lerp(FMath::Min(ArmedElbowFreeLowDegrees, GaitData.FistArmElbowFreeDegrees), GaitData.FistArmElbowFreeDegrees, RiseShare);
+		UE_CLOG(FoldLog && FoldLog->GetInt() != 0 && GFrameCounter % 30 == 0, LogAedir, Display, TEXT("[ElbowFold] %s folds to %+.0f of the upper arm's Y (came bent %.2f, side %.2f; the mirrored guess %+.0f); solved bent %.2f, %+.0f deg round from that side, folded %.2f; upper arm %+.0f deg over level, let lie %.0f round"),
+			*HandName.ToString(), FoldSide, CameFold.Size(), CameSide, bLeftArm ? 1.0 : -1.0, Bend.Size(), SeenRound, Folded, Rise, FreeDegrees);
+		if (!Along.IsNearlyZero() && !Fore.IsNearlyZero() && !Own.IsNearlyZero() && Folded > 0.f)
+		{
+			const FVector Wanted = Bend.GetSafeNormal();
+			// Only as far as the elbow's fold is past where it is let lie either side, as the later turn of the elbow has it:
+			// turned all the way round to it the upper arm was wrung about itself far past a shoulder's turn over the head.
+			const double Round = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(Own, Wanted), Along), FVector::DotProduct(Own, Wanted));
+			const double Free = FMath::DegreesToRadians(FMath::Clamp(static_cast<double>(FreeDegrees), 0.0, 179.0));
+			const double Angle = FMath::Sign(Round) * FMath::Max(FMath::Abs(Round) - Free, 0.0) * Folded;
+			SolvedHumerus.SetRotation((FQuat(Along, Angle) * SolvedHumerus.GetRotation()).GetNormalized());
+			ArmRoll = FQuat(Fore, Angle);
+			SolvedRadius.SetRotation((ArmRoll * SolvedRadius.GetRotation()).GetNormalized());
+		}
+	}
 	FTransform SolvedHand = HandTransform;
 	SolvedHand.SetTranslation(SolvedWrist);
-	SolvedHand.SetRotation(RadiusDelta * HumerusDelta * HandTransform.GetRotation());
+	SolvedHand.SetRotation(ArmRoll * RadiusDelta * HumerusDelta * HandTransform.GetRotation());
+	// The hand as it would be carried on the forearm with the wrist as the pose had it.
+	const FQuat OnForearm = SolvedHand.GetRotation();
 	// A fist keeps its wrist straight: the back of the hand runs on along the forearm, and the hand is turned about it so
 	// the palm faces in, the row of knuckles from the little finger to the first leaning up and back (thumb side towards the face in the guard, on top in a straight blow).
 	const FString Suffix = HandName.ToString().Right(2);
@@ -1398,7 +1704,73 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 		}
 		const FQuat HandFrame = FRotationMatrix::MakeFromXY(BackOfHand, KnuckleRow).ToQuat();
 		// Turned over about the forearm as the fists ask, drawn out to the side.
-		RowWanted = FQuat(Forearm, FMath::DegreesToRadians(TurnDegrees)).RotateVector(RowWanted.GetSafeNormal());
+		const int32 FlatSlot = Suffix == TEXT("_l") ? 0 : 1;
+		if (bArmed && BladeAim > 0.f && PoseDeltaSeconds > KINDA_SMALL_NUMBER && (GaitData.FistArmBladeFlat[FlatSlot] > 0.f || FMath::Abs(FlatRollNow[FlatSlot]) > 0.1))
+		{
+			// Cutting flat, the blade is laid into the plane of the cut by the forearm as much as by the wrist: the wrist alone
+			// bends only so far, and what it was short of stood the point up over the plane near either end. Of the turns within
+			// reach, the one that brings the point to its height, then nearest the way it goes, then the least turn.
+			double BestRoll = 0.0;
+			if (GaitData.FistArmBladeFlat[FlatSlot] > 0.f && !AimWayMesh.IsNearlyZero())
+			{
+				const FVector Upright = ActorToMesh.RotateVector(FVector::UpVector);
+				const FVector Way = AimWayMesh.GetSafeNormal();
+				const FVector Row = RowWanted.GetSafeNormal();
+				const double Bend = FMath::DegreesToRadians(static_cast<double>(BladeBendDegrees));
+				const double WayUp = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(Way, Upright), -1.0, 1.0)));
+				const double Most = FMath::Clamp(static_cast<double>(GaitData.FistArmFlatRollMostDegrees), 0.0, 180.0);
+				const auto CostOf = [&](double Roll)
+				{
+					const FVector Turned = FQuat(Forearm, FMath::DegreesToRadians(TurnDegrees + Roll)).RotateVector(Row);
+					const FVector Blade = (FRotationMatrix::MakeFromXY(Forearm, Turned).ToQuat() * HandFrame.Inverse() * ItemInHand).GetAxisX();
+					FVector Axis;
+					double Angle = 0.0;
+					FQuat::FindBetweenNormals(Blade, Way).ToAxisAndAngle(Axis, Angle);
+					// As the hand will really lie, with the wrist's own bend up or down on top.
+					const FQuat HandLaid = FQuat(Axis, FMath::Min(Angle, Bend)) * FRotationMatrix::MakeFromXY(Forearm, Turned).ToQuat() * HandFrame.Inverse();
+					const FVector PalmWay = FVector::CrossProduct(HandLaid.RotateVector(BackOfHand), HandLaid.RotateVector(KnuckleRow)).GetSafeNormal();
+					const FVector Laid = (FQuat(PalmWay, FMath::DegreesToRadians(static_cast<double>(WristUpDegrees))) * HandLaid * ItemInHand).GetAxisX();
+					const double UpOff = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(Laid, Upright), -1.0, 1.0))) - WayUp;
+					const double WayOff = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Laid, Way), -1.0, 1.0)));
+					return FMath::Square(UpOff / 10.0) + FMath::Square(WayOff / 40.0) + 0.3 * FMath::Square(Roll / 60.0) + 0.3 * FMath::Square((Roll - FlatRollNow[FlatSlot]) / 60.0);
+				};
+				double BestCost = CostOf(0.0);
+				const auto TryRoll = [&](double Roll)
+				{
+					Roll = FMath::Clamp(Roll, -Most, Most);
+					const double Cost = CostOf(Roll);
+					if (Cost < BestCost)
+					{
+						BestCost = Cost;
+						BestRoll = Roll;
+					}
+				};
+				for (double Roll = -Most; Roll <= Most + 0.1; Roll += 15.0)
+				{
+					TryRoll(Roll);
+				}
+				for (double Finer = 7.5; Finer > 0.5; Finer *= 0.5)
+				{
+					const double BestSoFar = BestRoll;
+					TryRoll(BestSoFar - Finer);
+					TryRoll(BestSoFar + Finer);
+				}
+				BestRoll *= FMath::Clamp(static_cast<double>(GaitData.FistArmBladeFlat[FlatSlot]), 0.0, 1.0);
+			}
+			// Critically damped, solved exactly over the frame, so it goes alike at any frame rate.
+			const double Seconds = FMath::Min(static_cast<double>(PoseDeltaSeconds), 0.25);
+			const double W = UE_DOUBLE_TWO_PI * FMath::Max(static_cast<double>(GaitData.FistArmFlatRollHz), 0.5);
+			const double Off = FlatRollNow[FlatSlot] - BestRoll;
+			const double Fade = FMath::Exp(-W * Seconds);
+			const double Gain = FlatRollSpeed[FlatSlot] + W * Off;
+			FlatRollNow[FlatSlot] = BestRoll + (Off + Gain * Seconds) * Fade;
+			FlatRollSpeed[FlatSlot] = (Gain - W * (Off + Gain * Seconds)) * Fade;
+		}
+		else
+		{
+			FlatRollNow[FlatSlot] = FlatRollSpeed[FlatSlot] = 0.0;
+		}
+		RowWanted = FQuat(Forearm, FMath::DegreesToRadians(TurnDegrees + FlatRollNow[FlatSlot])).RotateVector(RowWanted.GetSafeNormal());
 		const FQuat WantedFrame = FRotationMatrix::MakeFromXY(Forearm, RowWanted).ToQuat();
 		FQuat HandRotation = WantedFrame * HandFrame.Inverse();
 		// The rest of the way ahead is the wrist's, bent no further than a wrist goes.
@@ -1420,13 +1792,17 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 			const FVector Upright = ActorToMesh.RotateVector(FVector::UpVector);
 			const FVector Pointing = FVector::VectorPlaneProject((HandRotation * ItemInHand).GetAxisX(), Upright);
 			const FVector Wanted = FVector::VectorPlaneProject(AimWay, Upright);
-			if (Pointing.Size() > 0.3 && Wanted.Size() > 0.3)
+			// Stood up near upright the point has no side to be off to: it is let go of evenly on the way there, never all in one
+			// frame as the blade passes a height, which snapped the wrist round on the way up from the middle.
+			const float LevelFrom = static_cast<float>(BladeSideLevelShareMinMax.X);
+			const float Level = FMath::SmoothStep(LevelFrom, FMath::Max(static_cast<float>(BladeSideLevelShareMinMax.Y), LevelFrom + 0.01f), static_cast<float>(FMath::Min(Pointing.Size(), Wanted.Size())));
+			if (Level > 0.f)
 			{
 				const double Most = FMath::DegreesToRadians(static_cast<double>(GaitData.FistArmBladeSideDegrees));
 				const double Side = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(Pointing, Wanted), Upright), FVector::DotProduct(Pointing, Wanted));
 				static IConsoleVariable* AimLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.GripLog"));
 				UE_CLOG(AimLogVar && AimLogVar->GetInt() != 0 && GFrameCounter % 30 == 0, LogAedir, Display, TEXT("[GripLog] the point %.0f deg aside of where it aims, aimed %.2f, ahead %.2f, the weight %.2f"), FMath::RadiansToDegrees(Side), BladeAim, BladeAhead, Alpha);
-				HandRotation = FQuat(Upright, FMath::Clamp(Side, -Most, Most) * FMath::Clamp(BladeAim, 0.f, 1.f) * FMath::Clamp(BladeAhead, 0.f, 1.f)) * HandRotation;
+				HandRotation = FQuat(Upright, FMath::Clamp(Side, -Most, Most) * Level * FMath::Clamp(BladeAim, 0.f, 1.f) * FMath::Clamp(BladeAhead, 0.f, 1.f)) * HandRotation;
 			}
 		}
 		// Then the wrist bends in its own way, about the palm's normal, without turning the hand about the forearm: up
@@ -1460,7 +1836,18 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 			const FVector FaceNow = FVector::VectorPlaneProject(ItemRotation.RotateVector(Flat), Blade).GetSafeNormal();
 			const FVector FaceWanted = FVector::CrossProduct(Blade, Going).GetSafeNormal();
 			const float Most = FMath::Clamp(GaitData.FistArmEdgeLeadMaxDegrees, 0.f, 180.f);
-			if (Weight > 0.f && !FaceNow.IsNearlyZero() && !FaceWanted.IsNearlyZero())
+			// One edge only, an axe's bit: turned to lead along the way the middle goes, not whichever face is nearer.
+			const FVector Bit = GaitData.FistArmItemBit[Slot];
+			const FVector BitNow = Bit.IsNearlyZero() ? FVector::ZeroVector : FVector::VectorPlaneProject(ItemRotation.RotateVector(Bit), Blade).GetSafeNormal();
+			const FVector GoingWay = Going.GetSafeNormal();
+			if (Weight > 0.f && !BitNow.IsNearlyZero() && !GoingWay.IsNearlyZero())
+			{
+				const float BitOff = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(FVector::DotProduct(FVector::CrossProduct(BitNow, GoingWay), Blade)), static_cast<float>(FVector::DotProduct(BitNow, GoingWay))));
+				// Too far round from where it is turned now, the back leads: the nearer way round to that.
+				const float Off = FMath::Abs(BitOff - EdgeRollNow[Slot]) <= GaitData.FistArmBitFirstMostDegrees ? BitOff : BitOff > 0.f ? BitOff - 180.f : BitOff + 180.f;
+				Wanted = FMath::Clamp(Off, -Most, Most) * Weight;
+			}
+			else if (Weight > 0.f && !FaceNow.IsNearlyZero() && !FaceWanted.IsNearlyZero())
 			{
 				const float Off = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(FVector::DotProduct(FVector::CrossProduct(FaceNow, FaceWanted), Blade)), static_cast<float>(FVector::DotProduct(FaceNow, FaceWanted))));
 				// Either face will do: of the two, the one nearer the turn it has now, within what the wrist turns.
@@ -1475,7 +1862,7 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 				}
 				Wanted = FMath::Clamp(Best, -Most, Most) * Weight;
 			}
-			const float Step = FMath::FInterpTo(EdgeRollNow[Slot], Wanted, PoseDeltaSeconds, GaitData.FistArmEdgeLeadRate) - EdgeRollNow[Slot];
+			const float Step = (Wanted - EdgeRollNow[Slot]) * (1.f - FMath::Exp(-FMath::Max(GaitData.FistArmEdgeLeadRate, 0.f) * PoseDeltaSeconds));
 			const float MostStep = GaitData.FistArmEdgeLeadMaxDegreesPerSecond * PoseDeltaSeconds;
 			EdgeRollNow[Slot] += FMath::Clamp(Step, -MostStep, MostStep);
 			HandRotation = FQuat(Blade, FMath::DegreesToRadians(EdgeRollNow[Slot])) * HandRotation;
@@ -1488,14 +1875,182 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 			bEdgeMiddleKnown[Slot] = false;
 			EdgeRollNow[Slot] = 0.f;
 		}
+		// The blade's own way goes after the turn the hand asks for as a weight on a spring of its own, in the world so the body
+		// turning under it is not felt as a pull: the faster the mouse, the harder it pulls, never harder than the arm can turn
+		// the weapon. Caught fast in something, or let go, it is where the hand has it.
+		if (bArmed && BladeSpringHz[Slot] > 0.f && !GaitData.FistArmCaught[Slot] && PoseDeltaSeconds > KINDA_SMALL_NUMBER)
+		{
+			const FQuat Wanted = (MeshToWorld.GetRotation() * HandRotation).GetNormalized();
+			if (!bBladeTurnKnown[Slot])
+			{
+				BladeTurnNow[Slot] = Wanted;
+				BladeSpin[Slot] = FVector::ZeroVector;
+				bBladeTurnKnown[Slot] = true;
+				BladeTipWas[Slot] = FVector::ZeroVector;
+			}
+			const FQuat TurnWas = BladeTurnNow[Slot];
+			const float W = UE_TWO_PI * BladeSpringHz[Slot];
+			// The whole frame in steps short enough to stay damped as asked at any frame rate (a stall's frame taken as 0.1 s).
+			const float Seconds = FMath::Min(PoseDeltaSeconds, 0.1f);
+			const int32 Steps = FMath::Clamp(FMath::CeilToInt(Seconds * W / 0.2f), 1, 64);
+			const float Step = Seconds / Steps;
+			for (int32 Index = 0; Index < Steps; ++Index)
+			{
+				FVector Axis;
+				float Angle;
+				(Wanted * BladeTurnNow[Slot].Inverse()).GetNormalized().ToAxisAndAngle(Axis, Angle);
+				if (Angle > UE_PI)
+				{
+					Angle -= UE_TWO_PI;
+				}
+				FVector Accel = Axis * (Angle * W * W) - BladeSpin[Slot] * (2.f * BladeSpringDamping * W);
+				if (BladeSpringMostAccel[Slot] > 0.f)
+				{
+					Accel = Accel.GetClampedToMaxSize(BladeSpringMostAccel[Slot]);
+				}
+				BladeSpin[Slot] += Accel * Step;
+				const float Spun = static_cast<float>(BladeSpin[Slot].Size()) * Step;
+				if (Spun > KINDA_SMALL_NUMBER)
+				{
+					BladeTurnNow[Slot] = (FQuat(BladeSpin[Slot].GetSafeNormal(), Spun) * BladeTurnNow[Slot]).GetNormalized();
+				}
+			}
+			// The point (taken from the blade's middle, 0.6 of the way out from the grip) never faster than a real sword's: the
+			// turn this frame is cut short where it would carry it past that, and the spin with it.
+			const FVector TipInHand = GaitData.FistArmBladeMiddleInHand[Slot] / 0.6f;
+			const FVector HandAt = MeshToWorld.TransformPosition(SolvedHand.GetLocation());
+			auto TipFor = [&](const FQuat& Turn) { return HandAt + Turn.RotateVector(TipInHand); };
+			float TipSpeed = 0.f;
+			if (!BladeTipWas[Slot].IsZero() && BladeSpringMostTip > 0.f && !TipInHand.IsNearlyZero())
+			{
+				const float Reach = BladeSpringMostTip * Seconds;
+				if (FVector::Dist(TipFor(BladeTurnNow[Slot]), BladeTipWas[Slot]) > Reach)
+				{
+					// The share of this frame's turn that keeps the point within reach, found by halving.
+					float Low = 0.f;
+					float High = 1.f;
+					for (int32 Halving = 0; Halving < 8; ++Halving)
+					{
+						const float Mid = 0.5f * (Low + High);
+						(FVector::Dist(TipFor(FQuat::Slerp(TurnWas, BladeTurnNow[Slot], Mid)), BladeTipWas[Slot]) > Reach ? High : Low) = Mid;
+					}
+					BladeTurnNow[Slot] = FQuat::Slerp(TurnWas, BladeTurnNow[Slot], Low).GetNormalized();
+					BladeSpin[Slot] *= Low;
+				}
+				TipSpeed = static_cast<float>(FVector::Dist(TipFor(BladeTurnNow[Slot]), BladeTipWas[Slot])) / FMath::Max(Seconds, KINDA_SMALL_NUMBER);
+			}
+			BladeTipWas[Slot] = TipFor(BladeTurnNow[Slot]);
+			HandRotation = (MeshToWorld.GetRotation().Inverse() * BladeTurnNow[Slot]).GetNormalized();
+			static const IConsoleVariable* SpringLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.SwingLog"));
+			UE_CLOG(SpringLog && SpringLog->GetInt() != 0, LogAedir, Display, TEXT("[BladeSpring] slot %d at %.1f Hz, most %.0f rad/s2: %.1f deg behind, turning %.0f deg/s, point %.0f cm/s"), Slot, BladeSpringHz[Slot], BladeSpringMostAccel[Slot],
+				FMath::RadiansToDegrees(static_cast<float>(Wanted.AngularDistance(BladeTurnNow[Slot]))), FMath::RadiansToDegrees(static_cast<float>(BladeSpin[Slot].Size())), TipSpeed);
+		}
+		else
+		{
+			bBladeTurnKnown[Slot] = false;
+		}
+		// All the bends together kept to what a wrist goes, off the hand straight on along the forearm: added up they had asked
+		// a blade's wrist round past its end, and the arm, held at the end, was whipped on round after it. The turn about
+		// the forearm is the forearm's, and stays.
+		if (bArmed && GaitData.FistArmEdgeLeadMaxDegrees > 0.f)
+		{
+			const FQuat Straight = WantedFrame * HandFrame.Inverse();
+			const FQuat Bent = (Straight.Inverse() * HandRotation).GetNormalized();
+			FQuat BentSwing;
+			FQuat BentTwist;
+			Bent.ToSwingTwist(BackOfHand.GetSafeNormal(), BentSwing, BentTwist);
+			// A pole's guard bends its wrist further on purpose, and keeps that.
+			const float Most = FMath::DegreesToRadians(FMath::Clamp(FMath::Max(GaitData.FistArmEdgeLeadMaxDegrees, BladeBendDegrees), 1.f, 180.f));
+			const float SwingAngle = static_cast<float>(BentSwing.GetAngle());
+			if (SwingAngle > Most)
+			{
+				const FQuat Kept = FQuat::Slerp(FQuat::Identity, BentSwing, Most / SwingAngle).GetNormalized();
+				HandRotation = (Straight * Kept * BentTwist).GetNormalized();
+			}
+			static const IConsoleVariable* BendLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.SwingLog"));
+			UE_CLOG(BendLog && BendLog->GetInt() != 0, LogAedir, Display, TEXT("[WristBend] slot %d bent %.0f deg off the forearm, most %.0f, turned about it %.0f; the hand off the forearm's line %.0f deg"), Slot,
+				FMath::RadiansToDegrees(SwingAngle), FMath::RadiansToDegrees(Most), FMath::RadiansToDegrees(static_cast<float>(BentTwist.GetAngle())),
+				FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(HandRotation.RotateVector(BackOfHand.GetSafeNormal()), Forearm)), -1.f, 1.f))));
+		}
+		// The hand's turn about the forearm is the forearm's to make, as a person's is: the forearm is rolled with it, so the
+		// wrist is left only its bend.
+		if (bArmed)
+		{
+			FQuat RollSwing;
+			FQuat RollTwist;
+			(HandRotation * OnForearm.Inverse()).GetNormalized().ToSwingTwist(Forearm, RollSwing, RollTwist);
+			SolvedRadius.SetRotation((FQuat::Slerp(FQuat::Identity, RollTwist, Share) * SolvedRadius.GetRotation()).GetNormalized());
+			// But a forearm turns about itself only so far from the way it lies at rest on the upper arm, and goes from one
+			// side to the other the way round it came, never across the back: rolled with the hand all the way, it was wrung
+			// far past its end at either side and swung right round over the middle as the hand's shortest turn flipped. What
+			// it cannot turn, the hand does not either.
+			if (ForearmTwistMostDegrees > 0.f)
+			{
+				const auto TwistOf = [](const FQuat& Upper, const FQuat& Lower)
+				{
+					FQuat Swing;
+					FQuat Twist;
+					(Upper.Inverse() * Lower).GetNormalized().ToSwingTwist(FVector::XAxisVector, Swing, Twist);
+					return static_cast<double>(Twist.GetTwistAngle(FVector::XAxisVector));
+				};
+				const double Rest = TwistOf(HumerusTransform.GetRotation(), RadiusTransform.GetRotation());
+				const double Now = FMath::UnwindRadians(TwistOf(SolvedHumerus.GetRotation(), SolvedRadius.GetRotation()) - Rest);
+				const double Most = FMath::DegreesToRadians(static_cast<double>(ForearmTwistMostDegrees));
+				const double From = Most * FMath::Clamp(static_cast<double>(ForearmTwistSoftFromShare), 0.0, 0.99);
+				const auto Kept = [&](double Turn)
+				{
+					const double Size = FMath::Abs(Turn);
+					return Size <= From ? Turn : FMath::Sign(Turn) * (From + (Most - From) * (1.0 - FMath::Exp(-(Size - From) / FMath::Max(Most - From, 0.01))));
+				};
+				// The turn is the same a whole turn round either way: the one taken is the one the forearm can best reach, and
+				// of two near alike, the one on the side it is on now.
+				const double Was = bForearmTwistKnown[Slot] ? ForearmTwistWas[Slot] : 0.0;
+				double Turn = Now;
+				double BestPast = TNumericLimits<double>::Max();
+				for (const double Round : { 0.0, UE_DOUBLE_TWO_PI, -UE_DOUBLE_TWO_PI })
+				{
+					const double Try = Now + Round;
+					const double Past = FMath::Max(FMath::Abs(Try) - Most, 0.0) + FMath::Abs(Try - Was) * 0.25;
+					if (Past < BestPast)
+					{
+						BestPast = Past;
+						Turn = Try;
+					}
+				}
+				// And it turns about itself no faster than a forearm can (a frame long after a stall counted as a short one).
+				const double Step = FMath::DegreesToRadians(static_cast<double>(ForearmTwistPerSecond[Slot])) * FMath::Min(static_cast<double>(PoseDeltaSeconds), 0.1);
+				const double Taken = bForearmTwistKnown[Slot] && ForearmTwistPerSecond[Slot] > 0.f ? Was + FMath::Clamp(Kept(Turn) - Was, -Step, Step) : Kept(Turn);
+				const double Off = Taken - Turn;
+				ForearmTwistWas[Slot] = Taken;
+				bForearmTwistKnown[Slot] = true;
+				if (!FMath::IsNearlyZero(Off))
+				{
+					const FQuat Back(SolvedRadius.GetRotation().GetAxisX(), Off + (Turn - Now));
+					SolvedRadius.SetRotation((Back * SolvedRadius.GetRotation()).GetNormalized());
+					HandRotation = (Back * HandRotation).GetNormalized();
+				}
+				static const IConsoleVariable* TwistLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.SwingLog"));
+				UE_CLOG(TwistLog && TwistLog->GetInt() != 0 && GFrameCounter % 3 == 0, LogAedir, Display, TEXT("[ForearmTwist] slot %d asked %.0f deg about itself from rest, taken as %.0f, kept %.0f"), Slot,
+					FMath::RadiansToDegrees(Now), FMath::RadiansToDegrees(Turn), FMath::RadiansToDegrees(Taken));
+			}
+		}
 		// The hand turns the share of the way to the fist's own turn, from where the arm's turn has carried it.
 		SolvedHand.SetRotation(FQuat::Slerp(SolvedHand.GetRotation(), HandRotation, Share).GetNormalized());
 		// A blade caught fast in something fixed is held by its hand as it was when it bit: the wrist does not go on turning it.
-		if (bArmed && GaitData.FistArmCaught[Slot])
+		// Let go, the hand eases from that turn back to its own as the hold goes, instead of jumping there.
+		const float WristHold = bArmed ? FMath::Clamp(GaitData.FistArmCaughtWristHold[Slot], 0.f, 1.f) : 0.f;
+		if (WristHold > 0.f)
 		{
-			SolvedHand.SetRotation(FistHandTurnWas[Slot]);
+			SolvedHand.SetRotation(FQuat::Slerp(SolvedHand.GetRotation(), FistHandTurnWas[Slot], WristHold).GetNormalized());
 		}
-		FistHandTurnWas[Slot] = SolvedHand.GetRotation();
+		else
+		{
+			FistHandTurnWas[Slot] = SolvedHand.GetRotation();
+		}
+		static const IConsoleVariable* WristLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.SwingLog"));
+		UE_CLOG(WristLog && WristLog->GetInt() != 0 && bArmed, LogAedir, Display, TEXT("[WristStep] slot %d turned %.1f deg this frame, caught %d, hold %.2f"), Slot,
+			FMath::RadiansToDegrees(static_cast<float>(SolvedHand.GetRotation().AngularDistance(ArmedHandTurnLast[Slot]))), GaitData.FistArmCaught[Slot] ? 1 : 0, WristHold);
+		ArmedHandTurnLast[Slot] = SolvedHand.GetRotation();
 	}
 	CSPose.SetComponentSpaceTransform(Humerus, SolvedHumerus);
 	CSPose.SetComponentSpaceTransform(Radius, SolvedRadius);
@@ -2111,8 +2666,8 @@ void FAedirProceduralAnimProxy::ApplyLimpPose(FCSPose<FCompactPose>& CSPose, FCS
 	if (!GaitData.bDownAwakePose)
 	{
 		// Senseless or dead, a hand still closed round what it holds stays closed on it.
-		ApplyFingers(CSPose, Bones, LeftFingerBoneNames, GaitData.FistAlphaLeft, FistCurlSignLeft, 0.f);
-		ApplyFingers(CSPose, Bones, RightFingerBoneNames, GaitData.FistAlphaRight, FistCurlSignRight, 0.f);
+		ApplyFingers(CSPose, Bones, LeftFingerBoneNames, FingerFist(0), FistCurlSignLeft, 0.f);
+		ApplyFingers(CSPose, Bones, RightFingerBoneNames, FingerFist(1), FistCurlSignRight, 0.f);
 		return;
 	}
 	// Lying awake: the waist, the neck and the head turn to where it looks, and the fists are held up and thrown as standing,
@@ -2163,8 +2718,8 @@ void FAedirProceduralAnimProxy::ApplyLimpPose(FCSPose<FCompactPose>& CSPose, FCS
 			PoseArmWorld[Slot][2] = CSPose.GetComponentSpaceTransform(HandBone) * MeshToWorld;
 		}
 	}
-	ApplyFingers(CSPose, Bones, LeftFingerBoneNames, GaitData.FistAlphaLeft, FistCurlSignLeft, GaitData.PointAlpha[0]);
-	ApplyFingers(CSPose, Bones, RightFingerBoneNames, GaitData.FistAlphaRight, FistCurlSignRight, GaitData.PointAlpha[1]);
+	ApplyFingers(CSPose, Bones, LeftFingerBoneNames, FingerFist(0), FistCurlSignLeft, GaitData.PointAlpha[0]);
+	ApplyFingers(CSPose, Bones, RightFingerBoneNames, FingerFist(1), FistCurlSignRight, GaitData.PointAlpha[1]);
 	ApplyPointingFinger(CSPose, Bones, 0);
 	ApplyPointingFinger(CSPose, Bones, 1);
 }

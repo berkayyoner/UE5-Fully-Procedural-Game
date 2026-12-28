@@ -10,13 +10,16 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/WorldSettings.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/App.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Surface/AedirSurfaceSubsystem.h"
 #include "Weather/AedirWeatherManager.h"
 #include "Weather/AedirWeatherSubsystem.h"
 
 static TAutoConsoleVariable<int32> CVarAedirClothSoilDebug(TEXT("aedir.ClothSoilDebug"), 0, TEXT("The clothes show their soil instead of their cloth: red where dirt covers it, green how much dirt reaches there, blue how wet."));
+static TAutoConsoleVariable<int32> CVarAedirClothMotionLog(TEXT("aedir.ClothMotionLog"), 0, TEXT("Logs every frame how fast the cloth of each creature's clothes moves, in cm per second of real time (not of game time), with the frame's real and game time."));
 static TAutoConsoleVariable<int32> CVarAedirClothSoilLog(TEXT("aedir.ClothSoilLog"), 0, TEXT("Logs the player's cloth soil twice a second: wetness, shelter, the dirt of each region, mud share, and how far the cloth's hem hangs from the body's middle."));
 
 // For tests and shots: aedir.ClothSoilSet <wet 0-1> <dirt 0-1 on every region> <mud share 0-1> sets the player's at once.
@@ -90,6 +93,10 @@ void UAedirClothSoilComponent::BeginPlay()
 void UAedirClothSoilComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	if (CVarAedirClothMotionLog.GetValueOnGameThread() != 0)
+	{
+		LogClothMotion(DeltaTime);
+	}
 	const FVector Place = GetOwner()->GetActorLocation();
 	if ((bPlaced && FVector::DistSquared(Place, LastPlace) > FMath::Square(SettleMoveCm)) || (LastDelta > 0.f && DeltaTime > SettleHitchSeconds && DeltaTime > LastDelta * SettleHitchRatio))
 	{
@@ -488,6 +495,97 @@ void UAedirClothSoilComponent::SetSoil(float NewWetness, float NewDirt, float Ne
 	}
 	MudShare = FMath::Clamp(NewMudShare, 0.f, 1.f);
 	bDirty = true;
+}
+
+void UAedirClothSoilComponent::GetSoilState(float& OutWetness, TArray<float>& OutDirt, float& OutMudShare) const
+{
+	OutWetness = Wetness;
+	OutDirt = Dirt;
+	OutMudShare = MudShare;
+}
+
+void UAedirClothSoilComponent::SetSoilState(float NewWetness, const TArray<float>& NewDirt, float NewMudShare)
+{
+	Wetness = FMath::Clamp(NewWetness, 0.f, 1.f);
+	Dirt.SetNumZeroed(static_cast<int32>(EAedirSoilRegion::Count));
+	for (int32 Region = 0; Region < Dirt.Num(); ++Region)
+	{
+		Dirt[Region] = NewDirt.IsValidIndex(Region) ? FMath::Clamp(NewDirt[Region], 0.f, 1.f) : 0.f;
+	}
+	MudShare = FMath::Clamp(NewMudShare, 0.f, 1.f);
+	bDirty = true;
+}
+
+void UAedirClothSoilComponent::HoldCloth(bool bHold)
+{
+	TArray<AActor*> Actors = { GetOwner() };
+	GetOwner()->GetAttachedActors(Actors, false, true);
+	for (AActor* Actor : Actors)
+	{
+		TInlineComponentArray<USkeletalMeshComponent*> Meshes(Actor);
+		for (USkeletalMeshComponent* Mesh : Meshes)
+		{
+			if (!Mesh || !Mesh->GetSkeletalMeshAsset() || Mesh->GetSkeletalMeshAsset()->GetMeshClothingAssets().IsEmpty())
+			{
+				continue;
+			}
+			if (bHold)
+			{
+				Mesh->SuspendClothingSimulation();
+			}
+			else
+			{
+				// It goes on from where it was held, its speed then dropped rather than taken up as one great step.
+				Mesh->ResumeClothingSimulation();
+				Mesh->ForceClothNextUpdateTeleport();
+			}
+		}
+	}
+}
+
+void UAedirClothSoilComponent::LogClothMotion(float DeltaTime)
+{
+	// The fastest and the average cloth particle of each simulated piece, over the real time since the last frame.
+	const float RealSeconds = FMath::Max(static_cast<float>(FApp::GetDeltaTime()), 1e-4f);
+	TArray<AActor*> Actors = { GetOwner() };
+	GetOwner()->GetAttachedActors(Actors, false, true);
+	for (AActor* Actor : Actors)
+	{
+		TInlineComponentArray<USkeletalMeshComponent*> Meshes(Actor);
+		for (USkeletalMeshComponent* Mesh : Meshes)
+		{
+			if (!Mesh || !Mesh->GetSkeletalMeshAsset() || Mesh->GetSkeletalMeshAsset()->GetMeshClothingAssets().IsEmpty())
+			{
+				continue;
+			}
+			TArray<FVector3f>& Last = LastClothPoints.FindOrAdd(Mesh);
+			TArray<FVector3f> Now;
+			int32 Lod = INDEX_NONE;
+			for (const TPair<int32, FClothSimulData>& Data : Mesh->GetCurrentClothingData_GameThread())
+			{
+				Lod = Data.Value.LODIndex;
+				for (const FVector3f& Point : Data.Value.Positions)
+				{
+					Now.Add(FVector3f(Data.Value.Transform.TransformPosition(FVector(Point))));
+				}
+			}
+			float Most = 0.f;
+			float Sum = 0.f;
+			if (Last.Num() == Now.Num())
+			{
+				for (int32 Index = 0; Index < Now.Num(); ++Index)
+				{
+					const float Speed = FVector3f::Dist(Now[Index], Last[Index]) / RealSeconds;
+					Most = FMath::Max(Most, Speed);
+					Sum += Speed;
+				}
+			}
+			UE_LOG(LogAedir, Display, TEXT("[ClothMotion] %s %s: %d points, lod %d, fastest %.1f cm/s, average %.1f cm/s, real %.4f s, game %.6f s (world %.6f s, time %.5f), suspended %d"),
+				*GetOwner()->GetName(), *Mesh->GetName(), Now.Num(), Lod, Most, Now.Num() > 0 ? Sum / Now.Num() : 0.f, RealSeconds, DeltaTime, GetWorld()->GetDeltaSeconds(),
+				GetWorld()->GetWorldSettings() ? GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation() : 1.f, Mesh->IsClothingSimulationSuspended() ? 1 : 0);
+			Last = MoveTemp(Now);
+		}
+	}
 }
 
 void UAedirClothSoilComponent::LogSoil() const

@@ -19,6 +19,7 @@
 #include "NiagaraSystem.h"
 #include "ProceduralMeshComponent.h"
 #include "Sound/SoundBase.h"
+#include "Net/AedirSessionSubsystem.h"
 #include "UI/AedirMenuSubsystem.h"
 
 namespace
@@ -125,6 +126,10 @@ void AAedirMenuGameMode::StartPlay()
 	Super::StartPlay();
 
 	UWorld* World = GetWorld();
+	if (UAedirSessionSubsystem* Sessions = GetGameInstance()->GetSubsystem<UAedirSessionSubsystem>())
+	{
+		Sessions->MarkTitleScreenReached();
+	}
 	APlayerController* Player = World->GetFirstPlayerController();
 	if (!Player)
 	{

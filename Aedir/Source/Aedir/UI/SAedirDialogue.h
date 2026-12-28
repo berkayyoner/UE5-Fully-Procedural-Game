@@ -13,9 +13,11 @@ class STextBlock;
 class AEDIR_API SAedirDialogue : public SCompoundWidget
 {
 public:
-	SLATE_BEGIN_ARGS(SAedirDialogue) {}
+	SLATE_BEGIN_ARGS(SAedirDialogue) : _OrdersOnly(false) {}
 		SLATE_ARGUMENT(TWeakObjectPtr<AAedirNpc>, Npc)
 		SLATE_ARGUMENT(TWeakObjectPtr<AAedirPlayerCharacter>, Player)
+		// The orders to a follower alone, with no greeting.
+		SLATE_ARGUMENT(bool, OrdersOnly)
 		SLATE_EVENT(FSimpleDelegate, OnClose)
 	SLATE_END_ARGS()
 
@@ -45,6 +47,7 @@ private:
 	TSharedPtr<STextBlock> SpeechText;
 	TSharedPtr<STextBlock> StandingText;
 	int32 Selected = 0;
+	bool bOrdersOnly = false;
 	// The first line shown when there are more than fit in the column.
 	int32 FirstVisible = 0;
 	bool bClosing = false;

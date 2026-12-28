@@ -8,6 +8,7 @@ class UAudioComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UNiagaraComponent;
+class UNiagaraSystem;
 class UPointLightComponent;
 class UStaticMeshComponent;
 
@@ -137,6 +138,10 @@ private:
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UAudioComponent> Roar;
+
+	// The spray thrown up where the water lands, loaded once with the fall rather than looked up for every burst.
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> Spray;
 
 	FVector Landing = FVector::ZeroVector;
 	FVector Across = FVector::RightVector;

@@ -8,7 +8,12 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
 #include "IPAddress.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/App.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "SocketSubsystem.h"
 
 namespace
@@ -16,6 +21,11 @@ namespace
 	const FName SessionPlayMap(TEXT("/Game/Aedir/Maps/Lvl_AedirTest"));
 	const FName SessionMenuMap(TEXT("/Game/Aedir/Maps/Lvl_MainMenu"));
 	constexpr int32 SessionCoopPlayers = 4;
+
+	TAutoConsoleVariable<int32> CVarSessionEditorPlayTitleScreen(
+		TEXT("aedir.EditorPlayTitleScreen"),
+		1,
+		TEXT("1: the editor's Play opens the title screen first, as the launched game does. 0: Play drops straight into the open level."));
 
 	TArray<FString> SessionExistingSlots(const UAedirSaveSubsystem& Saves)
 	{
@@ -119,6 +129,41 @@ bool UAedirSessionSubsystem::StartFromSave(const FString& Slot, bool bHost)
 	Saves->PendingLoadSlot = Slot;
 	UGameplayStatics::OpenLevel(World, SessionPlayMap, true, bHost ? FString::Printf(TEXT("listen?MaxPlayers=%d"), SessionCoopPlayers) : FString());
 	return true;
+}
+
+bool UAedirSessionSubsystem::ShouldOpenTitleScreenFirst(const UWorld* World)
+{
+	if (bTitleScreenChecked || !World)
+	{
+		return false;
+	}
+	bTitleScreenChecked = true;
+
+	// A world opened to host, or by another player's travel, is already past the title screen.
+	if (World->GetNetMode() != NM_Standalone || World->URL.HasOption(TEXT("listen")))
+	{
+		return false;
+	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("AedirTitleFirst")))
+	{
+		return true;
+	}
+	if (World->WorldType != EWorldType::PIE || CVarSessionEditorPlayTitleScreen.GetValueOnGameThread() == 0)
+	{
+		return false;
+	}
+	// Tests and scripted runs go straight into the level they asked for.
+	return !GIsAutomationTesting && !FApp::IsUnattended() && !FParse::Param(FCommandLine::Get(), TEXT("AedirSkipMenu"));
+}
+
+void UAedirSessionSubsystem::OpenTitleScreen()
+{
+	if (UWorld* World = GetWorld())
+	{
+		bTitleScreenChecked = true;
+		UE_LOG(LogAedir, Log, TEXT("Opening the title screen before %s"), *World->GetMapName());
+		UGameplayStatics::OpenLevel(World, SessionMenuMap, true);
+	}
 }
 
 bool UAedirSessionSubsystem::JoinWithCharacter(const FString& Address, const FString& CharacterSlot)

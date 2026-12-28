@@ -34,24 +34,39 @@
 #include "Sound/SoundBase.h"
 #include "Surface/AedirSurfaceSubsystem.h"
 #include "TimerManager.h"
+#include "Weather/AedirSkyBodiesComponent.h"
 #include "Weather/AedirWeatherSettings.h"
 
 namespace
 {
-	// The day: it starts at nine in the morning and goes round in 72 real minutes; the sun stands this high at noon, it is
-	// full day once it is this high and night once it is this far below the horizon. The moon stands this high, gives this
-	// many lux in this blue, and at night the sky gives this share of its daylight.
+	// The day: it starts at nine in the morning and goes round in 72 real minutes; it is full day once the sun is this high
+	// and night once it is this far below the horizon (how high the sun stands is AedirSky's). At night the sky gives this
+	// share of its daylight; the moons and their light are in the weather settings.
 	TAutoConsoleVariable<float> CVarAedirHour(TEXT("aedir.Hour"), -1.f, TEXT("Holds the time of day at this hour (0 to 24); below 0 the day goes round."));
+	TAutoConsoleVariable<int32> CVarAedirDay(TEXT("aedir.Day"), -1, TEXT("For pictures: puts the clock on this day of the game (0 the first), keeping the hour; below 0 the days go on by themselves."));
 	TAutoConsoleVariable<FString> CVarAedirCloudTry(TEXT("aedir.CloudTry"), TEXT(""), TEXT("For measuring: cover and density for the clouds, over the weather's (\"0.2_0.05_0\"); empty for the weather's own."));
+	TAutoConsoleVariable<float> CVarAedirSkyLog(TEXT("aedir.SkyLog"), 0.f, TEXT("For measuring: every this many real seconds logs the clock, the sun, the moons, the eclipse and the lights (0 off)."));
+	TAutoConsoleVariable<int32> CVarAedirSkyLook(TEXT("aedir.SkyLook"), 0, TEXT("For pictures: keeps the view on 1 the sun, 2 the lesser moon, 3 the greater moon, 4 between the moons (0 off)."));
+	TAutoConsoleVariable<float> CVarAedirSkyZoom(TEXT("aedir.SkyZoom"), 0.f, TEXT("For pictures: holds the view's field of view at this many degrees (0 off)."));
 	TAutoConsoleVariable<float> CVarAedirWet(TEXT("aedir.Wet"), -1.f, TEXT("For measuring: holds how wet everything looks (0 to 1); below 0 the weather decides."));
 	constexpr double WeatherStartHour = 9.0;
 	constexpr double WeatherDayRealSeconds = 72.0 * 60.0;
-	constexpr float WeatherSunHighestDegrees = 55.f;
 	constexpr float WeatherDayAboveDegrees = 8.f;
 	constexpr float WeatherDuskBelowDegrees = -4.f;
-	constexpr float WeatherMoonHighDegrees = 40.f;
-	constexpr float WeatherMoonLux = 0.25f;
-	const FLinearColor WeatherMoonColor(0.55f, 0.68f, 1.f);
+	// The moon's light comes in over this many degrees of the sun going further below the horizon after dusk (and goes out
+	// the same way before dawn), so night does not brighten all at once when the light turns from the sun to the moon.
+	constexpr float WeatherMoonFadeDegrees = 10.f;
+	// The sun's disc when the level's light gives none (degrees across), and how much of the light an eclipse turns cold
+	// against how much sunlight is left: none while this much is left, all of it once this little is.
+	constexpr float WeatherDefaultSunDiscDegrees = 0.5357f;
+	constexpr float WeatherEclipseColdFromLight = 0.75f;
+	constexpr float WeatherEclipseColdFullLight = 0.1f;
+
+	// How much of full day the sun alone makes at this hour, before any eclipse.
+	float WeatherSunDaylight(float Hour)
+	{
+		return FMath::SmoothStep(WeatherDuskBelowDegrees, WeatherDayAboveDegrees, AedirSky::CourseElevation(Hour));
+	}
 	constexpr float WeatherNightSkyShare = 0.06f;
 	constexpr float WeatherManagerSceneSearchInterval = 5.f;
 	// The sky light's brightness follows the weather in small steps; only its brightness is set, the light is never
@@ -173,7 +188,7 @@ namespace
 		return Result;
 	}
 
-	EAedirWeather WeatherManagerPickNextWeather(const UAedirWeatherSettings& Settings, EAedirWeather Current)
+	EAedirWeather WeatherManagerPickNextWeather(const UAedirWeatherSettings& Settings, EAedirWeather Current, float Roll01)
 	{
 		const EAedirWeather Candidates[] =
 		{
@@ -208,7 +223,7 @@ namespace
 			}
 		}
 
-		const float Roll = FMath::FRand() * TotalWeight;
+		const float Roll = Roll01 * TotalWeight;
 		float Accumulated = 0.f;
 		for (int32 Index = 0; Index < CandidateCount; ++Index)
 		{
@@ -263,6 +278,7 @@ void AAedirWeatherManager::Tick(float DeltaSeconds)
 	}
 
 	UpdateSurfaceCoupling(Profile, DeltaSeconds);
+	UpdateSky();
 
 	if (GetNetMode() != NM_DedicatedServer)
 	{
@@ -605,10 +621,10 @@ void AAedirWeatherManager::StepBolt(float DeltaSeconds)
 			Cores[Segment] = FTransform(Facing, Middle, FVector((Length + CoreWidth * 0.5f) / WeatherManagerBoltPlaneCm, CoreWidth / WeatherManagerBoltPlaneCm, 1.f));
 		}
 	}
-	BoltMesh->BatchUpdateInstancesTransforms(0, Transforms, true, true, true);
+	BoltMesh->BatchUpdateInstancesTransforms(0, Transforms, true, false, true);
 	if (BoltCore)
 	{
-		BoltCore->BatchUpdateInstancesTransforms(0, Cores, true, true, true);
+		BoltCore->BatchUpdateInstancesTransforms(0, Cores, true, false, true);
 	}
 }
 
@@ -818,7 +834,7 @@ void AAedirWeatherManager::UpdateServerSchedules(double ServerTime, const FAedir
 		}
 		else if (ServerTime >= NextAutoChangeServerTime)
 		{
-			SetWeather(WeatherManagerPickNextWeather(*Settings, CurrentWeather), Settings->DefaultTransitionSeconds);
+			SetWeather(WeatherManagerPickNextWeather(*Settings, CurrentWeather, FMath::FRand()), Settings->DefaultTransitionSeconds);
 			ScheduleNextAutoChange(ServerTime);
 		}
 	}
@@ -836,10 +852,21 @@ void AAedirWeatherManager::UpdateServerSchedules(double ServerTime, const FAedir
 
 void AAedirWeatherManager::ScheduleNextAutoChange(double ServerTime)
 {
+	FRandomStream Random(FMath::Rand());
+	NextAutoChangeServerTime = ServerTime + static_cast<double>(RollWeatherChangeSeconds(Random));
+}
+
+EAedirWeather AAedirWeatherManager::PickNextWeather(EAedirWeather Current, FRandomStream& Random)
+{
+	return WeatherManagerPickNextWeather(*GetDefault<UAedirWeatherSettings>(), Current, Random.FRand());
+}
+
+float AAedirWeatherManager::RollWeatherChangeSeconds(FRandomStream& Random)
+{
 	const FVector2D Interval = GetDefault<UAedirWeatherSettings>()->WeatherChangeIntervalMinMax;
 	const float Low = FMath::Max(FMath::Min(Interval.X, Interval.Y), WeatherManagerMinAutoInterval);
 	const float High = FMath::Max(FMath::Max(Interval.X, Interval.Y), Low);
-	NextAutoChangeServerTime = ServerTime + static_cast<double>(FMath::FRandRange(Low, High));
+	return Random.FRandRange(Low, High);
 }
 
 void AAedirWeatherManager::StrikeLightning()
@@ -961,6 +988,15 @@ void AAedirWeatherManager::RefreshSceneActors()
 			SunLight = *Iterator;
 			break;
 		}
+		// The sun's disc as big as asked; the sky computes the moons and the eclipse from the size it finds here.
+		const float SunDisc = GetDefault<UAedirWeatherSettings>()->SunDiscDegrees;
+		if (SunDisc > 0.f && SunLight.IsValid())
+		{
+			if (UDirectionalLightComponent* SunComponent = Cast<UDirectionalLightComponent>(SunLight->GetLightComponent()))
+			{
+				SunComponent->SetLightSourceAngle(SunDisc);
+			}
+		}
 	}
 
 	if (!HeightFog.IsValid())
@@ -1006,10 +1042,13 @@ void AAedirWeatherManager::ApplySceneLighting(const FAedirWeatherProfile& Profil
 	{
 		if (UDirectionalLightComponent* SunComponent = Cast<UDirectionalLightComponent>(Sun->GetLightComponent()))
 		{
-			ApplyDayCycle(SunComponent, Profile.SunIntensityLux * WeatherManagerSunBrightnessScale);
+			ApplyDayCycle(SunComponent, Profile.SunIntensityLux * WeatherManagerSunBrightnessScale, FMath::Clamp(Profile.SunIntensityLux / WeatherManagerFullSunLux, 0.f, 1.f));
 			SunComponent->SetIntensity(SunComponent->Intensity + FlashBoost);
-			
-			const FLinearColor Color = bMoonUp ? WeatherMoonColor : Profile.SunColor;
+
+			// By day the sun's colour, turning cold and metallic as an eclipse thins it; by night the moonlight's.
+			const float Cold = 1.f - FMath::SmoothStep(WeatherEclipseColdFullLight, WeatherEclipseColdFromLight, SkyState.SunLightLeft);
+			const FLinearColor DayColor = FMath::Lerp(Profile.SunColor, Profile.SunColor * Settings->EclipseLightTint, Cold);
+			const FLinearColor Color = bMoonUp ? Settings->MoonLightColor : DayColor;
 			if (!AppliedSunColor.Equals(Color, 0.001f))
 			{
 				SunComponent->SetLightColor(Color);
@@ -1040,12 +1079,64 @@ void AAedirWeatherManager::ApplySceneLighting(const FAedirWeatherProfile& Profil
 
 	ApplyClouds(Profile);
 
+	const float LogEvery = CVarAedirSkyLog.GetValueOnGameThread();
+	if (LogEvery > 0.f && World->GetRealTimeSeconds() >= NextSkyLogTime)
+	{
+		NextSkyLogTime = World->GetRealTimeSeconds() + LogEvery;
+		const ADirectionalLight* Sun = SunLight.Get();
+		const UDirectionalLightComponent* SunComponent = Sun ? Cast<UDirectionalLightComponent>(Sun->GetLightComponent()) : nullptr;
+		const USkyLightComponent* SkyComponent = SkyLight.IsValid() ? SkyLight->GetLightComponent() : nullptr;
+		const FAedirCalendarDate Date = GetCalendarDate(World);
+		UE_LOG(LogAedir, Log, TEXT("[Sky] year %d day %d three lights %.2f"), Date.Year, Date.DayOfYear, AedirSky::ThreeLightsNearness(GetDayClock(World), *GetDefault<UAedirWeatherSettings>()));
+		UE_LOG(LogAedir, Log, TEXT("[Sky] clock %.4f hour %.3f sun %.2f deg | light %.4f lux from %s %s | moons %.1f/%.1f deg lit %.2f/%.2f lux %.3f/%.3f | eclipse cover %.3f sunlight %.4f light %.4f dusk %.3f corona %.2f ring %.2f stars %.2f glow %.2f | sky %.3f daylight %.3f"),
+			GetDayClock(World), GetHourOfDay(World), SkyState.SunElevationDegrees,
+			SunComponent ? SunComponent->Intensity : -1.f, bMoonUp ? TEXT("moons") : TEXT("sun"), Sun ? *Sun->GetActorRotation().ToCompactString() : TEXT("-"),
+			SkyState.Moons[0].ElevationDegrees, SkyState.Moons[1].ElevationDegrees, SkyState.Moons[0].LitShare, SkyState.Moons[1].LitShare, SkyState.Moons[0].Lux, SkyState.Moons[1].Lux,
+			SkyState.SunCovered, SkyState.SunLightLeft, SkyState.LightLeft, SkyState.EclipseDusk, SkyState.Corona, SkyState.DiamondRing, SkyState.StarsShow, SkyState.HorizonGlow,
+			SkyComponent ? SkyComponent->Intensity : -1.f, GetDaylight(World));
+	}
+
+	// For pictures: the view held on a body of the sky, and narrowed.
+	const int32 Look = CVarAedirSkyLook.GetValueOnGameThread();
+	const float Zoom = CVarAedirSkyZoom.GetValueOnGameThread();
+	if (APlayerController* Viewer = World->GetFirstPlayerController())
+	{
+		if (Look > 0)
+		{
+			const FVector Toward = Look == 1 ? SkyState.SunDirection : Look == 2 ? SkyState.Moons[0].Direction : Look == 3 ? SkyState.Moons[1].Direction
+				: (SkyState.Moons[0].Direction + SkyState.Moons[1].Direction).GetSafeNormal();
+			Viewer->SetControlRotation(Toward.Rotation());
+		}
+		if (APlayerCameraManager* Camera = Viewer->PlayerCameraManager)
+		{
+			if (Zoom > 0.f)
+			{
+				Camera->SetFOV(Zoom);
+				bSkyZoomHeld = true;
+			}
+			else if (bSkyZoomHeld)
+			{
+				Camera->UnlockFOV();
+				bSkyZoomHeld = false;
+			}
+		}
+	}
+
+	// The moons, the stars and the eclipse's corona round the eye.
+	if (!SkyBodies)
+	{
+		SkyBodies = NewObject<UAedirSkyBodiesComponent>(this, TEXT("SkyBodies"), RF_Transient);
+		SkyBodies->RegisterComponent();
+	}
+	SkyBodies->Show(SkyState, ViewLocation(), WeatherManagerFullSunLux * WeatherManagerSunBrightnessScale, Profile.CloudCoverage);
+
 	if (ASkyLight* Sky = SkyLight.Get())
 	{
 		if (USkyLightComponent* SkyComponent = Sky->GetLightComponent())
 		{
 			const float Reference = FMath::Max(AppliedSkyLightIntensity, KINDA_SMALL_NUMBER);
-			const float Wanted = Profile.SkyLightIntensity * FMath::Lerp(WeatherNightSkyShare, 1.f, GetDaylight(World));
+			// The sky light takes the sky as it is drawn, so an eclipse already darkens it; only the night share is set here.
+			const float Wanted = Profile.SkyLightIntensity * FMath::Lerp(WeatherNightSkyShare, 1.f, WeatherSunDaylight(GetHourOfDay(World)));
 			const bool bChangedNotably = AppliedSkyLightIntensity < 0.f
 				|| FMath::Abs(Wanted - AppliedSkyLightIntensity) > Reference * WeatherManagerSkyLightChangeFraction;
 
@@ -1064,19 +1155,52 @@ float AAedirWeatherManager::GetDayRealSeconds()
 	return static_cast<float>(WeatherDayRealSeconds);
 }
 
-float AAedirWeatherManager::GetHourOfDay(const UWorld* World)
+double AAedirWeatherManager::GetDayClock(const UWorld* World)
 {
 	const float Fixed = CVarAedirHour.GetValueOnGameThread();
+	double Clock = 0.0;
 	if (Fixed >= 0.f)
 	{
-		return FMath::Fmod(Fixed, 24.f);
+		Clock = FMath::Fmod(Fixed, 24.f);
 	}
-	const double Seconds = World ? World->GetTimeSeconds() : 0.0;
+	else
+	{
+		const double Seconds = World ? World->GetTimeSeconds() : 0.0;
+		const UAedirWeatherSubsystem* Weather = World ? World->GetSubsystem<UAedirWeatherSubsystem>() : nullptr;
+		const AAedirWeatherManager* Manager = Weather ? Weather->GetManager() : nullptr;
+		const double Shift = Manager ? Manager->HourShift : 0.0;
+		Clock = WeatherStartHour + Shift + Seconds * 24.0 / WeatherDayRealSeconds;
+	}
+	const int32 HeldDay = CVarAedirDay.GetValueOnGameThread();
+	if (HeldDay >= 0)
+	{
+		const double Hour = FMath::Fmod(Clock, 24.0);
+		Clock = HeldDay * 24.0 + (Hour < 0.0 ? Hour + 24.0 : Hour);
+	}
+	return Clock;
+}
+
+FAedirCalendarDate AAedirWeatherManager::GetCalendarDate(const UWorld* World)
+{
+	return AedirSky::CalendarDate(GetDayClock(World), *GetDefault<UAedirWeatherSettings>());
+}
+
+FAedirCalendarDate AAedirWeatherManager::GetCalendarDateFor(const UObject* WorldContextObject)
+{
+	return GetCalendarDate(WorldContextObject ? WorldContextObject->GetWorld() : nullptr);
+}
+
+float AAedirWeatherManager::GetHourOfDay(const UWorld* World)
+{
+	const double Hour = FMath::Fmod(GetDayClock(World), 24.0);
+	return static_cast<float>(Hour < 0.0 ? Hour + 24.0 : Hour);
+}
+
+float AAedirWeatherManager::GetEclipseDusk(const UWorld* World)
+{
 	const UAedirWeatherSubsystem* Weather = World ? World->GetSubsystem<UAedirWeatherSubsystem>() : nullptr;
 	const AAedirWeatherManager* Manager = Weather ? Weather->GetManager() : nullptr;
-	const double Shift = Manager ? Manager->HourShift : 0.0;
-	const double Hour = FMath::Fmod(WeatherStartHour + Shift + Seconds * 24.0 / WeatherDayRealSeconds, 24.0);
-	return static_cast<float>(Hour < 0.0 ? Hour + 24.0 : Hour);
+	return Manager ? Manager->SkyState.EclipseDusk : 0.f;
 }
 
 void AAedirWeatherManager::SetHour(float Hour)
@@ -1091,17 +1215,47 @@ void AAedirWeatherManager::SetHour(float Hour)
 	{
 		Held->Set(Wanted, ECVF_SetByConsole);
 	}
-	HourShift = static_cast<float>(FMath::Fmod(HourShift + Wanted - GetHourOfDay(GetWorld()), 24.0));
+	// Always forward, so the days already gone by stay counted.
+	const double Ahead = FMath::Fmod(static_cast<double>(Wanted) - GetHourOfDay(GetWorld()) + 24.0, 24.0);
+	HourShift += Ahead;
+}
+
+void AAedirWeatherManager::AdvanceClock(float Hours)
+{
+	if (!HasAuthority() || Hours <= 0.f)
+	{
+		return;
+	}
+	HourShift += Hours;
+	// A clock held by aedir.Hour is moved on too.
+	if (IConsoleVariable* Held = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.Hour")); Held && Held->GetFloat() >= 0.f)
+	{
+		Held->Set(static_cast<float>(FMath::Fmod(static_cast<double>(Held->GetFloat()) + Hours, 24.0)), ECVF_SetByConsole);
+	}
 }
 
 float AAedirWeatherManager::GetDaylight(const UWorld* World)
 {
-	// Full day once the sun stands a little above the horizon; nothing once it is a little below it.
-	const float Elevation = WeatherSunHighestDegrees * FMath::Sin(UE_PI * (GetHourOfDay(World) - 6.f) / 12.f);
-	return FMath::SmoothStep(WeatherDuskBelowDegrees, WeatherDayAboveDegrees, Elevation);
+	// Full day once the sun stands a little above the horizon; nothing once it is a little below it; the dusk of an eclipse
+	// takes it back towards night.
+	return WeatherSunDaylight(GetHourOfDay(World)) * (1.f - GetEclipseDusk(World));
 }
 
-void AAedirWeatherManager::ApplyDayCycle(UDirectionalLightComponent* SunComponent, float WeatherLux)
+void AAedirWeatherManager::UpdateSky()
+{
+	const ADirectionalLight* Sun = SunLight.Get();
+	if (!bNoonYawKnown && Sun)
+	{
+		NoonYaw = static_cast<float>(Sun->GetActorRotation().Yaw);
+		bNoonYawKnown = true;
+	}
+	const UDirectionalLightComponent* SunComponent = Sun ? Cast<UDirectionalLightComponent>(Sun->GetLightComponent()) : nullptr;
+	const float SunRadius = 0.5f * (SunComponent && SunComponent->LightSourceAngle > 0.f ? SunComponent->LightSourceAngle : WeatherDefaultSunDiscDegrees);
+	SkyState = AedirSky::Compute(GetDayClock(GetWorld()), NoonYaw, SunRadius, WeatherManagerFullSunLux * WeatherManagerSunBrightnessScale,
+		static_cast<float>(WeatherDayRealSeconds), *GetDefault<UAedirWeatherSettings>());
+}
+
+void AAedirWeatherManager::ApplyDayCycle(UDirectionalLightComponent* SunComponent, float WeatherLux, float WeatherShare)
 {
 	AActor* Sun = SunComponent->GetOwner();
 	if (!Sun)
@@ -1114,20 +1268,33 @@ void AAedirWeatherManager::ApplyDayCycle(UDirectionalLightComponent* SunComponen
 		bNoonYawKnown = true;
 	}
 	const float Hour = GetHourOfDay(GetWorld());
-	const float Elevation = WeatherSunHighestDegrees * FMath::Sin(UE_PI * (Hour - 6.f) / 12.f);
-	const float Daylight = GetDaylight(GetWorld());
+	const float Elevation = SkyState.SunElevationDegrees;
 	const bool bMoon = Elevation < WeatherDuskBelowDegrees;
 	if (bMoon)
 	{
-		// At night the light is the moon, high over the other way, faint and blue; the sky has no sun in it and goes dark.
-		const float FromMidnight = Hour < 12.f ? Hour : Hour - 24.f;
-		Sun->SetActorRotation(FRotator(-WeatherMoonHighDegrees, NoonYaw + 180.f + FromMidnight * 15.f, 0.f));
-		SunComponent->SetIntensity(WeatherMoonLux);
+		// At night the light is the moons': from where they stand, leaning to the brighter so the shadows follow it, as
+		// strong as both together, less under cloud. It comes in as the sun goes on down after dusk, and goes before dawn.
+		const UAedirWeatherSettings* Settings = GetDefault<UAedirWeatherSettings>();
+		FVector Toward = FVector::ZeroVector;
+		float Lux = 0.f;
+		for (const FAedirMoonSight& Moon : SkyState.Moons)
+		{
+			Toward += Moon.Direction * FMath::Pow(Moon.Lux, Settings->MoonLightLeanPower);
+			Lux += Moon.Lux;
+		}
+		if (!Toward.IsNearlyZero(1e-30))
+		{
+			MoonLightDirection = Toward.GetSafeNormal();
+		}
+		Sun->SetActorRotation((-MoonLightDirection).Rotation());
+		const float MoonIn = FMath::SmoothStep(0.f, 1.f, (WeatherDuskBelowDegrees - Elevation) / WeatherMoonFadeDegrees);
+		SunComponent->SetIntensity(Lux * WeatherShare * MoonIn);
 	}
 	else
 	{
+		// By day the sun, dimmed by the weather and, at noon, by the moon over it.
 		Sun->SetActorRotation(FRotator(-FMath::Max(Elevation, 0.5f), NoonYaw + (Hour - 12.f) * 15.f, 0.f));
-		SunComponent->SetIntensity(WeatherLux * Daylight);
+		SunComponent->SetIntensity(WeatherLux * WeatherSunDaylight(Hour) * SkyState.LightLeft);
 	}
 	if (bMoon != bMoonUp)
 	{

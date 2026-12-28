@@ -1,4 +1,6 @@
 #include "Combat/AedirDustPuff.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 
 #include "Aedir.h"
 #include "Weather/AedirWeatherManager.h"
@@ -56,9 +58,25 @@ void AAedirDustPuff::Spawn(UWorld* World, const FVector& Point, const FVector& N
 		UE_CLOG(IsLogging(), LogAedir, Log, TEXT("[Dust] puff held back: %d already in the air"), Dust->LivePuffs);
 		return;
 	}
-	FActorSpawnParameters Params;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	if (AAedirDustPuff* Puff = World->SpawnActor<AAedirDustPuff>(AAedirDustPuff::StaticClass(), FTransform(Point), Params))
+	AAedirDustPuff* Puff = nullptr;
+	while (Dust && !Puff && !Dust->SparePuffs.IsEmpty())
+	{
+		Puff = Dust->SparePuffs.Pop(EAllowShrinking::No);
+		Puff = IsValid(Puff) ? Puff : nullptr;
+	}
+	if (Puff)
+	{
+		Puff->SetActorLocation(Point, false, nullptr, ETeleportType::TeleportPhysics);
+		Puff->SetActorHiddenInGame(false);
+		Puff->SetActorTickEnabled(true);
+	}
+	else
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Puff = World->SpawnActor<AAedirDustPuff>(AAedirDustPuff::StaticClass(), FTransform(Point), Params);
+	}
+	if (Puff)
 	{
 		if (Dust)
 		{
@@ -150,14 +168,23 @@ EAedirDustGround AAedirDustPuff::GroundOf(const FHitResult& Hit)
 		return EAedirDustGround::Wood;
 	}
 	const UMaterialInterface* Material = Component ? Component->GetMaterial(0) : nullptr;
-	const FString Name = GetNameSafe(Actor) + TEXT(" ") + GetNameSafe(Component) + TEXT(" ") + GetNameSafe(Material);
-	static const TCHAR* const StoneWords[] = { TEXT("Stone"), TEXT("Rock"), TEXT("Cobble"), TEXT("Concrete"), TEXT("Brick"), TEXT("Tile"), TEXT("Wall"), TEXT("Marble"), TEXT("Metal") };
+	const UStaticMeshComponent* Shape = Cast<UStaticMeshComponent>(Component);
+	const FString Name = GetNameSafe(Actor) + TEXT(" ") + GetNameSafe(Component) + TEXT(" ") + GetNameSafe(Material) + TEXT(" ") + GetNameSafe(Shape ? Shape->GetStaticMesh() : nullptr);
+	static const TCHAR* const StoneWords[] = { TEXT("Stone"), TEXT("Rock"), TEXT("Cobble"), TEXT("Concrete"), TEXT("Brick"), TEXT("Tile"), TEXT("Wall"), TEXT("Marble") };
+	static const TCHAR* const MetalWords[] = { TEXT("Metal"), TEXT("Iron"), TEXT("Steel"), TEXT("Anvil"), TEXT("Bronze") };
 	static const TCHAR* const WoodWords[] = { TEXT("Wood"), TEXT("Log"), TEXT("Tree"), TEXT("Plank"), TEXT("Table"), TEXT("Crate"), TEXT("Barrel"), TEXT("Fence") };
 	for (const TCHAR* Word : WoodWords)
 	{
 		if (Name.Contains(Word))
 		{
 			return EAedirDustGround::Wood;
+		}
+	}
+	for (const TCHAR* Word : MetalWords)
+	{
+		if (Name.Contains(Word))
+		{
+			return EAedirDustGround::Metal;
 		}
 	}
 	for (const TCHAR* Word : StoneWords)
@@ -178,7 +205,20 @@ float AAedirDustPuff::GroundShare(EAedirDustGround Ground)
 	case EAedirDustGround::Body: return Defaults->BodyDustShare;
 	case EAedirDustGround::Wood: return Defaults->WoodDustShare;
 	case EAedirDustGround::Stone: return Defaults->StoneDustShare;
+	case EAedirDustGround::Metal: return Defaults->MetalDustShare;
 	default: return 1.f;
+	}
+}
+
+const FAedirDustLook& AAedirDustPuff::LookOf(EAedirDustGround Ground)
+{
+	const AAedirDustPuff* Defaults = GetDefault<AAedirDustPuff>();
+	switch (Ground)
+	{
+	case EAedirDustGround::Dry: return Defaults->EarthLook;
+	case EAedirDustGround::Wood: return Defaults->WoodLook;
+	case EAedirDustGround::Stone: return Defaults->StoneLook;
+	default: return Defaults->Look;
 	}
 }
 
@@ -200,6 +240,25 @@ void AAedirDustPuff::EndPlay(const EEndPlayReason::Type Reason)
 	Super::EndPlay(Reason);
 }
 
+void AAedirDustPuff::Finish()
+{
+	UAedirDustSubsystem* Dust = GetWorld() ? GetWorld()->GetSubsystem<UAedirDustSubsystem>() : nullptr;
+	if (!Dust || !Material)
+	{
+		Destroy();
+		return;
+	}
+	if (bCounted)
+	{
+		Dust->LivePuffs = FMath::Max(Dust->LivePuffs - 1, 0);
+		bCounted = false;
+	}
+	Puffs->ClearInstances();
+	SetActorHiddenInGame(true);
+	SetActorTickEnabled(false);
+	Dust->SparePuffs.Add(this);
+}
+
 void AAedirDustPuff::Begin(const FVector& Normal, float Strength)
 {
 	UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, DustPuffPlanePath, nullptr, LOAD_NoWarn | LOAD_Quiet);
@@ -210,7 +269,11 @@ void AAedirDustPuff::Begin(const FVector& Normal, float Strength)
 		return;
 	}
 	Amount = FMath::Lerp(0.5f, 1.f, Strength);
-	Material = UMaterialInstanceDynamic::Create(Base, this);
+	Age = 0.f;
+	Places.Reset();
+	Speeds.Reset();
+	Sizes.Reset();
+	Material = Material ? Material.Get() : UMaterialInstanceDynamic::Create(Base, this);
 	const float Daylight = AAedirWeatherManager::GetDaylight(GetWorld());
 	DaylightOpacity = FMath::Lerp(NightOpacityShare, 1.f, Daylight);
 	Material->SetVectorParameterValue(TEXT("Color"), Look.Color * FMath::Lerp(NightColorShare, 1.f, Daylight));
@@ -238,7 +301,7 @@ void AAedirDustPuff::Tick(float DeltaSeconds)
 	const float Life = FMath::Max(Look.LifeSeconds * FMath::Lerp(0.7f, 1.f, Amount), 0.05f);
 	if (Age >= Life || !Material)
 	{
-		Destroy();
+		Finish();
 		return;
 	}
 	const float T = Age / Life;
@@ -255,10 +318,13 @@ void AAedirDustPuff::Tick(float DeltaSeconds)
 	TArray<FTransform> Now;
 	for (int32 Index = 0; Index < Places.Num(); ++Index)
 	{
-		Speeds[Index] *= FMath::Exp(-Look.Drag * DeltaSeconds);
-		Places[Index] += Speeds[Index] * DeltaSeconds;
+		// Slowed by a share a second and carried as far as that slowing gives over the step, the same at any frame rate.
+		const float Kept = FMath::Exp(-Look.Drag * DeltaSeconds);
+		Places[Index] += Speeds[Index] * (Look.Drag > KINDA_SMALL_NUMBER ? (1.f - Kept) / Look.Drag : DeltaSeconds);
+		Speeds[Index] *= Kept;
 		const float Size = Grow * Sizes[Index] / DustPuffPlaneCm;
 		Now.Add(FTransform(Facing, Places[Index], FVector(Size, Size, 1.f)));
 	}
-	Puffs->BatchUpdateInstancesTransforms(0, Now, false, true, true);
+	// The moved instances alone go to the renderer; marking the render state dirty would build the whole mesh again each frame.
+	Puffs->BatchUpdateInstancesTransforms(0, Now, false, false, true);
 }

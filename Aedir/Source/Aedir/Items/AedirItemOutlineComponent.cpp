@@ -4,6 +4,7 @@
 #include "Components/PostProcessComponent.h"
 #include "Components/MeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Game/AedirDoor.h"
 #include "GameFramework/Pawn.h"
 #include "HAL/IConsoleManager.h"
 #include "Items/AedirInteractionComponent.h"
@@ -77,10 +78,24 @@ void UAedirItemOutlineComponent::EndPlay(const EEndPlayReason::Type Reason)
 	Super::EndPlay(Reason);
 }
 
-void UAedirItemOutlineComponent::MarkItem(AAedirItemActor* Item, int32 Stencil) const
+void UAedirItemOutlineComponent::MarkItem(AActor* Item, int32 Stencil) const
 {
 	if (!Item)
 	{
+		return;
+	}
+	// Of a door only the handle on the face before the player.
+	if (const AAedirDoor* Door = Cast<AAedirDoor>(Item))
+	{
+		const float Face = Door->GetFace(GetOwner()->GetActorLocation());
+		for (const float Each : { -1.f, 1.f })
+		{
+			if (UStaticMeshComponent* Pull = Door->GetPull(Each))
+			{
+				Pull->SetRenderCustomDepth(Each == Face);
+				Pull->SetCustomDepthStencilValue(Stencil);
+			}
+		}
 		return;
 	}
 	// Every mesh of the item that is drawn: a catalog item shows its model on detail meshes, not on its root.
@@ -95,7 +110,7 @@ void UAedirItemOutlineComponent::MarkItem(AAedirItemActor* Item, int32 Stencil) 
 	}
 }
 
-void UAedirItemOutlineComponent::UnmarkItem(AAedirItemActor* Item) const
+void UAedirItemOutlineComponent::UnmarkItem(AActor* Item) const
 {
 	if (!Item)
 	{
@@ -108,7 +123,7 @@ void UAedirItemOutlineComponent::UnmarkItem(AAedirItemActor* Item) const
 	TInlineComponentArray<UMeshComponent*> Meshes(Item);
 	for (UMeshComponent* Each : Meshes)
 	{
-		if (Each && !(bHighlighted && Each == Item->Mesh))
+		if (Each && !(bHighlighted && Each == CastChecked<AAedirItemActor>(Item)->Mesh))
 		{
 			Each->SetRenderCustomDepth(false);
 			Each->SetCustomDepthStencilValue(OutlineTargetStencil);
@@ -118,7 +133,7 @@ void UAedirItemOutlineComponent::UnmarkItem(AAedirItemActor* Item) const
 
 void UAedirItemOutlineComponent::ReleaseFading()
 {
-	AAedirItemActor* Item = Fading.Get();
+	AActor* Item = Fading.Get();
 	Fading.Reset();
 	FadeOut = 0.f;
 	if (Item && Item != Targeted.Get())
@@ -134,11 +149,11 @@ void UAedirItemOutlineComponent::TickComponent(float DeltaTime, ELevelTick TickT
 	const APawn* Pawn = Cast<APawn>(GetOwner());
 	const bool bEnabled = UAedirSettingsSubsystem::GetValues().bItemOutline && Pawn && Pawn->IsLocallyControlled();
 	const UAedirInteractionComponent* Interaction = Pawn ? Pawn->FindComponentByClass<UAedirInteractionComponent>() : nullptr;
-	AAedirItemActor* Now = bEnabled && Interaction ? Interaction->GetHighlightedItem() : nullptr;
+	AActor* Now = bEnabled && Interaction ? Interaction->GetLookedAtActor() : nullptr;
 
 	if (Now != Targeted.Get())
 	{
-		AAedirItemActor* Was = Targeted.Get();
+		AActor* Was = Targeted.Get();
 		const float WasFade = FadeIn;
 		Targeted = Now;
 		FadeIn = 0.f;
@@ -194,6 +209,7 @@ void UAedirItemOutlineComponent::TickComponent(float DeltaTime, ELevelTick TickT
 		ScreenInstance->SetScalarParameterValue(TEXT("FadeOut"), FMath::SmoothStep(0.f, 1.f, FMath::Max(FadeOut, 0.f)));
 		ScreenInstance->SetScalarParameterValue(TEXT("Width"), WidthPixels);
 		ScreenInstance->SetScalarParameterValue(TEXT("Opacity"), Opacity);
+		ScreenInstance->SetScalarParameterValue(TEXT("Brightness"), Brightness);
 		ScreenInstance->SetScalarParameterValue(TEXT("Tolerance"), OccluderToleranceCm);
 		ScreenInstance->SetVectorParameterValue(TEXT("Tint"), Tint);
 	}

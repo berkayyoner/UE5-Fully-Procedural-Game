@@ -1,4 +1,5 @@
 #include "AedirPlayerCharacter.h"
+#include "Physics/AedirFrameMath.h"
 #include "Animation/MorphTarget.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Containers/Ticker.h"
@@ -41,6 +42,7 @@
 #include "Creature/AedirGestureComponent.h"
 #include "Creature/AedirStatsComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Movement/AedirCharacterMovementComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/InputComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -64,6 +66,7 @@
 #include "Player/AedirCameraBoom.h"
 #include "Items/AedirItemOutlineComponent.h"
 #include "Player/AedirSlowMotionComponent.h"
+#include "Player/AedirOrbitCamera.h"
 #include "Wounds/AedirEyeComponent.h"
 #include "Items/AedirInteractionComponent.h"
 #include "Physics/AedirBalanceComponent.h"
@@ -91,7 +94,10 @@
 #include "Misc/Paths.h"
 #include "GroomAsset.h"
 #include "GroomBindingAsset.h"
+#include "UI/AedirWaitSubsystem.h"
 
+static TAutoConsoleVariable<int32> CVarAedirKeyLog(TEXT("aedir.KeyLog"), 0, TEXT("Logs the jump and the crouch key as they are heard (1)."));
+static TAutoConsoleVariable<int32> CVarAedirCameraLog(TEXT("aedir.CameraLog"), 0, TEXT("Logs every frame the view the player saw last frame (location, rotation, field of view) beside the body's state: down, getting up, finding its feet, fight stance, photo camera."));
 static TAutoConsoleVariable<int32> CVarAedirShakeLog(TEXT("aedir.ShakeLog"), 0, TEXT("Logs every frame the view's shake while it is shaken: how far it is thrown now, in degrees."));
 static TAutoConsoleVariable<int32> CVarAedirAutoGetUp(TEXT("aedir.AutoGetUp"), 0, TEXT("1: the player's body gets up by itself whenever it can, for tests left to run on their own."));
 
@@ -102,18 +108,6 @@ namespace
 namespace
 {
 	TAutoConsoleVariable<int32> CVarAedirNewFists(TEXT("aedir.NewFists"), 1, TEXT("Empty hands fight with the rebuilt fists (1) or the older fist code (0)."));
-	// The photo camera: how slow time runs while it is up, and how far the wheel takes it in and out.
-	constexpr float PhotoTimeDilation = 0.0001f;
-	// The free camera: degrees it turns for a unit of mouse, how much faster Shift makes it, and the wheel's speed range.
-	constexpr float FreeCameraDegreesPerInput = 2.5f;
-	constexpr float FreeCameraFastScale = 4.f;
-	constexpr float FreeCameraWheelScale = 1.2f;
-	constexpr float FreeCameraMinSpeedCm = 25.f;
-	constexpr float FreeCameraMaxSpeedCm = 3000.f;
-	// How quickly the free camera turns after the mouse (the larger, the closer it follows).
-	constexpr float FreeCameraTurnFollow = 6.f;
-	// A press of the thrust key shorter than this is a tap that leaves the thrust on.
-	constexpr double ThrustTapSeconds = 0.25;
 	constexpr float AedirGuestStoreSeconds = 60.f;
 	constexpr float AedirConsolePickRangeCm = 20000.f;
 	constexpr float AedirConsolePickRadiusCm = 4.f;
@@ -192,12 +186,25 @@ AAedirPlayerCharacter::AAedirPlayerCharacter(const FObjectInitializer& ObjectIni
 	WeatherEffects = CreateDefaultSubobject<UAedirWeatherEffectsComponent>(TEXT("WeatherEffects"));
 	FistArms = CreateDefaultSubobject<UAedirFistArms>(TEXT("FistArms"));
 	SlowMotion = CreateDefaultSubobject<UAedirSlowMotionComponent>(TEXT("SlowMotion"));
+	PhotoOrbit = CreateDefaultSubobject<UAedirOrbitCameraComponent>(TEXT("PhotoOrbit"));
 	EyeSight = CreateDefaultSubobject<UAedirEyeComponent>(TEXT("EyeSight"));
 	ItemOutline = CreateDefaultSubobject<UAedirItemOutlineComponent>(TEXT("ItemOutline"));
 
 	Hair = CreateDefaultSubobject<UGroomComponent>(TEXT("Hair"));
 	Hair->SetupAttachment(Face ? Face.Get() : GetMesh());
 	Hair->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	const auto FaceGroom = [](const TCHAR* Name, const TCHAR* CoverBone, float WidthScale)
+	{
+		FAedirFaceGroom Entry;
+		Entry.WidthScale = WidthScale;
+		Entry.Groom = FSoftObjectPath(FString::Printf(TEXT("/Game/Grooms/MetaHuman/%s/%s.%s"), Name, Name, Name));
+		Entry.Binding = FSoftObjectPath(FString::Printf(TEXT("/Game/Grooms/MetaHuman/GB_AedirMan_%s.GB_AedirMan_%s"), Name, Name));
+		Entry.CoverBone = CoverBone;
+		return Entry;
+	};
+	FaceGrooms = { FaceGroom(TEXT("Beard_M_Stubble"), TEXT("FACIAL_C_Jaw"), 4.f), FaceGroom(TEXT("Mustache_M_Stubble"), TEXT("FACIAL_C_Jaw"), 4.f),
+		FaceGroom(TEXT("Eyebrows_M_Thick"), TEXT("FACIAL_C_Forehead"), 2.f), FaceGroom(TEXT("Peachfuzz_M_Thin"), TEXT("FACIAL_C_Jaw"), 2.f) };
 }
 
 void AAedirPlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -217,8 +224,29 @@ void AAedirPlayerCharacter::BeginPlay()
 	const USkeletalMeshComponent* Head = Face && Face->GetSkeletalMeshAsset() ? Face.Get() : nullptr;
 	if (Hair && Groom && Binding && Head && Binding->GetTargetSkeletalMesh() == Head->GetSkeletalMeshAsset())
 	{
-		// It swings under the physics set on the groom itself.
+		// It swings under the physics set on the groom itself, carried onto the component's own settings: only with those
+		// may the free camera let go of its simulation (SetEnableSimulation is ignored otherwise, and the strands, stepped by
+		// time all but stopped, took the head's least wobble over a sliver of a second for a great speed and flew about).
 		Hair->SetGroomAsset(Groom, Binding);
+		if (!Groom->GetHairGroupsPhysics().IsEmpty())
+		{
+			const FHairGroupsPhysics& Physics = Groom->GetHairGroupsPhysics()[0];
+			FHairSimulationSettings& Own = Hair->SimulationSettings;
+			Own.bOverrideSettings = true;
+			Own.SolverSettings.bEnableSimulation = Physics.SolverSettings.EnableSimulation;
+			Own.ExternalForces.GravityVector = Physics.ExternalForces.GravityVector;
+			Own.ExternalForces.AirDrag = Physics.ExternalForces.AirDrag;
+			Own.ExternalForces.AirVelocity = Physics.ExternalForces.AirVelocity;
+			Own.MaterialConstraints.BendDamping = Physics.MaterialConstraints.BendConstraint.BendDamping;
+			Own.MaterialConstraints.BendStiffness = Physics.MaterialConstraints.BendConstraint.BendStiffness;
+			Own.MaterialConstraints.StretchDamping = Physics.MaterialConstraints.StretchConstraint.StretchDamping;
+			Own.MaterialConstraints.StretchStiffness = Physics.MaterialConstraints.StretchConstraint.StretchStiffness;
+			Own.MaterialConstraints.StaticFriction = Physics.MaterialConstraints.CollisionConstraint.StaticFriction;
+			Own.MaterialConstraints.KineticFriction = Physics.MaterialConstraints.CollisionConstraint.KineticFriction;
+			Own.MaterialConstraints.StrandsViscosity = Physics.MaterialConstraints.CollisionConstraint.StrandsViscosity;
+			Own.MaterialConstraints.CollisionRadius = Physics.MaterialConstraints.CollisionConstraint.CollisionRadius;
+			Hair->UpdateHairSimulation();
+		}
 		UMaterialInterface* HairLook = Cast<UMaterialInterface>(HairMaterial.TryLoad());
 		for (int32 Slot = 0; Slot < Hair->GetNumMaterials(); ++Slot)
 		{
@@ -239,6 +267,50 @@ void AAedirPlayerCharacter::BeginPlay()
 	{
 		Hair->SetVisibility(false);
 		UE_LOG(LogAedir, Warning, TEXT("[Hair] %s has no hair: groom %d, binding %d, head %d"), *GetName(), Groom ? 1 : 0, Binding ? 1 : 0, Head ? 1 : 0);
+	}
+
+	// The face's own hair, each bound to this face (left off on another), coloured as the hair is.
+	if (Face && Face->GetSkeletalMeshAsset())
+	{
+		UMaterialInterface* HairLook = Cast<UMaterialInterface>(HairMaterial.TryLoad());
+		for (const FAedirFaceGroom& Entry : FaceGrooms)
+		{
+			UGroomAsset* FaceGroomAsset = Cast<UGroomAsset>(Entry.Groom.TryLoad());
+			UGroomBindingAsset* FaceBinding = Cast<UGroomBindingAsset>(Entry.Binding.TryLoad());
+			if (!FaceGroomAsset || !FaceBinding || FaceBinding->GetTargetSkeletalMesh() != Face->GetSkeletalMeshAsset())
+			{
+				UE_LOG(LogAedir, Warning, TEXT("[Hair] %s leaves %s off: groom %d, binding %d"), *GetName(), *Entry.Groom.GetAssetName(), FaceGroomAsset ? 1 : 0, FaceBinding ? 1 : 0);
+				continue;
+			}
+			UGroomComponent* Part = NewObject<UGroomComponent>(this, NAME_None, RF_Transient);
+			Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Part->SetupAttachment(Face);
+			Part->SetGroomAsset(FaceGroomAsset, FaceBinding);
+			if (!FaceGroomAsset->GetHairGroupsRendering().IsEmpty() && !FMath::IsNearlyEqual(Entry.WidthScale, 1.f))
+			{
+				Part->SetHairWidth(FaceGroomAsset->GetHairGroupsRendering()[0].GeometrySettings.HairWidth * Entry.WidthScale);
+			}
+			Part->RegisterComponent();
+			for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+			{
+				if (HairLook)
+				{
+					Part->SetMaterial(Slot, HairLook);
+				}
+				if (UMaterialInstanceDynamic* Look = Part->CreateDynamicMaterialInstance(Slot))
+				{
+					Look->SetScalarParameterValue(TEXT("hairMelanin"), HairMelanin);
+					Look->SetScalarParameterValue(TEXT("hairRedness"), HairRedness);
+				}
+			}
+			FaceGroomParts.Add(Part);
+			FaceGroomCoverBones.Add(Entry.CoverBone);
+			UE_LOG(LogAedir, Log, TEXT("[Hair] %s grows %s on %s"), *GetName(), *FaceGroomAsset->GetName(), *Face->GetSkeletalMeshAsset()->GetName());
+		}
+		if (!FaceGroomParts.IsEmpty() && !GetWorldTimerManager().IsTimerActive(HairHelmetTimer))
+		{
+			GetWorldTimerManager().SetTimer(HairHelmetTimer, this, &AAedirPlayerCharacter::UpdateHairUnderHelmet, 0.25f, true);
+		}
 	}
 
 	// The camera settings of the code win over values stored on the boom in older blueprints.
@@ -289,6 +361,7 @@ void AAedirPlayerCharacter::BeginPlay()
 		TArray<FString> Commands;
 		StartupCommands.ParseIntoArray(Commands, TEXT(";"), true);
 		float Delay = 2.f;
+		TSharedRef<TArray<TPair<float, FString>>> Steps = MakeShared<TArray<TPair<float, FString>>>();
 		for (const FString& RawCommand : Commands)
 		{
 			const FString Command = RawCommand.TrimStartAndEnd();
@@ -298,15 +371,31 @@ void AAedirPlayerCharacter::BeginPlay()
 				continue;
 			}
 
-			FTimerHandle StartupTimer;
-			GetWorldTimerManager().SetTimer(StartupTimer, FTimerDelegate::CreateWeakLambda(this, [this, Command]()
-			{
-				if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
-				{
-					PlayerController->ConsoleCommand(Command);
-				}
-			}), Delay, false);
+			Steps->Add(TPair<float, FString>(Delay, Command));
 		}
+		// Their clock goes with the game's time, and by the real time while the game is paused (the photo camera), so a
+		// script goes on through a pause; the commands run in their order.
+		TWeakObjectPtr<AAedirPlayerCharacter> Self(this);
+		TSharedRef<float> Clock = MakeShared<float>(0.f);
+		TSharedRef<int32> Next = MakeShared<int32>(0);
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Self, Steps, Clock, Next](float RealSeconds)
+		{
+			UWorld* World = Self.IsValid() ? Self->GetWorld() : nullptr;
+			if (!World)
+			{
+				return false;
+			}
+			*Clock += World->IsPaused() ? RealSeconds : World->GetDeltaSeconds();
+			while (Steps->IsValidIndex(*Next) && (*Steps)[*Next].Key <= *Clock)
+			{
+				if (APlayerController* PlayerController = Cast<APlayerController>(Self->GetController()))
+				{
+					PlayerController->ConsoleCommand((*Steps)[*Next].Value);
+				}
+				++*Next;
+			}
+			return Steps->IsValidIndex(*Next);
+		}));
 	}
 	else if (!bStartupCommandsRan && bSpawnTestItemsOnStart && IsLocallyControlled() && HasAuthority())
 	{
@@ -701,13 +790,13 @@ void AAedirPlayerCharacter::CameraWatch(float Seconds)
 void AAedirPlayerCharacter::UpdateCameraMotionShare(float DeltaSeconds)
 {
 	// Standing and walking the camera takes little of the body's sway and smooths it; running, more of it, followed closely.
-	CameraMotionPace = FMath::FInterpTo(CameraMotionPace, static_cast<float>(GetVelocity().Size2D()), DeltaSeconds, 3.f);
+	CameraMotionPace = AedirFrame::Ease(CameraMotionPace, static_cast<float>(GetVelocity().Size2D()), DeltaSeconds, 3.f);
 	const float Pace = FMath::SmoothStep(static_cast<float>(CameraMotionSpeedMinMax.X), FMath::Max(static_cast<float>(CameraMotionSpeedMinMax.Y), static_cast<float>(CameraMotionSpeedMinMax.X) + 1.f), CameraMotionPace);
 	CameraMotionShare = UAedirSettingsSubsystem::GetValues().CameraBodyMotion * FMath::Lerp(static_cast<float>(CameraMotionShareMinMax.X), static_cast<float>(CameraMotionShareMinMax.Y), Pace);
 	CameraMotionFollow = FMath::Lerp(static_cast<float>(CameraMotionFollowSpeedMinMax.X), static_cast<float>(CameraMotionFollowSpeedMinMax.Y), Pace);
 	const UAedirFistArms* Fists = FindComponentByClass<UAedirFistArms>();
 	const float Raised = FMath::Max((Combat && Combat->IsInFightStance()) ? 1.f : 0.f, Fists ? FMath::Max(Fists->GetRaised(EAedirHand::Left), Fists->GetRaised(EAedirHand::Right)) : 0.f);
-	CameraStanceBlend = FMath::FInterpTo(CameraStanceBlend, Raised, DeltaSeconds, 4.f);
+	CameraStanceBlend = AedirFrame::Ease(CameraStanceBlend, Raised, DeltaSeconds, 4.f);
 	CameraMotionShare *= FMath::Lerp(1.f, CameraStanceMotionShare, CameraStanceBlend);
 }
 
@@ -718,8 +807,8 @@ void AAedirPlayerCharacter::UpdateCameraBack(const USkeletalMeshComponent* BodyM
 	if (!BodyMesh || Motion <= 0.f || !Bone(TEXT("spine_05")) || !Bone(TEXT("spine_01")) || !Bone(TEXT("upperarm_l")) || !Bone(TEXT("upperarm_r")) || DeltaSeconds <= KINDA_SMALL_NUMBER)
 	{
 		// Down, riding the head or looking through the free camera the back is not ridden: what it gave eases away.
-		CameraBackOffset = FMath::VInterpTo(CameraBackOffset, FVector::ZeroVector, DeltaSeconds, 6.f);
-		CameraBackTurn = FMath::RInterpTo(CameraBackTurn, FRotator::ZeroRotator, DeltaSeconds, 6.f);
+		CameraBackOffset = AedirFrame::Ease(CameraBackOffset, FVector::ZeroVector, DeltaSeconds, 6.f);
+		CameraBackTurn = AedirFrame::Ease(CameraBackTurn, FRotator::ZeroRotator, DeltaSeconds, 6.f);
 		bCameraBackReady = false;
 		return;
 	}
@@ -742,13 +831,13 @@ void AAedirPlayerCharacter::UpdateCameraBack(const USkeletalMeshComponent* BodyM
 	// The pelvis already gives the pivot its share of the motion; the back adds what it moves beyond that.
 	const FVector Moved = Back - CameraBackBaseline;
 	const FVector Wanted = FVector(Moved.X * CameraBackForwardShare, Moved.Y * CameraBackSideShare, Moved.Z * CameraBackUpShare) * Motion;
-	CameraBackOffset = FMath::VInterpTo(CameraBackOffset, Wanted.GetClampedToMaxSize(25.f), DeltaSeconds, FMath::Min(CameraBackFollowSpeed, CameraMotionFollow));
+	CameraBackOffset = AedirFrame::Ease(CameraBackOffset, Wanted.GetClampedToMaxSize(25.f), DeltaSeconds, FMath::Min(CameraBackFollowSpeed, CameraMotionFollow));
 	const FVector2D Turned = (Angles - CameraBackAngleBaseline) * (Motion * FMath::Lerp(1.f, CameraStanceTurnShare, CameraStanceBlend));
 	// The back's own roll and pitch, and the sway and the bob of it as well: a step to the side tips the view a little that
 	// way, and each footfall nods it.
 	const FRotator WantedTurn(FMath::Clamp(-Turned.Y * CameraBackPitchShare - static_cast<float>(Moved.Z) * CameraBackBobPitchPerCm * Motion, -4.f, 4.f), 0.f,
 		FMath::Clamp(Turned.X * CameraBackRollShare + static_cast<float>(Moved.Y) * CameraBackSwayRollPerCm * Motion, -5.f, 5.f));
-	CameraBackTurn = FMath::RInterpTo(CameraBackTurn, WantedTurn, DeltaSeconds, FMath::Min(CameraBackFollowSpeed, CameraMotionFollow));
+	CameraBackTurn = AedirFrame::Ease(CameraBackTurn, WantedTurn, DeltaSeconds, FMath::Min(CameraBackFollowSpeed, CameraMotionFollow));
 	if (CameraWatchLeft > 0.f)
 	{
 		CameraWatchLeft -= DeltaSeconds;
@@ -802,12 +891,13 @@ void AAedirPlayerCharacter::UpdateHurtFeel()
 	}
 	const double Now = FPlatformTime::Seconds();
 	HeartAudio->SetVolumeMultiplier(FMath::Lerp(static_cast<float>(HeartVolumeMinMax.X), static_cast<float>(HeartVolumeMinMax.Y), HurtShare));
-	if (Now >= NextHeartBeatSeconds)
+	const double Beat = Wounds ? Wounds->GetLastHeartBeat() : -1.0;
+	if (Beat > HeardHeartBeat)
 	{
-		const float Bpm = FMath::Lerp(static_cast<float>(HeartBpmMinMax.X), static_cast<float>(HeartBpmMinMax.Y), HurtShare);
+		HeardHeartBeat = Beat;
+		const float Bpm = Wounds->GetHeartBpm();
 		HeartWave->QueueAudio(HeartBeatPcm.GetData(), HeartBeatPcm.Num());
 		LastHeartBeatSeconds = Now;
-		NextHeartBeatSeconds = Now + 60.0 / FMath::Max(Bpm, 20.f);
 		static const IConsoleVariable* HitLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
 		UE_CLOG(HitLog && HitLog->GetInt() != 0, LogAedir, Log, TEXT("[Heart] beat at %.0f a minute, volume %.2f, health %.0f%%"), Bpm, HeartAudio->VolumeMultiplier, Health * 100.f);
 	}
@@ -940,17 +1030,16 @@ void AAedirPlayerCharacter::Tick(float DeltaSeconds)
 	if (!IsMenuOpen() && !IsCharacterCreationOpen())
 	{
 		const APlayerController* PlayerController = Cast<APlayerController>(GetController());
-		const float ForwardKeyValue = PlayerController && PlayerController->IsInputKeyDown(EKeys::W) ? 1.f : 0.f;
-		const float BackwardKeyValue = PlayerController && PlayerController->IsInputKeyDown(EKeys::S) ? 1.f : 0.f;
-		const float RightKeyValue = PlayerController && PlayerController->IsInputKeyDown(EKeys::D) ? 1.f : 0.f;
-		const float LeftKeyValue = PlayerController && PlayerController->IsInputKeyDown(EKeys::A) ? 1.f : 0.f;
-		// The keys fly the free camera instead of walking the body while it is up.
-		const FVector2D MoveInput = bPhotoCamera ? FVector2D::ZeroVector : FVector2D(RightKeyValue - LeftKeyValue, ForwardKeyValue - BackwardKeyValue) + DevAutoMove;
+		const float ForwardKeyValue = IsWalkKeyDown(PlayerController, EKeys::W) ? 1.f : 0.f;
+		const float BackwardKeyValue = IsWalkKeyDown(PlayerController, EKeys::S) ? 1.f : 0.f;
+		const float RightKeyValue = IsWalkKeyDown(PlayerController, EKeys::D) ? 1.f : 0.f;
+		const float LeftKeyValue = IsWalkKeyDown(PlayerController, EKeys::A) ? 1.f : 0.f;
+		const FVector2D MoveInput = FVector2D(RightKeyValue - LeftKeyValue, ForwardKeyValue - BackwardKeyValue) + DevAutoMove;
 		if (bNoclip)
 		{
 			// Flying, forward is where the view looks, up or down too; Space rises and Ctrl sinks, Shift goes faster.
 			const FRotationMatrix View(GetControlRotation());
-			const float Rise = (PlayerController && PlayerController->IsInputKeyDown(EKeys::SpaceBar) ? 1.f : 0.f) - (PlayerController && PlayerController->IsInputKeyDown(EKeys::LeftControl) ? 1.f : 0.f);
+			const float Rise = (IsWalkKeyDown(PlayerController, EKeys::SpaceBar) ? 1.f : 0.f) - (IsWalkKeyDown(PlayerController, EKeys::LeftControl) ? 1.f : 0.f);
 			const FVector Way = View.GetUnitAxis(EAxis::X) * MoveInput.Y + View.GetUnitAxis(EAxis::Y) * MoveInput.X + FVector::UpVector * Rise;
 			if (UCharacterMovementComponent* Move = GetCharacterMovement())
 			{
@@ -982,9 +1071,24 @@ void AAedirPlayerCharacter::Tick(float DeltaSeconds)
 
 	UpdateLockOn(DeltaSeconds);
 	UpdateTutorialObjectives();
+	UpdateFollowerKey(DeltaSeconds);
 	UpdateHandUseHold(DeltaSeconds);
 	UpdateSwingInput(DeltaSeconds);
-	UpdatePhotoCamera();
+
+	// The view as it was drawn last frame, against what the body was doing: for finding where it jumps.
+	if (CVarAedirCameraLog.GetValueOnGameThread() != 0)
+	{
+		const APlayerController* ViewController = Cast<APlayerController>(GetController());
+		if (ViewController && ViewController->PlayerCameraManager)
+		{
+			const FMinimalViewInfo& Seen = ViewController->PlayerCameraManager->GetCameraCacheView();
+			UE_LOG(LogAedir, Log, TEXT("[CameraLog] t %.3f loc %.1f %.1f %.1f rot %.2f %.2f %.2f fov %.1f | control %.2f %.2f | down %d hoist %d up %d settle %d fight %.2f photo %d | arm %.1f pivot %.1f %.1f %.1f back %.1f %.1f %.1f turn %.2f %.2f | actor %.1f %.1f %.1f yaw %.1f"),
+				GetWorld()->GetTimeSeconds(), Seen.Location.X, Seen.Location.Y, Seen.Location.Z, Seen.Rotation.Pitch, Seen.Rotation.Yaw, Seen.Rotation.Roll, Seen.FOV,
+				GetControlRotation().Pitch, GetControlRotation().Yaw, Balance && Balance->IsRagdoll() ? 1 : 0, Balance && Balance->IsHoisting() ? 1 : 0, Balance && Balance->IsGettingUp() ? 1 : 0,
+				Balance && Balance->IsSettling() ? 1 : 0, FightCameraAlpha, bPhotoCamera ? 1 : 0, CameraBoom ? CameraBoom->TargetArmLength : 0.f, CameraRelative.X, CameraRelative.Y, CameraRelative.Z,
+				CameraBackOffset.X, CameraBackOffset.Y, CameraBackOffset.Z, CameraBackTurn.Pitch, CameraBackTurn.Roll, GetActorLocation().X, GetActorLocation().Y, GetActorLocation().Z, GetActorRotation().Yaw);
+		}
+	}
 
 	if (bDebugBody)
 	{
@@ -1002,9 +1106,10 @@ void AAedirPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInp
 	}
 
 
-	PlayerInputComponent->BindAxisKey(EKeys::MouseX, this, &AAedirPlayerCharacter::HandleMouseX);
-	PlayerInputComponent->BindAxisKey(EKeys::MouseY, this, &AAedirPlayerCharacter::HandleMouseY);
-	PlayerInputComponent->BindAxisKey(EKeys::MouseWheelAxis, this, &AAedirPlayerCharacter::HandleMouseWheel);
+	// The mouse and Z are heard while the game is paused too: the photo camera stops the world and still goes round it.
+	PlayerInputComponent->BindAxisKey(EKeys::MouseX, this, &AAedirPlayerCharacter::HandleMouseX).bExecuteWhenPaused = true;
+	PlayerInputComponent->BindAxisKey(EKeys::MouseY, this, &AAedirPlayerCharacter::HandleMouseY).bExecuteWhenPaused = true;
+	PlayerInputComponent->BindAxisKey(EKeys::MouseWheelAxis, this, &AAedirPlayerCharacter::HandleMouseWheel).bExecuteWhenPaused = true;
 
 	PlayerInputComponent->BindKey(EKeys::LeftShift, IE_Pressed, this, &AAedirPlayerCharacter::HandleRunPressed);
 	PlayerInputComponent->BindKey(EKeys::LeftShift, IE_Released, this, &AAedirPlayerCharacter::HandleRunReleased);
@@ -1014,12 +1119,13 @@ void AAedirPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInp
 
 	PlayerInputComponent->BindKey(EKeys::V, IE_Pressed, this, &AAedirPlayerCharacter::HandleViewTogglePressed);
 	PlayerInputComponent->BindKey(EKeys::V, IE_Released, this, &AAedirPlayerCharacter::HandleViewToggleReleased);
-	PlayerInputComponent->BindKey(EKeys::Z, IE_Pressed, this, &AAedirPlayerCharacter::HandleHeadCameraPressed);
+	PlayerInputComponent->BindKey(EKeys::Z, IE_Pressed, this, &AAedirPlayerCharacter::HandleHeadCameraPressed).bExecuteWhenPaused = true;
 
 	PlayerInputComponent->BindKey(EKeys::Tab, IE_Pressed, this, &AAedirPlayerCharacter::HandleMenuTogglePressed);
 	PlayerInputComponent->BindKey(EKeys::J, IE_Pressed, this, &AAedirPlayerCharacter::HandleJournalPressed);
 	PlayerInputComponent->BindKey(EKeys::M, IE_Pressed, this, &AAedirPlayerCharacter::HandleMapPressed);
 	PlayerInputComponent->BindKey(EKeys::K, IE_Pressed, this, &AAedirPlayerCharacter::HandleSkillsPressed);
+	PlayerInputComponent->BindKey(EKeys::U, IE_Pressed, this, &AAedirPlayerCharacter::HandleWaitPressed);
 	PlayerInputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &AAedirPlayerCharacter::HandlePausePressed);
 
 	PlayerInputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &AAedirPlayerCharacter::HandleJumpPressed);
@@ -1221,7 +1327,7 @@ void AAedirPlayerCharacter::UpdateLockOn(float DeltaSeconds)
 		}
 		// With nobody to look at, the guard still brings the view down over the shoulder.
 		FRotator Control = PlayerController->GetControlRotation();
-		const float Pitch = FMath::FInterpTo(static_cast<float>(FRotator::NormalizeAxis(Control.Pitch)), FightViewPitch, DeltaSeconds, FightViewPitchSpeed);
+		const float Pitch = AedirFrame::Ease(static_cast<float>(FRotator::NormalizeAxis(Control.Pitch)), FightViewPitch, DeltaSeconds, FightViewPitchSpeed);
 		PlayerController->SetControlRotation(FRotator(Pitch, Control.Yaw, Control.Roll));
 		return;
 	}
@@ -1270,7 +1376,7 @@ void AAedirPlayerCharacter::UpdateLockOn(float DeltaSeconds)
 		{
 			Aim = TargetMesh->GetBoneLocation(TEXT("spine_03"));
 		}
-		LockOnDownAim = LockOnDownAimOf.Get() == Target ? FMath::VInterpTo(LockOnDownAim, Aim, DeltaSeconds, LockOnDownAimFollowSpeed) : Aim;
+		LockOnDownAim = LockOnDownAimOf.Get() == Target ? AedirFrame::Ease(LockOnDownAim, Aim, DeltaSeconds, LockOnDownAimFollowSpeed) : Aim;
 		LockOnDownAimOf = Target;
 		Aim = LockOnDownAim;
 	}
@@ -1293,7 +1399,7 @@ void AAedirPlayerCharacter::UpdateLockOn(float DeltaSeconds)
 	static const IConsoleVariable* LockLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
 	UE_CLOG(GFrameCounter % 10 == 0 && LockLog && LockLog->GetInt() != 0, LogAedir, Log, TEXT("[LockOn] Looking at %s%s's %s: wanted pitch %.1f, the view at %.1f, yaw wanted %.1f, the view at %.1f; the middle of the view on its %s"), *GetNameSafe(Target), bTargetDown ? TEXT(" (down)") : TEXT(""), *LockOnBone.ToString(), WantPitch,
 		static_cast<float>(FRotator::NormalizeAxis(Control.Pitch)), static_cast<float>(FRotator::NormalizeAxis(Want.Yaw)), static_cast<float>(FRotator::NormalizeAxis(Control.Yaw)), *FindLockOnBone(Target).ToString());
-	const FRotator Turned = FMath::RInterpTo(Control, FRotator(FMath::Clamp(WantPitch, MinViewPitch, MaxViewPitch), Want.Yaw, Control.Roll), DeltaSeconds, LockOnTurnSpeed);
+	const FRotator Turned = AedirFrame::Ease(Control, FRotator(FMath::Clamp(WantPitch, MinViewPitch, MaxViewPitch), Want.Yaw, Control.Roll), DeltaSeconds, LockOnTurnSpeed);
 	PlayerController->SetControlRotation(FRotator(Turned.Pitch, Turned.Yaw, Control.Roll));
 }
 
@@ -1325,9 +1431,14 @@ void AAedirPlayerCharacter::HandleMouseX(float Value)
 	const bool bFighting = Combat && Combat->IsInFightStance();
 	const FAedirGameplaySettings& Settings = UAedirSettingsSubsystem::GetValues();
 	const float CameraValue = Value * Settings.MouseSensitivity;
-	if (bPhotoCamera)
+	if (bPhotoCamera && PhotoOrbit)
 	{
-		FreeCameraTargetRotation.Yaw += CameraValue * FreeCameraDegreesPerInput;
+		PhotoOrbit->AddTurn(CameraValue, 0.f);
+		return;
+	}
+	// Paused for anything else the mouse is let be, or what it did would all land at once when the game goes on.
+	if (GetWorld()->IsPaused())
+	{
 		return;
 	}
 	if (bOrbitHeld && CameraBoom)
@@ -1364,9 +1475,14 @@ void AAedirPlayerCharacter::HandleMouseY(float Value)
 	const bool bFighting = Combat && Combat->IsInFightStance();
 	const FAedirGameplaySettings& Settings = UAedirSettingsSubsystem::GetValues();
 	const float CameraValue = (Settings.bInvertMouseY ? Value : -Value) * Settings.MouseSensitivity;
-	if (bPhotoCamera)
+	if (bPhotoCamera && PhotoOrbit)
 	{
-		FreeCameraTargetRotation.Pitch = FMath::Clamp(FreeCameraTargetRotation.Pitch - CameraValue * FreeCameraDegreesPerInput, -89.0, 89.0);
+		PhotoOrbit->AddTurn(0.f, -CameraValue);
+		return;
+	}
+	// Paused for anything else the mouse is let be, or what it did would all land at once when the game goes on.
+	if (GetWorld()->IsPaused())
+	{
 		return;
 	}
 	if (bOrbitHeld && CameraBoom)
@@ -1393,9 +1509,14 @@ void AAedirPlayerCharacter::HandleMouseY(float Value)
 
 void AAedirPlayerCharacter::HandleMouseWheel(float Value)
 {
-	if (bPhotoCamera)
+	if (bPhotoCamera && PhotoOrbit)
 	{
-		FreeCameraSpeedCm = FMath::Clamp(FreeCameraSpeedCm * FMath::Pow(FreeCameraWheelScale, Value), FreeCameraMinSpeedCm, FreeCameraMaxSpeedCm);
+		PhotoOrbit->AddSpeed(Value);
+		return;
+	}
+	// Paused for anything else the mouse is let be, or what it did would all land at once when the game goes on.
+	if (GetWorld()->IsPaused())
+	{
 		return;
 	}
 	if (!Combat || Value == 0.f)
@@ -1432,16 +1553,30 @@ void AAedirPlayerCharacter::HandleRunReleased()
 
 void AAedirPlayerCharacter::HandleCrouchPressed()
 {
-	if (bNoclip || HasHandsUp())
+	if (bNoclip)
 	{
 		return;
 	}
+	// Hands up in the fight stance or with a blade raised it crouches all the same.
+	bCrouchKeyHeard = true;
+	bCrouchedBeforePress = GetCharacterMovement() && GetCharacterMovement()->bWantsToCrouch;
+	CrouchPressTime = GetWorld()->GetTimeSeconds();
+	UE_CLOG(CVarAedirKeyLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Keys] t %.3f crouch pressed"), GetWorld()->GetTimeSeconds());
 	SetWantsToCrouch(true);
 }
 
 void AAedirPlayerCharacter::HandleCrouchReleased()
 {
-	if (!HasHandsUp())
+	// A press never heard (pressed flying free, or while the game was paused) has nothing to let go of.
+	if (!bCrouchKeyHeard)
+	{
+		return;
+	}
+	bCrouchKeyHeard = false;
+	// A tap that crouched the body leaves it crouched; a second tap, or a longer hold, stands it up as the key comes up.
+	const bool bTap = GetWorld()->GetTimeSeconds() - CrouchPressTime <= CrouchTapSeconds;
+	UE_CLOG(CVarAedirKeyLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Keys] t %.3f crouch let go"), GetWorld()->GetTimeSeconds());
+	if (!bCrouchToggle || bCrouchedBeforePress || !bTap)
 	{
 		SetWantsToCrouch(false);
 	}
@@ -1449,16 +1584,64 @@ void AAedirPlayerCharacter::HandleCrouchReleased()
 
 void AAedirPlayerCharacter::HandleJumpPressed()
 {
-	if (bNoclip || HasHandsUp())
+	if (bNoclip)
 	{
 		return;
 	}
-	StartJump();
+	// The press only starts the clock: let go soon it is a tap and jumps, held on it lies the body down and never jumps.
+	DropJumpKey();
+	bJumpKeyHeard = true;
+	UE_CLOG(CVarAedirKeyLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Keys] t %.3f jump pressed"), GetWorld()->GetTimeSeconds());
+	GetWorldTimerManager().SetTimer(JumpHoldTimer, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		// This timer is running: it is not to be cleared from inside itself.
+		JumpHoldTimer.Invalidate();
+		DropJumpKey();
+		// In the air there is nothing to lie down on.
+		if (Balance && !bNoclip && !(GetCharacterMovement() && GetCharacterMovement()->IsFalling()))
+		{
+			bJumpLyingDown = true;
+			Balance->SetLyingDown(true);
+		}
+	}), JumpTapSeconds, false);
+	// Both ways the body goes down first, so the dip before a jump begins now; the jump waits in it for the key to come up.
+	UAedirCharacterMovementComponent* Movement = Cast<UAedirCharacterMovementComponent>(GetCharacterMovement());
+	if (Movement && !bIsCrouched && !HasHandsUp())
+	{
+		Movement->BeginJumpWindup(true);
+	}
 }
 
 void AAedirPlayerCharacter::HandleJumpReleased()
 {
-	StopJump();
+	// Let go while lying down: it stops there, and stands back up unless already most of the way down.
+	const bool bJump = bJumpKeyHeard && !bNoclip && !HasHandsUp();
+	UAedirCharacterMovementComponent* Movement = Cast<UAedirCharacterMovementComponent>(GetCharacterMovement());
+	const bool bAlreadyDipping = bJump && Movement && Movement->ReleaseJumpWindup();
+	DropJumpKey();
+	if (bJump)
+	{
+		UE_CLOG(CVarAedirKeyLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Keys] t %.3f jump tapped"), GetWorld()->GetTimeSeconds());
+		if (!bAlreadyDipping)
+		{
+			StartJump();
+		}
+	}
+}
+
+void AAedirPlayerCharacter::DropJumpKey()
+{
+	bJumpKeyHeard = false;
+	GetWorldTimerManager().ClearTimer(JumpHoldTimer);
+	if (UAedirCharacterMovementComponent* Movement = Cast<UAedirCharacterMovementComponent>(GetCharacterMovement()))
+	{
+		Movement->CancelJumpWindup();
+	}
+	if (bJumpLyingDown && Balance)
+	{
+		Balance->SetLyingDown(false);
+	}
+	bJumpLyingDown = false;
 }
 
 void AAedirPlayerCharacter::HandleLeftGuardPressed()
@@ -1601,10 +1784,10 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 		// Into a fight, with a weapon or the fists up, the view draws back a little.
 		const bool bFistsUp = FistArms && FMath::Max(FistArms->GetRaised(EAedirHand::Left), FistArms->GetRaised(EAedirHand::Right)) > 0.5f;
 		const bool bInFight = (Combat && Combat->IsInFightStance()) || bFistsUp;
-		FightPullBackAlpha = FMath::FInterpTo(FightPullBackAlpha, bInFight ? 1.f : 0.f, DeltaSeconds, FightCameraPullBackSpeed);
+		FightPullBackAlpha = AedirFrame::Ease(FightPullBackAlpha, bInFight ? 1.f : 0.f, DeltaSeconds, FightCameraPullBackSpeed);
 		const float PullBack = FightCameraPullBackCm * FMath::SmoothStep(0.f, 1.f, FightPullBackAlpha);
-		const float WantedLength = bPhotoCamera ? PhotoArmLengthCm : (bHeadCamera ? HeadCameraArmLengthCm : FMath::Lerp(CameraZoomTargetCm, FightArmLengthCm, FightAlpha) + PullBack);
-		CameraBoom->TargetArmLength = bPhotoCamera ? WantedLength : FMath::FInterpTo(CameraBoom->TargetArmLength, WantedLength, DeltaSeconds, 10.f);
+		const float WantedLength = bHeadCamera ? HeadCameraArmLengthCm : FMath::Lerp(CameraZoomTargetCm, FightArmLengthCm, FightAlpha) + PullBack;
+		CameraBoom->TargetArmLength = AedirFrame::Ease(CameraBoom->TargetArmLength, WantedLength, DeltaSeconds, 10.f);
 		CameraBoom->SocketOffset = bHeadCamera ? HeadCameraOffset : FMath::Lerp(ThirdPersonShoulderOffset, FightShoulderOffset, FightAlpha);
 
 		// Let go of V, the camera comes back round behind the body.
@@ -1614,7 +1797,7 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 		}
 		else
 		{
-			OrbitOffset = FMath::RInterpTo(OrbitOffset, FRotator::ZeroRotator, DeltaSeconds, OrbitReturnSpeed);
+			OrbitOffset = AedirFrame::Ease(OrbitOffset, FRotator::ZeroRotator, DeltaSeconds, OrbitReturnSpeed);
 		}
 		// Turned round, the arm is set by hand where the view plus the turn has it; back behind, it follows the view again.
 		const bool bOrbiting = bOrbitHeld || !OrbitOffset.IsNearlyZero(0.5);
@@ -1655,7 +1838,7 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 				{
 					const FRotator Current = GetControlRotation();
 					const FRotator Wanted(CameraRagdollPitch, Along.Rotation().Yaw, 0.f);
-					GetController()->SetControlRotation(FMath::RInterpTo(Current, Wanted, DeltaSeconds, CameraRagdollTurnSpeed));
+					GetController()->SetControlRotation(AedirFrame::Ease(Current, Wanted, DeltaSeconds, CameraRagdollTurnSpeed));
 				}
 			}
 			else if (bHeadCamera && BodyMesh->GetBoneIndex(TEXT("head")) != INDEX_NONE)
@@ -1669,7 +1852,7 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 				// The pivot follows the pelvis height with a slight delay, so steps, jumps and landings reach the camera.
 				// Horizontally too: sway, lean and step shifts of the pelvis move the pivot a little.
 				const FVector PelvisLocal = GetActorTransform().InverseTransformPositionNoScale(PelvisWorld);
-				CameraPelvisBaseline = bCameraStateInitialized ? FMath::VInterpTo(CameraPelvisBaseline, PelvisLocal, DeltaSeconds, 0.6f) : PelvisLocal;
+				CameraPelvisBaseline = bCameraStateInitialized ? AedirFrame::Ease(CameraPelvisBaseline, PelvisLocal, DeltaSeconds, 0.6f) : PelvisLocal;
 				UpdateCameraMotionShare(DeltaSeconds);
 				TargetRelative += (PelvisLocal - CameraPelvisBaseline) * CameraPelvisInfluence * CameraMotionShare;
 				FollowSpeed = FMath::Min(FollowSpeed, CameraMotionFollow);
@@ -1677,15 +1860,20 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 			}
 		}
 
-		UpdateCameraBack(bRideBack && !bPhotoCamera ? GetMesh() : nullptr, DeltaSeconds);
+		UpdateCameraBack(bRideBack ? GetMesh() : nullptr, DeltaSeconds);
 		// The capsule was put somewhere at once: the pivot stays where it was in the world and eases over from there.
 		const FTransform ActorNow = GetActorTransform();
-		if (bCameraStateInitialized && FVector::Dist(ActorNow.GetLocation(), CameraActorLast.GetLocation()) > GetVelocity().Size() * DeltaSeconds + CameraTeleportCm)
+		const float TurnedAtOnce = FMath::RadiansToDegrees(static_cast<float>(ActorNow.GetRotation().AngularDistance(CameraActorLast.GetRotation())));
+		// The body's own turn rate is the movement's (the engine's RotationRate it never uses).
+		const UAedirCharacterMovementComponent* TurnMovement = Cast<UAedirCharacterMovementComponent>(GetCharacterMovement());
+		const float TurnRate = TurnMovement ? FMath::Max(TurnMovement->RotationRateMoving, TurnMovement->TurnInPlaceRate) : 360.f;
+		if (bCameraStateInitialized && (FVector::Dist(ActorNow.GetLocation(), CameraActorLast.GetLocation()) > GetVelocity().Size() * DeltaSeconds + CameraTeleportCm
+			|| (DeltaSeconds > KINDA_SMALL_NUMBER && TurnedAtOnce / DeltaSeconds > FMath::Abs(TurnRate) * CameraTeleportTurnShare)))
 		{
 			CameraRelative = ActorNow.InverseTransformPositionNoScale(CameraActorLast.TransformPositionNoScale(CameraRelative));
 		}
 		CameraActorLast = ActorNow;
-		CameraRelative = bCameraStateInitialized ? FMath::VInterpTo(CameraRelative, TargetRelative, DeltaSeconds, FollowSpeed) : TargetRelative;
+		CameraRelative = bCameraStateInitialized ? AedirFrame::Ease(CameraRelative, TargetRelative, DeltaSeconds, FollowSpeed) : TargetRelative;
 		bCameraStateInitialized = true;
 		CameraBoom->SetRelativeLocation(CameraRelative + CameraBackOffset);
 	}
@@ -1696,14 +1884,14 @@ void AAedirPlayerCharacter::UpdateSwingInput(float DeltaSeconds)
 
 		// The fight camera is locked in aim but never dead still: breathing drift plus a lean into the mouse movement.
 		const bool bFighting = Combat && Combat->IsInFightStance();
-		FightCameraAlpha = FMath::FInterpTo(FightCameraAlpha, bFighting ? 1.f : 0.f, DeltaSeconds, 4.f);
+		FightCameraAlpha = AedirFrame::Ease(FightCameraAlpha, bFighting ? 1.f : 0.f, DeltaSeconds, 4.f);
 		const float Time = GetWorld()->GetTimeSeconds();
 		const FVector2D MouseLean = FVector2D(PendingMouseDelta.X, PendingMouseDelta.Y).GetClampedToMaxSize(30.f) * 0.03f;
 		const FRotator Sway(
 			(FMath::Sin(Time * 1.3f) * 0.12f - MouseLean.Y * 0.4f) * FightCameraAlpha,
 			(FMath::Sin(Time * 0.9f + 1.f) * 0.15f + MouseLean.X * 0.2f) * FightCameraAlpha,
 			(FMath::Sin(Time * 1.1f + 2.f) * 0.15f + MouseLean.X * 0.4f) * FightCameraAlpha);
-		FightCameraSway = FMath::RInterpTo(FightCameraSway, Sway, DeltaSeconds, 6.f);
+		FightCameraSway = AedirFrame::Ease(FightCameraSway, Sway, DeltaSeconds, 6.f);
 		// A blow taken or landed kicks the view, which sways back on its spring and settles: never so much that the fight is
 		// lost from sight. In small steps, so a long frame cannot throw the spring out.
 		{
@@ -1750,11 +1938,6 @@ void AAedirPlayerCharacter::HandleLeftHandPressed()
 	{
 		return;
 	}
-	// Q and E take the free camera down and up while it is out.
-	if (bPhotoCamera)
-	{
-		return;
-	}
 	HandleHandPressed(EAedirHand::Left);
 }
 
@@ -1769,8 +1952,7 @@ void AAedirPlayerCharacter::HandleRightHandPressed()
 	{
 		return;
 	}
-	// Q and E take the free camera down and up while it is out.
-	if (bPhotoCamera)
+	if (PressFollowerKey())
 	{
 		return;
 	}
@@ -1779,6 +1961,10 @@ void AAedirPlayerCharacter::HandleRightHandPressed()
 
 void AAedirPlayerCharacter::HandleRightHandReleased()
 {
+	if (ReleaseFollowerKey())
+	{
+		return;
+	}
 	HandleHandReleased(EAedirHand::Right);
 }
 
@@ -2011,7 +2197,18 @@ void AAedirPlayerCharacter::HandleThrustPressed()
 	{
 		bThrustWasOn = bThrustLatched;
 		ThrustPressedAt = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-		Combat->SetThrustMode(true);
+		// With a weapon in the fight stance the key held keeps the guard and a tap turns the thrust on or off; with fists, the
+		// thrust lasts as long as the key is down.
+		UAedirFistArms* Fists = FindComponentByClass<UAedirFistArms>();
+		bThrustKeyGuards = Fists && (Fists->IsArmed(EAedirHand::Left) || Fists->IsArmed(EAedirHand::Right));
+		if (bThrustKeyGuards)
+		{
+			Fists->SetGuardHold(true, ThrustTapSeconds);
+		}
+		else
+		{
+			Combat->SetThrustMode(true);
+		}
 	}
 }
 
@@ -2021,8 +2218,21 @@ void AAedirPlayerCharacter::HandleThrustReleased()
 	{
 		return;
 	}
-	// A short tap turns the thrust on and leaves it, or off if it was on; a held key lets it go with the key.
+	// A short tap turns the thrust on and leaves it, or off if it was on; a held key lets it go with the key, or, keeping a
+	// weapon's guard, lets the guard go and leaves the thrust as it was.
 	const bool bTap = GetWorld() && GetWorld()->GetTimeSeconds() - ThrustPressedAt < ThrustTapSeconds;
+	if (bThrustKeyGuards)
+	{
+		if (UAedirFistArms* Fists = FindComponentByClass<UAedirFistArms>())
+		{
+			Fists->SetGuardHold(false, ThrustTapSeconds);
+		}
+		bThrustKeyGuards = false;
+		if (!bTap)
+		{
+			return;
+		}
+	}
 	bThrustLatched = bTap && !bThrustWasOn;
 	Combat->SetThrustMode(bThrustLatched);
 }
@@ -2278,89 +2488,76 @@ void AAedirPlayerCharacter::HandleViewToggleReleased()
 
 void AAedirPlayerCharacter::HandleHeadCameraPressed()
 {
-	// The photo camera, as Half Sword's C: the camera leaves the body and flies free from where the view was.
-	bPhotoCamera = !bPhotoCamera;
-	// Only playing alone may time stop; with others in the world it would stop it for them too. Loose bodies are held to
-	// what they were doing, or they would come out of it flung into the air.
-	if (GetNetMode() == NM_Standalone)
+	// The photo camera: the world stops on this frame and the view flies free near the body; the body's own view stays
+	// under it, for the way home.
+	if (!PhotoOrbit)
 	{
-		for (TActorIterator<AAedirCreature> It(GetWorld()); It; ++It)
-		{
-			if (It->Balance)
-			{
-				It->Balance->HoldBodiesStill(bPhotoCamera);
-			}
-		}
-		UGameplayStatics::SetGlobalTimeDilation(this, bPhotoCamera ? PhotoTimeDilation : 1.f);
-		// Time all but stopped is not stopped for the solver: it still pushes bodies apart and out of the ground every frame,
-		// and limbs would creep open for as long as the camera is out. The physics is held still altogether instead.
-		GetWorld()->bShouldSimulatePhysics = !bPhotoCamera;
-		// The hair's own simulation is let go of while the camera is out: stepped by time all but stopped, it pulled the
-		// strands out long, and only paused, the strands still shimmered from one frame to the next. The hair is drawn as it
-		// is styled. Let go again, it starts afresh from how the hair hangs: carried on from where it was held, its first
-		// step took up all the head had moved meanwhile at once and flung the strands out long for a moment.
-		// Hair gone with a head cut off lies still on it.
-		if (Hair && Hair->GetAttachParent() == Face)
-		{
-			Hair->SetEnableSimulation(!bPhotoCamera);
-			if (!bPhotoCamera)
-			{
-				Hair->ResetSimulation();
-			}
-		}
+		return;
 	}
 	APlayerController* PlayerController = Cast<APlayerController>(GetController());
+	PhotoOrbit->Toggle();
+	bPhotoCamera = PhotoOrbit->IsOrbitWanted();
+	// A key let go while the game was paused was never heard as let go, and what it held (a hand, a run, a crouch) would
+	// stay held: those are let go now, and the ones still down go on as they were.
 	if (bPhotoCamera)
 	{
-		const APlayerCameraManager* View = PlayerController ? PlayerController->PlayerCameraManager.Get() : nullptr;
-		FreeCameraLocation = View ? View->GetCameraLocation() : GetActorLocation();
-		FreeCameraRotation = View ? View->GetCameraRotation() : GetActorRotation();
-		FreeCameraRotation.Roll = 0.f;
-		FreeCameraTargetRotation = FreeCameraRotation;
-	}
-	if (FollowCamera)
-	{
-		FollowCamera->SetUsingAbsoluteLocation(bPhotoCamera);
-		FollowCamera->SetUsingAbsoluteRotation(bPhotoCamera);
-		if (bPhotoCamera)
+		// A jump key held as the camera comes out only lifts the camera from here on: it neither jumps nor lies the body down.
+		DropJumpKey();
+		KeysDownAtPhoto.Reset();
+		if (PlayerController && InputComponent && GetWorld()->IsPaused())
 		{
-			FollowCamera->SetWorldLocationAndRotation(FreeCameraLocation, FreeCameraRotation);
+			for (const FInputKeyBinding& Binding : InputComponent->KeyBindings)
+			{
+				if (Binding.KeyEvent == IE_Released && PlayerController->IsInputKeyDown(Binding.Chord.Key))
+				{
+					KeysDownAtPhoto.AddUnique(Binding.Chord.Key);
+				}
+			}
 		}
-		else
+	}
+	else if (PlayerController && InputComponent)
+	{
+		for (FInputKeyBinding& Binding : InputComponent->KeyBindings)
 		{
-			FollowCamera->SetRelativeLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+			if (Binding.KeyEvent == IE_Released && KeysDownAtPhoto.Contains(Binding.Chord.Key) && !PlayerController->IsInputKeyDown(Binding.Chord.Key))
+			{
+				Binding.KeyDelegate.Execute(Binding.Chord.Key);
+			}
+		}
+		KeysDownAtPhoto.Reset();
+		// What is still held was flying the camera: it does nothing to the body until it is pressed anew.
+		FlownKeys.Reset();
+		for (const FKey& Key : { EKeys::W, EKeys::A, EKeys::S, EKeys::D, EKeys::SpaceBar, EKeys::LeftControl })
+		{
+			if (PlayerController->IsInputKeyDown(Key))
+			{
+				FlownKeys.Add(Key);
+			}
 		}
 	}
 	if (UAedirTravelSubsystem* Travel = PlayerController && PlayerController->GetLocalPlayer() ? PlayerController->GetLocalPlayer()->GetSubsystem<UAedirTravelSubsystem>() : nullptr)
 	{
-		Travel->ShowNotification(bPhotoCamera ? NSLOCTEXT("Aedir", "PhotoCameraOn", "Free camera: mouse to look, WASD to move, E up, Q down, Shift faster, wheel for speed, Z to go back") : NSLOCTEXT("Aedir", "PhotoCameraOff", "Free camera off"), 2.f);
+		Travel->ShowNotification(bPhotoCamera ? NSLOCTEXT("Aedir", "PhotoCameraOn", "Free camera: mouse to look, WASD to fly, Space up, Ctrl down, Shift faster, wheel for speed, Z to go back") : NSLOCTEXT("Aedir", "PhotoCameraOff", "Photo camera off"), 2.f);
 	}
 }
 
-void AAedirPlayerCharacter::UpdatePhotoCamera()
+bool AAedirPlayerCharacter::IsWalkKeyDown(const APlayerController* PlayerController, const FKey& Key)
 {
-	if (!bPhotoCamera || !FollowCamera)
+	const bool bDown = PlayerController && PlayerController->IsInputKeyDown(Key);
+	if (!bDown || PlayerController->WasInputKeyJustPressed(Key))
 	{
-		return;
+		FlownKeys.Remove(Key);
 	}
-	// Time may all but stand still, so the camera moves by the real time of the frame.
-	const float RealSeconds = static_cast<float>(FApp::GetDeltaTime());
-	const APlayerController* PlayerController = Cast<APlayerController>(GetController());
-	// The dev AutoMove flies it the same way, for tests.
-	FVector Move(DevAutoMove.Y, DevAutoMove.X, 0.0);
-	if (PlayerController && !IsMenuOpen())
+	return bDown && !FlownKeys.Contains(Key);
+}
+
+void AAedirPlayerCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
+{
+	Super::CalcCamera(DeltaTime, OutResult);
+	if (PhotoOrbit && IsLocallyControlled())
 	{
-		const auto Key = [PlayerController](const FKey& Each) { return PlayerController->IsInputKeyDown(Each) ? 1.f : 0.f; };
-		Move += FVector(Key(EKeys::W) - Key(EKeys::S), Key(EKeys::D) - Key(EKeys::A), Key(EKeys::E) - Key(EKeys::Q));
-		Move *= Key(EKeys::LeftShift) > 0.f ? FreeCameraFastScale : 1.f;
+		PhotoOrbit->ApplyToView(OutResult);
 	}
-	// The view turns after the mouse over a moment, not at once. Yaw goes the short way round as the target may be far past 180.
-	FRotator Turn = FreeCameraTargetRotation - FreeCameraRotation;
-	Turn.Normalize();
-	FreeCameraRotation += Turn * FMath::Min(FreeCameraTurnFollow * RealSeconds, 1.f);
-	const FRotationMatrix Look(FreeCameraRotation);
-	FreeCameraLocation += (Look.GetUnitAxis(EAxis::X) * Move.X + Look.GetUnitAxis(EAxis::Y) * Move.Y + FVector::UpVector * Move.Z) * FreeCameraSpeedCm * RealSeconds;
-	FollowCamera->SetWorldLocationAndRotation(FreeCameraLocation, FreeCameraRotation);
 }
 
 void AAedirPlayerCharacter::HandleMenuTogglePressed()
@@ -2384,6 +2581,16 @@ void AAedirPlayerCharacter::HandleMapPressed()
 void AAedirPlayerCharacter::HandleSkillsPressed()
 {
 	OpenMenuCategory(2);
+}
+
+void AAedirPlayerCharacter::HandleWaitPressed()
+{
+	const APlayerController* PlayerController = Cast<APlayerController>(GetController());
+	ULocalPlayer* LocalPlayer = PlayerController ? PlayerController->GetLocalPlayer() : nullptr;
+	if (UAedirWaitSubsystem* Wait = LocalPlayer ? LocalPlayer->GetSubsystem<UAedirWaitSubsystem>() : nullptr)
+	{
+		Wait->ToggleWait();
+	}
 }
 
 void AAedirPlayerCharacter::HandlePausePressed()
@@ -2608,9 +2815,14 @@ void AAedirPlayerCharacter::ShowStats()
 	RunDevCommand(TEXT("Stats"), FString(), false);
 }
 
-void AAedirPlayerCharacter::Push(float Strength)
+void AAedirPlayerCharacter::Push(const FString& Args)
 {
-	RunDevCommand(TEXT("Push"), FString::Printf(TEXT("%f"), Strength), true);
+	RunDevCommand(TEXT("Push"), Args, true);
+}
+
+void AAedirPlayerCharacter::Lean(const FString& Args)
+{
+	RunDevCommand(TEXT("Lean"), Args, true);
 }
 
 void AAedirPlayerCharacter::Knockdown(const FString& Args)
@@ -2882,16 +3094,34 @@ void AAedirPlayerCharacter::PoseArm(const FString& PoseArgs)
 
 void AAedirPlayerCharacter::UpdateHairUnderHelmet()
 {
-	if (!Hair || !Interaction || !Face || Hair->GetAttachParent() != Face)
+	if (!Interaction || !Face)
 	{
 		return;
 	}
-	const FAedirArmorHit OnHead = Interaction->GetArmorAt(TEXT("head"), Face->GetBoneLocation(TEXT("head")), EAedirDamageType::Blunt);
-	const bool bShown = !OnHead.bCovered;
-	if (Hair->IsVisible() != bShown)
+	if (Hair && Hair->GetAttachParent() == Face && Hair->GroomAsset)
 	{
-		Hair->SetVisibility(bShown);
-		UE_LOG(LogAedir, Log, TEXT("[Hair] %s's hair %s"), *GetName(), bShown ? TEXT("shows again") : TEXT("is under a helmet"));
+		const FAedirArmorHit OnHead = Interaction->GetArmorAt(TEXT("head"), Face->GetBoneLocation(TEXT("head")), EAedirDamageType::Blunt);
+		const bool bShown = !OnHead.bCovered;
+		if (Hair->IsVisible() != bShown)
+		{
+			Hair->SetVisibility(bShown);
+			UE_LOG(LogAedir, Log, TEXT("[Hair] %s's hair %s"), *GetName(), bShown ? TEXT("shows again") : TEXT("is under a helmet"));
+		}
+	}
+	for (int32 Index = 0; Index < FaceGroomParts.Num(); ++Index)
+	{
+		UGroomComponent* Part = FaceGroomParts[Index];
+		if (!Part)
+		{
+			continue;
+		}
+		const FName Bone = FaceGroomCoverBones.IsValidIndex(Index) ? FaceGroomCoverBones[Index] : FName(TEXT("head"));
+		const FVector Spot = Face->GetBoneIndex(Bone) != INDEX_NONE ? Face->GetBoneLocation(Bone) : Face->GetBoneLocation(TEXT("head"));
+		const bool bShown = !Interaction->GetArmorAt(TEXT("head"), Spot, EAedirDamageType::Blunt).bCovered;
+		if (Part->IsVisible() != bShown)
+		{
+			Part->SetVisibility(bShown);
+		}
 	}
 }
 
@@ -2899,6 +3129,216 @@ void AAedirPlayerCharacter::ClothOn(int32 bOn)
 {
 	AAedirCatalogItem::SetClothOn(GetWorld(), bOn != 0);
 	UE_LOG(LogAedir, Display, TEXT("[Dev] Cloth %s"), AAedirCatalogItem::IsClothOn() ? TEXT("on") : TEXT("off"));
+}
+
+void AAedirPlayerCharacter::HairProbe()
+{
+	TArray<UGroomComponent*> Parts;
+	if (Hair)
+	{
+		Parts.Add(Hair);
+	}
+	for (UGroomComponent* Part : FaceGroomParts)
+	{
+		if (Part)
+		{
+			Parts.Add(Part);
+		}
+	}
+	const FVector HeadAt = Face ? Face->GetBoneLocation(TEXT("head")) : GetActorLocation();
+	for (UGroomComponent* Part : Parts)
+	{
+		UGroomAsset* Asset = Part->GroomAsset;
+		UE_LOG(LogAedir, Display, TEXT("[HairProbe] %s: groom %s, binding %s, shown %d (hidden in game %d), registered %d, cards forced %d, parent %s"),
+			*Part->GetName(), *GetNameSafe(Asset), *GetNameSafe(Part->BindingAsset.Get()), Part->IsVisible() ? 1 : 0, Part->bHiddenInGame ? 1 : 0,
+			Part->IsRegistered() ? 1 : 0, Part->bUseCards ? 1 : 0, *GetNameSafe(Part->GetAttachParent()));
+		UE_LOG(LogAedir, Display, TEXT("[HairProbe]   bounds centre %.1f cm from the head (%s), radius %.1f cm; LODs %d, forced %d, wanted %d, groups %u"),
+			FVector::Dist(Part->Bounds.Origin, HeadAt), *(Part->Bounds.Origin - HeadAt).ToCompactString(), Part->Bounds.SphereRadius,
+			Part->GetNumLODs(), Part->GetForcedLOD(), Part->GetDesiredSyncLOD(), Part->GetGroupCount());
+		if (!Asset)
+		{
+			continue;
+		}
+		for (int32 Group = 0; Group < Asset->GetNumHairGroups(); ++Group)
+		{
+			FString Lods;
+			if (Asset->GetHairGroupsLOD().IsValidIndex(Group))
+			{
+				const TArray<FHairLODSettings>& Settings = Asset->GetHairGroupsLOD()[Group].LODs;
+				for (int32 Lod = 0; Lod < Settings.Num(); ++Lod)
+				{
+					const EGroomGeometryType Type = Asset->GetGeometryType(Group, Lod);
+					Lods += FString::Printf(TEXT(" [%d %s screen %.2f%s]"), Lod, Type == EGroomGeometryType::Strands ? TEXT("strands") : Type == EGroomGeometryType::Cards ? TEXT("cards") : TEXT("meshes"),
+						Settings[Lod].ScreenSize, Settings[Lod].bVisible ? TEXT("") : TEXT(" off"));
+				}
+			}
+			const float Width = Asset->GetHairGroupsRendering().IsValidIndex(Group) ? Asset->GetHairGroupsRendering()[Group].GeometrySettings.HairWidth : -1.f;
+			UE_LOG(LogAedir, Display, TEXT("[HairProbe]   group %d: width %.4f cm,%s"), Group, Width, *Lods);
+		}
+		for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+		{
+			UMaterialInterface* Look = Part->GetMaterial(Slot);
+			const UMaterial* Base = Look ? Look->GetMaterial() : nullptr;
+			UE_LOG(LogAedir, Display, TEXT("[HairProbe]   slot %d: %s (base %s, made for strands %d)"), Slot, *GetNameSafe(Look), *GetNameSafe(Base),
+				Base && Base->bUsedWithHairStrands ? 1 : 0);
+		}
+	}
+}
+
+void AAedirPlayerCharacter::FaceHairTry(float WidthScale, int32 ForcedLOD)
+{
+	for (UGroomComponent* Part : FaceGroomParts)
+	{
+		if (!Part || !Part->GroomAsset || Part->GroomAsset->GetHairGroupsRendering().IsEmpty())
+		{
+			continue;
+		}
+		const float Width = Part->GroomAsset->GetHairGroupsRendering()[0].GeometrySettings.HairWidth * WidthScale;
+		Part->SetHairWidth(Width);
+		Part->SetForcedLOD(ForcedLOD);
+		UE_LOG(LogAedir, Display, TEXT("[HairProbe] %s drawn %.4f cm wide at LOD %d"), *GetNameSafe(Part->GroomAsset), Width, ForcedLOD);
+	}
+}
+
+void AAedirPlayerCharacter::HairTry(const FString& GroomPath, const FString& BindingPath)
+{
+	if (!Hair)
+	{
+		return;
+	}
+	if (GroomPath.Equals(TEXT("none"), ESearchCase::IgnoreCase))
+	{
+		// The groom goes too, or the helmet check (UpdateHairUnderHelmet) would show the hair again on the next tick.
+		Hair->SetGroomAsset(nullptr);
+		Hair->SetVisibility(false);
+		UE_LOG(LogAedir, Display, TEXT("[HairTry] hair off"));
+		return;
+	}
+	UGroomAsset* Groom = LoadObject<UGroomAsset>(nullptr, *GroomPath);
+	UGroomBindingAsset* Binding = BindingPath.IsEmpty() ? nullptr : LoadObject<UGroomBindingAsset>(nullptr, *BindingPath);
+	if (!Groom)
+	{
+		UE_LOG(LogAedir, Warning, TEXT("[HairTry] no groom at %s"), *GroomPath);
+		return;
+	}
+	Hair->SetGroomAsset(Groom, Binding);
+	Hair->SetVisibility(true);
+	UMaterialInterface* HairLook = Cast<UMaterialInterface>(HairMaterial.TryLoad());
+	for (int32 Slot = 0; Slot < Hair->GetNumMaterials(); ++Slot)
+	{
+		if (HairLook)
+		{
+			Hair->SetMaterial(Slot, HairLook);
+		}
+		if (UMaterialInstanceDynamic* Look = Hair->CreateDynamicMaterialInstance(Slot))
+		{
+			Look->SetScalarParameterValue(TEXT("hairMelanin"), HairMelanin);
+			Look->SetScalarParameterValue(TEXT("hairRedness"), HairRedness);
+		}
+	}
+	UE_LOG(LogAedir, Display, TEXT("[HairTry] %s on %s, binding %s"), *Groom->GetName(), *GetNameSafe(Face ? Face->GetSkeletalMeshAsset() : nullptr), *GetNameSafe(Binding));
+}
+
+void AAedirPlayerCharacter::BodyDump(const FString& File, bool bPosed)
+{
+	const FTransform Frame(GetActorRotation(), GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+	// The actor's frame with x to the right and y forward, so a breadth across the shoulders is along x.
+	const auto Local = [&Frame](const FVector& World)
+	{
+		const FVector P = Frame.InverseTransformPosition(World);
+		return FVector(P.Y, P.X, P.Z);
+	};
+	FString Out = TEXT("{\"bones\":[");
+	TArray<FString> Bones;
+	FString Verts;
+	FString Tris;
+	int32 Base = 0;
+	bool bFirstBone = true;
+	for (USkeletalMeshComponent* Part : { GetMesh(), Face.Get() })
+	{
+		FSkeletalMeshRenderData* Render = Part && Part->GetSkeletalMeshAsset() ? Part->GetSkeletalMeshAsset()->GetResourceForRendering() : nullptr;
+		if (!Render || Render->LODRenderData.IsEmpty())
+		{
+			continue;
+		}
+		const int32 Lod = FMath::Clamp(Part->GetPredictedLODLevel(), 0, Render->LODRenderData.Num() - 1);
+		FSkeletalMeshLODRenderData& Data = Render->LODRenderData[Lod];
+		const FReferenceSkeleton& Skeleton = Part->GetSkeletalMeshAsset()->GetRefSkeleton();
+		TArray<FMatrix44f> RefToLocals;
+		Part->CacheRefToLocalMatrices(RefToLocals);
+		if (!bPosed)
+		{
+			for (FMatrix44f& Matrix : RefToLocals)
+			{
+				Matrix = FMatrix44f::Identity;
+			}
+		}
+		TArray<FVector3f> Points;
+		USkeletalMeshComponent::ComputeSkinnedPositions(Part, Points, RefToLocals, Data, Data.SkinWeightVertexBuffer);
+		const FTransform PartFrame = bPosed ? Part->GetComponentTransform() : FTransform::Identity;
+		TArray<FTransform> RestBones;
+		FAnimationRuntime::FillUpComponentSpaceTransforms(Skeleton, Skeleton.GetRefBonePose(), RestBones);
+		// The skin's points carry their section's bone map: each point's strongest weight told by the skeleton's bone name.
+		TArray<int32> Strongest;
+		Strongest.Init(INDEX_NONE, Points.Num());
+		for (const FSkelMeshRenderSection& Section : Data.RenderSections)
+		{
+			for (uint32 Vertex = Section.BaseVertexIndex; Vertex < Section.BaseVertexIndex + Section.NumVertices; ++Vertex)
+			{
+				uint16 Best = 0;
+				int32 BestInfluence = 0;
+				for (uint32 Influence = 0; Influence < Data.SkinWeightVertexBuffer.GetMaxBoneInfluences(); ++Influence)
+				{
+					const uint16 Weight = Data.SkinWeightVertexBuffer.GetBoneWeight(Vertex, Influence);
+					if (Weight > Best)
+					{
+						Best = Weight;
+						BestInfluence = Influence;
+					}
+				}
+				const int32 Mapped = Data.SkinWeightVertexBuffer.GetBoneIndex(Vertex, BestInfluence);
+				Strongest[Vertex] = Section.BoneMap.IsValidIndex(Mapped) ? Section.BoneMap[Mapped] : INDEX_NONE;
+			}
+		}
+		TMap<int32, int32> BoneSlot;
+		for (int32 Vertex = 0; Vertex < Points.Num(); ++Vertex)
+		{
+			const FVector P = bPosed ? Local(PartFrame.TransformPosition(FVector(Points[Vertex]))) : FVector(Points[Vertex]);
+			const FName BoneName = Skeleton.IsValidIndex(Strongest[Vertex]) ? Skeleton.GetBoneName(Strongest[Vertex]) : NAME_None;
+			int32 Slot = Bones.IndexOfByKey(BoneName.ToString());
+			if (Slot == INDEX_NONE)
+			{
+				Slot = Bones.Add(BoneName.ToString());
+				const int32 PartBone = Skeleton.FindBoneIndex(BoneName);
+				const FVector At = PartBone == INDEX_NONE ? FVector::ZeroVector : bPosed ? Local(Part->GetBoneTransform(PartBone).GetLocation()) : RestBones[PartBone].GetLocation();
+				Out += FString::Printf(TEXT("%s{\"name\":\"%s\",\"m\":[0,0,0,0,0,0,0,0,0,0,0,0,%.3f,%.3f,%.3f,1]}"), bFirstBone ? TEXT("") : TEXT(","), *BoneName.ToString(), At.X, At.Y, At.Z);
+				bFirstBone = false;
+			}
+			Verts += FString::Printf(TEXT("%s[%.3f,%.3f,%.3f,%d,%d]"), Verts.IsEmpty() ? TEXT("") : TEXT(","), P.X, P.Y, P.Z, Slot, Part == GetMesh() ? 0 : 1);
+		}
+		TArray<uint32> Indices;
+		Data.MultiSizeIndexContainer.GetIndexBuffer(Indices);
+		for (const uint32 Index : Indices)
+		{
+			Tris += FString::Printf(TEXT("%s%d"), Tris.IsEmpty() ? TEXT("") : TEXT(","), Base + Index);
+		}
+		Base += Points.Num();
+		UE_LOG(LogAedir, Display, TEXT("[BodyDump] %s: LOD %d, %d points, %d triangles"), *GetNameSafe(Part->GetSkeletalMeshAsset()), Lod, Points.Num(), Indices.Num() / 3);
+	}
+	// The named bones the measures go by, whether a point leans on them or not.
+	for (const TCHAR* Name : { TEXT("pelvis"), TEXT("spine_01"), TEXT("spine_03"), TEXT("spine_05"), TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l"), TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l"), TEXT("upperarm_r") })
+	{
+		const FReferenceSkeleton& Skeleton = GetMesh()->GetSkeletalMeshAsset()->GetRefSkeleton();
+		TArray<FTransform> RestBones;
+		FAnimationRuntime::FillUpComponentSpaceTransforms(Skeleton, Skeleton.GetRefBonePose(), RestBones);
+		const int32 Bone = Skeleton.FindBoneIndex(Name);
+		const FVector At = bPosed ? Local(GetMesh()->GetBoneLocation(Name)) : Bone == INDEX_NONE ? FVector::ZeroVector : RestBones[Bone].GetLocation();
+		Out += FString::Printf(TEXT(",{\"name\":\"%s\",\"m\":[0,0,0,0,0,0,0,0,0,0,0,0,%.3f,%.3f,%.3f,1]}"), Name, At.X, At.Y, At.Z);
+	}
+	Out += TEXT("],\"verts\":[") + Verts + TEXT("],\"tris\":[") + Tris + TEXT("]}");
+	const FString Path = FPaths::ProjectSavedDir() / (File + TEXT(".json"));
+	FFileHelper::SaveStringToFile(Out, *Path);
+	UE_LOG(LogAedir, Display, TEXT("[BodyDump] written to %s"), *Path);
 }
 
 void AAedirPlayerCharacter::FrameProbe(float Seconds, const FString& Label)
@@ -3005,6 +3445,11 @@ void AAedirPlayerCharacter::HitMe(const FString& HitArgs)
 	RunDevCommand(TEXT("HitMe"), HitArgs, false);
 }
 
+void AAedirPlayerCharacter::NpcGuard(const FString& Args)
+{
+	RunDevCommand(TEXT("NpcGuard"), Args, false);
+}
+
 void AAedirPlayerCharacter::SeverMe(const FString& Bone)
 {
 	RunDevCommand(TEXT("SeverMe"), Bone, false);
@@ -3028,8 +3473,7 @@ void AAedirPlayerCharacter::HipProbe(const FString& ProbeArgs)
 void AAedirPlayerCharacter::JumpNow()
 {
 	HandleJumpPressed();
-	FTimerHandle Release;
-	GetWorldTimerManager().SetTimer(Release, FTimerDelegate::CreateWeakLambda(this, [this]() { HandleJumpReleased(); }), 0.1f, false);
+	HandleJumpReleased();
 }
 
 void AAedirPlayerCharacter::GripProbe(const FString& ProbeArgs)
@@ -3172,7 +3616,7 @@ void AAedirPlayerCharacter::PhotoToggle(float RealSeconds)
 			return true;
 		}
 		Self->HandleHeadCameraPressed();
-		UE_LOG(LogAedir, Display, TEXT("[Dev] PhotoToggle: the free camera is put away"));
+		UE_LOG(LogAedir, Display, TEXT("[Dev] PhotoToggle: the photo camera is put away"));
 		return false;
 	}));
 }
@@ -3186,7 +3630,7 @@ void AAedirPlayerCharacter::PhotoShots(int32 Count, float RealSeconds)
 	TWeakObjectPtr<AAedirPlayerCharacter> Self(this);
 	double Next = FPlatformTime::Seconds() + RealSeconds;
 	int32 Left = Count;
-	// Where every body part of every creature was as the time stopped, to see how far each has gone since.
+	// Where every body part of every creature was as the camera came out, to see how far each has gone since.
 	TArray<TPair<TWeakObjectPtr<USkeletalMeshComponent>, TArray<FVector>>> Start;
 	for (TActorIterator<AAedirCreature> It(GetWorld()); It; ++It)
 	{
@@ -3225,7 +3669,7 @@ void AAedirPlayerCharacter::PhotoShots(int32 Count, float RealSeconds)
 						FurthestPart = Part->BodySetup.IsValid() ? Part->BodySetup->BoneName : NAME_None;
 					}
 				}
-				UE_LOG(LogAedir, Display, TEXT("[Dev] PhotoShots: %s has moved up to %.2f cm (%s) since the time stopped"), *GetNameSafe(Body ? Body->GetOwner() : nullptr), Furthest, *FurthestPart.ToString());
+				UE_LOG(LogAedir, Display, TEXT("[Dev] PhotoShots: %s has moved up to %.2f cm (%s) since the camera came out"), *GetNameSafe(Body ? Body->GetOwner() : nullptr), Furthest, *FurthestPart.ToString());
 			}
 			Next += RealSeconds;
 			--Left;
@@ -3259,6 +3703,24 @@ void AAedirPlayerCharacter::MouseInput(float ValueX, float ValueY, float Seconds
 			GetWorldTimerManager().ClearTimer(*Timer);
 		}
 	}), 1.f / 240.f, Params);
+	// The game's timers stand still while it is paused (the photo camera): the mouse goes on then by the real time.
+	TWeakObjectPtr<AAedirPlayerCharacter> Self(this);
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Self, Left, LastFrame, ValueX, ValueY](float RealSeconds)
+	{
+		if (!Self.IsValid() || *Left <= 0.f)
+		{
+			return false;
+		}
+		if (Self->GetWorld()->IsPaused() && *LastFrame != GFrameCounter)
+		{
+			*LastFrame = GFrameCounter;
+			const float Dt = FMath::Min(RealSeconds, 0.1f);
+			Self->HandleMouseX(ValueX * Dt);
+			Self->HandleMouseY(ValueY * Dt);
+			*Left -= Dt;
+		}
+		return *Left > 0.f;
+	}));
 }
 
 void AAedirPlayerCharacter::PoseMeasure(const FString& Label)
@@ -3588,6 +4050,14 @@ void AAedirPlayerCharacter::HoldKeys(float Forward, float Right, float Seconds)
 	UE_LOG(LogAedir, Display, TEXT("[Dev] Holding the keys forward %.1f right %.1f for %.1f s, camera yaw %.0f"), Forward, Right, Seconds, GetControlRotation().Yaw);
 }
 
+void AAedirPlayerCharacter::MouseWheel(float Notches)
+{
+	if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
+	{
+		PlayerController->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseWheelAxis, IE_Axis, Notches));
+	}
+}
+
 void AAedirPlayerCharacter::KeyPress(const FString& Key, int32 Down)
 {
 	if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
@@ -3606,6 +4076,16 @@ void AAedirPlayerCharacter::FistButton(int32 LeftButton, int32 Down)
 	{
 		Down != 0 ? HandleLeftGuardPressed() : HandleLeftGuardReleased();
 	}
+}
+
+void AAedirPlayerCharacter::CrouchKey(int32 Down)
+{
+	Down != 0 ? HandleCrouchPressed() : HandleCrouchReleased();
+}
+
+void AAedirPlayerCharacter::JumpKey(int32 Down)
+{
+	Down != 0 ? HandleJumpPressed() : HandleJumpReleased();
 }
 
 void AAedirPlayerCharacter::TwoHand(int32 On)
@@ -4149,7 +4629,17 @@ void AAedirPlayerCharacter::LookPart(const FString& Bone, float StepToCm)
 		if (StepToCm > 0.f)
 		{
 			const FVector Beside = At + (GetActorLocation() - At).GetSafeNormal2D() * StepToCm;
-			SetActorLocation(FVector(Beside.X, Beside.Y, GetActorLocation().Z), true);
+			// Stood on the ground there, not at the height it had: on a slope it was put in the air, or into the ground, and fell.
+			float Z = static_cast<float>(GetActorLocation().Z);
+			FHitResult Ground;
+			FCollisionQueryParams GroundParams(SCENE_QUERY_STAT(AedirLookPartGround), false, this);
+			GroundParams.AddIgnoredActor(Nearest);
+			if (GetWorld()->LineTraceSingleByChannel(Ground, FVector(Beside.X, Beside.Y, Z + 150.0), FVector(Beside.X, Beside.Y, Z - 250.0), ECC_Visibility, GroundParams))
+			{
+				Z = static_cast<float>(Ground.ImpactPoint.Z) + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.f;
+			}
+			// The body's physics goes along with it (as WarpTo does): moved alone, the capsule left the body behind and it fell.
+			SetActorLocation(FVector(Beside.X, Beside.Y, Z), true, nullptr, ETeleportType::TeleportPhysics);
 		}
 		const FRotator Look = (At - GetPawnViewLocation()).Rotation();
 		GetController()->SetControlRotation(Look);
@@ -4186,6 +4676,54 @@ void AAedirPlayerCharacter::TwoHandInfo(const FString& Label)
 		*Label, Along(R), Off(R), Along(L), Off(L), FVector::Dist(R, L), Along(R) - Along(L),
 		FVector::Dist(Body->GetBoneLocation(TEXT("hand_l")), PoseL), FVector::Dist(Body->GetBoneLocation(TEXT("hand_r")), PoseR),
 		FistArms && FistArms->IsTwoHand() ? 1 : 0, FistArms ? FistArms->GetGripGapCm(Item) : 0.f, Item->GetPommelBelowGripCm());
+	// How the weapon lies against the body: its pitch, where its butt and head are (ahead, to the right, up from the soles),
+	// and the own head's and hips' heights to measure them by.
+	FVector Butt;
+	FVector Head;
+	if (UAedirFistArms::GetItemEnds(Item, Butt, Head))
+	{
+		const float Feet = static_cast<float>(GetActorLocation().Z) - (GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 0.f);
+		const FTransform Level(FRotator(0.f, GetActorRotation().Yaw, 0.f), GetActorLocation());
+		const FVector ButtAt = Level.InverseTransformPositionNoScale(Butt);
+		const FVector HeadAt = Level.InverseTransformPositionNoScale(Head);
+		const FVector RearHip = Level.InverseTransformPositionNoScale(Body->GetBoneLocation(TEXT("thigh_l")));
+		const FVector RightAt = Level.InverseTransformPositionNoScale(R);
+		const FVector LeftAt = Level.InverseTransformPositionNoScale(L);
+		// The same of the pose the arms are sent to: the haft as the posed right hand would hold it.
+		const FTransform PoseHandR = Anim ? Anim->GetPoseArmWorld(1, 2) : FTransform::Identity;
+		const FQuat InHand = Item->GetRootComponent() ? Item->GetRootComponent()->GetRelativeTransform().GetRotation() : FQuat::Identity;
+		const FVector PosedAxis = (PoseHandR.GetRotation() * InHand).GetAxisX();
+		const float PosedPitch = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(PosedAxis.Z, -1.0, 1.0)));
+		const FVector PosedR = Level.InverseTransformPositionNoScale(PoseR);
+		const FVector PosedL = Level.InverseTransformPositionNoScale(PoseL);
+		const FVector ShoulderR = Level.InverseTransformPositionNoScale(Body->GetBoneLocation(TEXT("upperarm_r")));
+		const FVector ShoulderL = Level.InverseTransformPositionNoScale(Body->GetBoneLocation(TEXT("upperarm_l")));
+		UE_LOG(LogAedir, Display, TEXT("[TwoHand] %s lies: haft pitch %.1f, yaw %.1f; butt %.0f ahead %.0f right %.0f up (left hip %.0f %.0f %.0f), head %.0f ahead %.0f right %.0f up; butt %.0f cm from the left fist; right fist %.0f %.0f %.0f, left %.0f %.0f %.0f; own head %.0f up, pole guard %.2f; as posed the haft pitch %.1f, right fist %.0f %.0f %.0f, left %.0f %.0f %.0f; shoulders right %.0f %.0f %.0f, left %.0f %.0f %.0f"),
+			*Label, FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(Item->GetActorForwardVector().Z, -1.0, 1.0))), FMath::RadiansToDegrees(FMath::Atan2((HeadAt - ButtAt).Y, (HeadAt - ButtAt).X)),
+			ButtAt.X, ButtAt.Y, Butt.Z - Feet, RearHip.X, RearHip.Y, Body->GetBoneLocation(TEXT("thigh_l")).Z - Feet, HeadAt.X, HeadAt.Y, Head.Z - Feet, FVector::Dist(Butt, L),
+			RightAt.X, RightAt.Y, R.Z - Feet, LeftAt.X, LeftAt.Y, L.Z - Feet, Body->GetBoneLocation(TEXT("head")).Z - Feet, FistArms ? FistArms->GetPoleGuard() : 0.f,
+			PosedPitch, PosedR.X, PosedR.Y, PoseR.Z - Feet, PosedL.X, PosedL.Y, PoseL.Z - Feet,
+			ShoulderR.X, ShoulderR.Y, ShoulderR.Z + GetActorLocation().Z - Feet, ShoulderL.X, ShoulderL.Y, ShoulderL.Z + GetActorLocation().Z - Feet);
+		// The nearest living body's head and hips against this one, to see what the weapon's head reaches.
+		const AAedirCreature* Foe = nullptr;
+		for (TActorIterator<AAedirCreature> It(GetWorld()); It; ++It)
+		{
+			const UAedirStatsComponent* FoeStats = It->FindComponentByClass<UAedirStatsComponent>();
+			if (*It != this && It->GetMesh() && (!FoeStats || !FoeStats->IsDead()) && (!Foe || FVector::DistSquared(It->GetActorLocation(), GetActorLocation()) < FVector::DistSquared(Foe->GetActorLocation(), GetActorLocation())))
+			{
+				Foe = *It;
+			}
+		}
+		if (Foe)
+		{
+			const FVector FoeHead = Level.InverseTransformPositionNoScale(Foe->GetMesh()->GetBoneLocation(TEXT("head")));
+			const FVector FoeHips = Level.InverseTransformPositionNoScale(Foe->GetMesh()->GetBoneLocation(TEXT("pelvis")));
+			UE_LOG(LogAedir, Display, TEXT("[TwoHand] %s foe %s: head %.0f ahead %.0f right %.0f up, hips %.0f %.0f %.0f, the weapon's head %.0f cm from its head bone; the weapon's length passes %.0f cm from its head bone, %.0f from its neck, %.0f from its chest"),
+				*Label, *Foe->GetName(), FoeHead.X, FoeHead.Y, Foe->GetMesh()->GetBoneLocation(TEXT("head")).Z - Feet, FoeHips.X, FoeHips.Y, Foe->GetMesh()->GetBoneLocation(TEXT("pelvis")).Z - Feet,
+				FVector::Dist(Head, Foe->GetMesh()->GetBoneLocation(TEXT("head"))), FMath::PointDistToSegment(Foe->GetMesh()->GetBoneLocation(TEXT("head")), Butt, Head),
+				FMath::PointDistToSegment(Foe->GetMesh()->GetBoneLocation(TEXT("neck_01")), Butt, Head), FMath::PointDistToSegment(Foe->GetMesh()->GetBoneLocation(TEXT("spine_05")), Butt, Head));
+		}
+	}
 }
 
 void AAedirPlayerCharacter::NearestBody(float Seconds)
@@ -4526,6 +5064,49 @@ void AAedirPlayerCharacter::FistInfo(const FString& Label)
 			const FVector WristAt = Frame.InverseTransformPositionNoScale(ArmBody->GetBoneLocation(TEXT("hand_l")));
 			UE_LOG(LogAedir, Display, TEXT("[FistInfo] %s left elbow %.0f cm over the shoulder, %.0f out, %.0f ahead; left wrist %.0f over it"), *Label,
 				ElbowAt.Z - Shoulder.Z, Shoulder.Y - ElbowAt.Y, ElbowAt.X - Shoulder.X, WristAt.Z - Shoulder.Z);
+				// Each elbow against the trunk (the line from the pelvis to the top of the spine): how far it stands from it, and how
+				// far it stands out from the straight line between its shoulder and its wrist, away from the trunk (negative: in
+				// towards the body, the way no arm bends).
+				{
+					const FVector Low = ArmBody->GetBoneLocation(TEXT("pelvis"));
+					const FVector High = ArmBody->GetBoneLocation(TEXT("spine_05"));
+					float FromTrunk[2] = { 0.f, 0.f };
+					float Out[2] = { 0.f, 0.f };
+					for (int32 Arm = 0; Arm < 2; ++Arm)
+					{
+						const FVector ShoulderBone = ArmBody->GetBoneLocation(Arm == 0 ? TEXT("upperarm_l") : TEXT("upperarm_r"));
+						const FVector ElbowBone = ArmBody->GetBoneLocation(Arm == 0 ? TEXT("lowerarm_l") : TEXT("lowerarm_r"));
+						const FVector WristBone = ArmBody->GetBoneLocation(Arm == 0 ? TEXT("hand_l") : TEXT("hand_r"));
+						FromTrunk[Arm] = static_cast<float>(FVector::Dist(ElbowBone, FMath::ClosestPointOnSegment(ElbowBone, Low, High)));
+						const FVector OnLine = FMath::ClosestPointOnSegment(ElbowBone, ShoulderBone, WristBone);
+						FVector Away = OnLine - FMath::ClosestPointOnSegment(OnLine, Low, High);
+						Away.Z = 0.0;
+						Out[Arm] = static_cast<float>(FVector::DotProduct(ElbowBone - OnLine, Away.GetSafeNormal()));
+					}
+					UE_LOG(LogAedir, Display, TEXT("[ArmCheck] %s left elbow %.1f cm from the trunk, %.1f out; right elbow %.1f cm from the trunk, %.1f out; two hands %d"), *Label,
+						FromTrunk[0], Out[0], FromTrunk[1], Out[1], FistArms && FistArms->IsTwoHand() ? 1 : 0);
+				}
+			// The right arm and its blade: the elbow's distance from the trunk's line (pelvis to the top of the spine), the
+			// point against the right shoulder, and how the blade is pointed (up, and round from ahead, degrees).
+			const FVector TrunkLow = ArmBody->GetBoneLocation(TEXT("pelvis"));
+			const FVector TrunkHigh = ArmBody->GetBoneLocation(TEXT("spine_05"));
+			const FVector RightElbow = ArmBody->GetBoneLocation(TEXT("lowerarm_r"));
+			const FVector OnTrunk = FMath::ClosestPointOnSegment(RightElbow, TrunkLow, TrunkHigh);
+			const FVector RightShoulder = Frame.InverseTransformPositionNoScale(ArmBody->GetBoneLocation(TEXT("upperarm_r")));
+			if (const AAedirItemActor* Held = Interaction ? Interaction->GetHeldItem(EAedirHand::Right) : nullptr)
+			{
+				const FVector Tip = Frame.InverseTransformPositionNoScale(Held->GetGripWorld() + Held->GetActorForwardVector() * Held->GetWeaponLength());
+				const FRotator Pointed = Frame.InverseTransformVectorNoScale(Held->GetActorForwardVector()).Rotation();
+				UE_LOG(LogAedir, Display, TEXT("[FistInfo] %s right elbow %.1f cm from the trunk's line, %.1f out from its middle; blade point %.1f cm behind the right shoulder, %.1f over it, %.1f to its left; blade %.0f up, %.0f round"), *Label,
+					FVector::Dist(RightElbow, OnTrunk), Frame.InverseTransformPositionNoScale(RightElbow).Y - Frame.InverseTransformPositionNoScale(OnTrunk).Y, RightShoulder.X - Tip.X, Tip.Z - RightShoulder.Z, RightShoulder.Y - Tip.Y, Pointed.Pitch, Pointed.Yaw);
+				// Against the head's middle: how far to its side (right positive) and over it the hands and the blade's middle are.
+				const FVector Head = Frame.InverseTransformPositionNoScale(ArmBody->GetBoneLocation(TEXT("head")));
+				const FVector HandR = Frame.InverseTransformPositionNoScale(ArmBody->GetBoneLocation(TEXT("hand_r")));
+				const FVector HandL = Frame.InverseTransformPositionNoScale(ArmBody->GetBoneLocation(TEXT("hand_l")));
+				const FVector Middle = Frame.InverseTransformPositionNoScale(Held->GetGripWorld() + Held->GetActorForwardVector() * (Held->GetWeaponLength() * 0.5f));
+				UE_LOG(LogAedir, Display, TEXT("[FistInfo] %s against the head: right hand %.1f to the side %.1f over %.1f ahead, left hand %.1f %.1f %.1f, blade middle %.1f %.1f %.1f, point %.1f %.1f %.1f"), *Label,
+					HandR.Y - Head.Y, HandR.Z - Head.Z, HandR.X - Head.X, HandL.Y - Head.Y, HandL.Z - Head.Z, HandL.X - Head.X, Middle.Y - Head.Y, Middle.Z - Head.Z, Middle.X - Head.X, Tip.Y - Head.Y, Tip.Z - Head.Z, Tip.X - Head.X);
+			}
 		}
 		// How low the knuckles come: their height above the ground under them.
 		{
@@ -5020,13 +5601,22 @@ void AAedirPlayerCharacter::PointItemTest(const FString& Id)
 
 void AAedirPlayerCharacter::AimOnlyItem(const FString& Id)
 {
+	// The nearest one of that kind, so a test aims at what lies by the player rather than one across the map.
+	AAedirCatalogItem* Nearest = nullptr;
+	double NearestDistance = TNumericLimits<double>::Max();
 	for (TActorIterator<AAedirCatalogItem> It(GetWorld()); It; ++It)
 	{
-		if (It->CatalogId == FName(*Id) && AAedirItemActor::IsPickable(*It))
+		const double Distance = FVector::DistSquared(It->GetActorLocation(), GetActorLocation());
+		if (It->CatalogId == FName(*Id) && AAedirItemActor::IsPickable(*It) && Distance < NearestDistance)
 		{
-			AimForTest(*It, false);
-			return;
+			Nearest = *It;
+			NearestDistance = Distance;
 		}
+	}
+	if (Nearest)
+	{
+		UE_LOG(LogAedir, Display, TEXT("[Dev] Aiming at %s %.0f cm off%s"), *Nearest->GetName(), FMath::Sqrt(NearestDistance), Nearest->ActorHasTag(AAedirItemActor::ArmouryTag) ? TEXT(", from the armoury") : TEXT(""));
+		AimForTest(Nearest, false);
 	}
 }
 

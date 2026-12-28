@@ -106,6 +106,65 @@ public:
 	// Whether the hand takes hold of the item anywhere on its surface rather than by a handle.
 	bool UsesSurfaceGrip(const AAedirItemActor* Item) const;
 
+	// How straight at a door's handle the view must look for the hand to go for it (the cosine of the angle off it).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", ClampMax="1"))
+	float DoorLookCos = 0.8f;
+
+	// How near the wrist must come to its place on the handle for the hand to close on it.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="1", Units="cm"))
+	float DoorHandCloseCm = 14.f;
+
+	// The most a hand puts into a door it holds: any hand, and more for each point of strength (N).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0"))
+	float DoorHandForceN = 130.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0"))
+	float DoorHandForcePerStrengthN = 5.f;
+
+	// The hand's button down, the mouse moves the hand and the door with it: this far for each count of the mouse (cm), no faster than this (cm/s).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0"))
+	float DoorMouseCm = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0"))
+	float DoorMouseMostCm = 160.f;
+
+	// How long the hand takes to bring the door to the body's own going.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0.02", Units="s"))
+	float DoorFollowSeconds = 0.12f;
+
+	// Walking keys down, the body puts at least this speed into the door, though the door itself holds it up (cm/s).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0"))
+	float DoorPushLeastCm = 80.f;
+
+	// The arm on a door gives between these shares of its length; past them it pushes or pulls the handle along, so fast for each cm (1/s).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door")
+	FVector2D DoorArmShareMinMax = FVector2D(0.45, 0.94);
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0"))
+	float DoorArmPerSecond = 6.f;
+
+	// Further beyond the arm's reach than this for so long, the hand loses the handle; until then the door holds the body back by this share.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", Units="cm"))
+	float DoorBreakCm = 24.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", Units="s"))
+	float DoorBreakSeconds = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", ClampMax="1"))
+	float DoorHoldBackShare = 0.35f;
+
+	// Standing too far off to reach the handle, the body steps up to it until it is within this share of the arm, with this much of
+	// a walk; a walking key pressed takes over.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0.3", ClampMax="1"))
+	float DoorStepToArmShare = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", ClampMax="1"))
+	float DoorStepShare = 0.6f;
+
+	// Round the door's edge by more than this, the hand lets go of the handle on the far face.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", Units="cm"))
+	float DoorRoundEdgeCm = 8.f;
+
 	// Speed in cm/s of the hand moving toward the reach target.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction")
 	float ReachSpeed = 160.f;
@@ -141,6 +200,12 @@ public:
 	bool FindAimedBody(FVector& OutPoint) const;
 	void ReleaseBodyGrab(EAedirHand Hand);
 	bool IsGrabbingBody(EAedirHand Hand) const;
+
+	// The door a hand reaches for or holds by its handle, held as a body is; null when none.
+	class AAedirDoor* GetHeldDoor(EAedirHand Hand) const;
+
+	// What the key would take now and the outline is drawn round: the door whose handle is looked at, or else the item.
+	AActor* GetLookedAtActor() const;
 	// Its hand closed on it, not only on its way there.
 	bool IsHoldingBody(EAedirHand Hand) const;
 
@@ -529,6 +594,13 @@ public:
 
 private:
 	void UpdateBodyGrabs(float DeltaTime);
+
+	// The door whose handle is in reach and looked at more squarely than this item; null when none, or when a hand is on it.
+	class AAedirDoor* FindLookedAtDoor(const AAedirItemActor* Instead) const;
+	bool TryGrabDoor(EAedirHand Hand, class AAedirDoor* Door);
+	// The body's walking goes through the arm into the door it holds.
+	void StepUpToDoor(EAedirHand Hand, const FVector& Point) const;
+	void UpdateDoorHold(EAedirHand Hand, class AAedirDoor* Door, const FVector& Point, const FVector& HandWorld, float DeltaTime);
 	void CloseHandOnBody(EAedirHand Hand);
 	// Where the hand would have what it holds, in the world, no further from its shoulder than the arm reaches.
 	FVector UpdateBodyCarryPlace(EAedirHand Hand, const FVector& Point, float DeltaTime);
@@ -543,6 +615,15 @@ private:
 	FVector2D LiftAim = FVector2D::ZeroVector;
 
 	FAedirBodyGrab BodyGrabs[2];
+	TWeakObjectPtr<class AAedirDoor> HeldDoors[2];
+	// Which face's handle each hand is on.
+	float HeldDoorFace[2] = { 1.f, 1.f };
+	// The mouse's way since the last frame, and the hand's going by it, right and ahead (cm/s).
+	FVector2D DoorMouse = FVector2D::ZeroVector;
+	FVector2D DoorMouseGoing[2] = { FVector2D::ZeroVector, FVector2D::ZeroVector };
+	// The step the body takes after a hand the mouse has led to the end of its arm: what was asked of the legs, and how long it still counts (s).
+	FVector DoorStepGiven = FVector::ZeroVector;
+	float DoorStepLeft = 0.f;
 
 	void BeginReach(EAedirHand Hand, AAedirItemActor* Item);
 	void GrabItem(EAedirHand Hand, AAedirItemActor* Item);
@@ -640,6 +721,13 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<AAedirItemActor> HighlightedItem;
+
+	// Starts loading, in the background, the model a piece of armour or clothing is worn as and the textures its look is
+	// made of, once it is in reach, in hand or in the pack: putting it on then finds them loaded instead of stopping the
+	// game to read them from disk.
+	void PreloadWornLook(const AAedirItemActor* Item);
+	TSet<FName> PreloadedWornIds;
+	TArray<TSharedPtr<struct FStreamableHandle>> WornPreloads;
 
 	float HighlightTimer = 0.f;
 	float ReachBlend[2] = { 0.f, 0.f };

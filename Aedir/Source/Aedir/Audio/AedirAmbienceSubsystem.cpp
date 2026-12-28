@@ -2,7 +2,10 @@
 
 #include "Aedir.h"
 #include "Components/AudioComponent.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/World.h"
+#include "Game/AedirMenuGameMode.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Settings/AedirSettingsSubsystem.h"
@@ -91,6 +94,29 @@ void UAedirAmbienceSubsystem::Deinitialize()
 	}
 	Beds.Reset();
 	Super::Deinitialize();
+}
+
+void UAedirAmbienceSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	// The same sounds LoadSound reads, by the same names.
+	TArray<FSoftObjectPath> Paths;
+	const auto Add = [&Paths](const TCHAR* Path)
+	{
+		Paths.Add(FSoftObjectPath(FString::Printf(TEXT("%s.%s"), Path, *FPaths::GetBaseFilename(Path))));
+	};
+	for (const TCHAR* Path : AmbienceBeds)
+	{
+		Add(Path);
+	}
+	for (const TArray<const TCHAR*>& Kind : AmbienceSpots)
+	{
+		for (const TCHAR* Path : Kind)
+		{
+			Add(Path);
+		}
+	}
+	SoundsPreload = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths));
 }
 
 USoundBase* UAedirAmbienceSubsystem::LoadSound(const TCHAR* Path)
@@ -204,7 +230,8 @@ void UAedirAmbienceSubsystem::Tick(float DeltaTime)
 	{
 		return;
 	}
-	const bool bOn = CVarAedirAmbience.GetValueOnGameThread() != 0;
+	// The main menu has its own wind and music: no birds or insects there.
+	const bool bOn = CVarAedirAmbience.GetValueOnGameThread() != 0 && !Cast<AAedirMenuGameMode>(World->GetAuthGameMode());
 
 	// The part of the day.
 	const float Hour = AAedirWeatherManager::GetHourOfDay(World);
@@ -213,7 +240,6 @@ void UAedirAmbienceSubsystem::Tick(float DeltaTime)
 	const float Dusk = 1.f - FMath::Clamp(FMath::Abs(Hour - (NightFromHour + NightFullHour) * 0.5f) / FMath::Max(TwilightSpanHours, 0.1f), 0.f, 1.f);
 	const float Twilight = FMath::Max(Dawn, Dusk);
 
-	// Rain and snow hush the animals.
 	float Wet = 0.f;
 	if (const UAedirWeatherSubsystem* Weather = World->GetSubsystem<UAedirWeatherSubsystem>())
 	{
@@ -223,7 +249,9 @@ void UAedirAmbienceSubsystem::Tick(float DeltaTime)
 			Wet = FMath::Clamp(FMath::Max(Profile.RainIntensity, Profile.SnowIntensity), 0.f, 1.f);
 		}
 	}
-	const float Hush = 1.f - WeatherHushShare * Wet;
+	// Rain and snow hush the animals, and so does the dusk of the noon eclipse.
+	const float EclipseDusk = AAedirWeatherManager::GetEclipseDusk(World);
+	const float Hush = (1.f - WeatherHushShare * Wet) * (1.f - EclipseHushShare * EclipseDusk);
 
 	UpdateBed(EBed::Day, bOn ? DayVolume * Day * Hush : 0.f, DeltaTime);
 	UpdateBed(EBed::Night, bOn ? NightVolume * (1.f - Day) * Hush : 0.f, DeltaTime);

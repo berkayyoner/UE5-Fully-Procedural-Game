@@ -13,6 +13,9 @@
 #include "Components/DecalComponent.h"
 #include "Surface/AedirFootprintSubsystem.h"
 #include "Aedir.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
+#include "Misc/PackageName.h"
 #include "Weather/AedirWeatherManager.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
@@ -78,6 +81,43 @@ void UAedirFootstepComponent::BeginPlay()
 	Super::BeginPlay();
 
 	CreatureOwner = Cast<AAedirCreature>(GetOwner());
+	if (GetNetMode() != NM_DedicatedServer)
+	{
+		// What FindStepSound, FindStepEffect and the footprint read: for each ground and gait the first numbered cue that
+		// exists. Found once for all bodies, then each body asks for them (the ones already in memory cost nothing).
+		static const TArray<FSoftObjectPath> StepAssets = []()
+		{
+			TArray<FSoftObjectPath> Paths;
+			static const TCHAR* const Families[] = { TEXT("Dirt/Footstep_Dirt_Boots"), TEXT("Leaves/Footstep_FootstepLeaves_Boots"), TEXT("Concrete/Footstep_Concrete_Boots"),
+				TEXT("Wood/Footstep_Wood_Boots"), TEXT("Gravel/Footstep_Gravel_Boots"), TEXT("Sand/Footstep_Sand_Boots"), TEXT("Metal/Footstep_Metal_Boots"),
+				TEXT("Snow/Footstep_Snow"), TEXT("Slush/Footstep_Slush_Boots") };
+			static const TCHAR* const Gaits[] = { TEXT("Walk"), TEXT("Run"), TEXT("Land") };
+			for (const TCHAR* Family : Families)
+			{
+				const FString Base = FPaths::GetCleanFilename(Family);
+				for (const TCHAR* Gait : Gaits)
+				{
+					for (int32 Takes = 1; Takes <= 8; ++Takes)
+					{
+						const FString Name = FString::Printf(TEXT("%s_%s_%d_Cue"), *Base, Gait, Takes);
+						const FString Package = FString::Printf(TEXT("/Game/Essential_Foosteps_SK/CUE/%s/%s"), *FPaths::GetPath(Family), *Name);
+						if (FPackageName::DoesPackageExist(Package))
+						{
+							Paths.Add(FSoftObjectPath(Package + TEXT(".") + Name));
+							break;
+						}
+					}
+				}
+			}
+			for (const TCHAR* Effect : { TEXT("PSN_WaterHeavy_Surface"), TEXT("PSN_WaterLight_Surface") })
+			{
+				Paths.Add(FSoftObjectPath(FString::Printf(TEXT("/Game/A_Surface_Footstep/Niagara_FX/ParticleSystems/%s.%s"), Effect, Effect)));
+			}
+			Paths.Add(FSoftObjectPath(TEXT("/Game/Aedir/Materials/M_Footprint.M_Footprint")));
+			return Paths;
+		}();
+		StepPreload = UAssetManager::GetStreamableManager().RequestAsyncLoad(StepAssets);
+	}
 }
 
 void UAedirFootstepComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)

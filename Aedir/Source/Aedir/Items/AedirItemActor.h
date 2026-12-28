@@ -220,7 +220,8 @@ public:
 
 	// Server only. Blood from a wound soaks in at Where (the wearer's bind pose): the stain of that wound grows towards
 	// Amount and is fresh again; a stain from another wound close by is soaked into instead of starting a new one.
-	void SoakBlood(const FVector& Where, float Radius, float Amount, uint8 WoundId, float Now);
+	// RunCm: how far down the cloth it creeps. Blood splashed on from outside (WoundId 0) never pushes out a wound's own stain.
+	void SoakBlood(const FVector& Where, float Radius, float Amount, uint8 WoundId, float Now, float RunCm = 0.f);
 
 	// Server only. Washes this share of every stain out; what is left is too faint to keep goes.
 	void WashBlood(float Share);
@@ -387,6 +388,23 @@ public:
 	// A weapon on a haft (an axe, a mace, a pole): its body a thin round box, its weight in a head.
 	bool IsHafted() const;
 
+	// The cross of a blade: the box of it in the item's own frame (cm, no scale), measured from the shape it collides as near
+	// the grip. Its half size is zero for a blade with none.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Item|Guard")
+	FVector GuardCenterCm = FVector::ZeroVector;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aedir|Item|Guard")
+	FVector GuardHalfSizeCm = FVector::ZeroVector;
+	// A piece of a blade's shape within this of its grip and this many times as wide as the blade is taken as its cross.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Guard", meta=(ClampMin="0"))
+	float GuardNearGripCm = 22.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Guard", meta=(ClampMin="1"))
+	float GuardLeastWidthShare = 1.5f;
+	bool HasGuard() const { return GuardHalfSizeCm.Y > 0.f; }
+	// The cross in the world: its middle, the blade's way out of it, and the way across it; false for a blade without one.
+	bool GetGuardWorld(FVector& Center, FVector& Along, FVector& Across, FVector& HalfSize) const;
+	// Takes the cross from boxes of the shape it collides as, in its own frame and in cm.
+	void MeasureGuard(const TArray<FBox>& Pieces);
+
 	// Which way the flat of a blade or an axe head faces, in the world; zero for a round haft that has no flat.
 	FVector GetFlatNormalWorld() const;
 	// The same in the item's own frame.
@@ -396,6 +414,9 @@ public:
 	EAedirDamageType GetDamageType() const;
 
 	static bool IsPickable(const AAedirItemActor* Item);
+
+	// Marks the items laid out by the start of a test level: the people there do not go for them on their own.
+	static const FName ArmouryTag;
 
 	// How the held item is turned in the hand: as it is made, an axe or a hammer turned over on its haft to strike with its
 	// back, a blade reversed so it comes out by the little finger, or a sword held by its blade to strike with its hilt.

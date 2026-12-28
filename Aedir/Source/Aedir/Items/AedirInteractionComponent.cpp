@@ -9,9 +9,16 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/OverlapResult.h"
+#include "HAL/IConsoleManager.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
+#include "Game/AedirDoor.h"
 #include "Items/AedirItemActor.h"
+#include "Items/AedirCatalogItem.h"
+#include "Items/AedirItemCatalog.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Math/UnrealMathUtility.h"
 #include "Net/UnrealNetwork.h"
 #include "Wounds/AedirWoundComponent.h"
@@ -104,6 +111,7 @@ namespace
 	constexpr float ObjectThrowWeightKg = 1.f;
 	constexpr float ReachRangeMultiplier = 1.5f;
 	constexpr float HighlightInterval = 0.1f;
+	TAutoConsoleVariable<int32> CVarAedirNpcItemLook(TEXT("aedir.NpcItemLook"), 0, TEXT("The ones nobody plays also pick out (and light up) the item they face, as the player does (1), or only the player does (0)."));
 	constexpr float BackpackDropDistance = 60.f;
 	constexpr float BackpackDropHeight = 30.f;
 	// Food in the hand is held before the belly; at the mouth the hand stops short so that what it holds touches the lips.
@@ -192,10 +200,26 @@ void UAedirInteractionComponent::TickComponent(float DeltaTime, ELevelTick TickT
 	UpdateMouth(EAedirHand::Right, DeltaTime);
 	UpdateDon(EAedirHand::Left, DeltaTime);
 	UpdateDon(EAedirHand::Right, DeltaTime);
+	PreloadWornLook(GetHeldItem(EAedirHand::Left));
+	PreloadWornLook(GetHeldItem(EAedirHand::Right));
+	PreloadWornLook(HighlightedItem);
+	for (const TObjectPtr<AAedirItemActor>& Packed : Backpack)
+	{
+		PreloadWornLook(Packed);
+	}
 	UpdateReachBlend(DeltaTime);
 	UpdatePelvisLower(DeltaTime);
 
-	if (Creature->IsLocallyControlled())
+	// An AI's controller counts as local too: without the switch only the player picks out an item.
+	if (Creature->IsLocallyControlled() && !Creature->IsPlayerControlled() && CVarAedirNpcItemLook.GetValueOnGameThread() == 0)
+	{
+		if (HighlightedItem)
+		{
+			HighlightedItem->SetHighlighted(false);
+			HighlightedItem = nullptr;
+		}
+	}
+	else if (Creature->IsLocallyControlled())
 	{
 		HighlightTimer -= DeltaTime;
 		if (HighlightTimer <= 0.f)
@@ -245,6 +269,20 @@ void UAedirInteractionComponent::StartReach(EAedirHand Hand)
 	// A broken arm's hand reaches for nothing.
 	if (State != EAedirHandState::Idle || IsHandUseless(Hand))
 	{
+		return;
+	}
+
+	// The player's hand takes a door by its handle, and walking pushes or pulls it; anybody else swings the door before them.
+	if (const APawn* Person = Cast<APawn>(GetOwner()); Person && Person->IsPlayerControlled() && AAedirDoor::IsByHand())
+	{
+		if (TryGrabDoor(Hand, FindLookedAtDoor(FindBestItem())))
+		{
+			return;
+		}
+	}
+	else if (AAedirDoor* Door = AAedirDoor::FindUsable(GetOwner()))
+	{
+		Door->Toggle();
 		return;
 	}
 
@@ -342,7 +380,7 @@ void UAedirInteractionComponent::DropHeld(EAedirHand Hand)
 	ReleaseHeldItem(Item);
 
 	Item->Detach(GetTossVelocity(Item, 1.f));
-	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
+	UAedirUISoundSubsystem::PlayRelease(Creature, Item);
 
 	UpdateCarriedWeight();
 }
@@ -395,6 +433,65 @@ void UAedirInteractionComponent::UseHeld(EAedirHand Hand)
 	{
 		Item->Use(Creature);
 	}
+}
+
+void UAedirInteractionComponent::PreloadWornLook(const AAedirItemActor* Item)
+{
+	const AAedirCatalogItem* Catalog = Cast<AAedirCatalogItem>(Item);
+	if (!Catalog || Catalog->ItemClass != EAedirItemClass::Armor || Catalog->bWorn || PreloadedWornIds.Contains(Catalog->CatalogId))
+	{
+		return;
+	}
+	PreloadedWornIds.Add(Catalog->CatalogId);
+	const FAedirItemDef* Def = UAedirItemCatalog::Find(Catalog->CatalogId);
+	if (!Def || Def->WornMeshPath.IsEmpty())
+	{
+		return;
+	}
+	// The model first; its look is read from the scanned textures named after each of its material slots (or after the
+	// look folder the catalog gives it), as AedirScannedMaterial names them, and only those the registry knows of.
+	const FString MeshPath = Def->WornMeshPath;
+	const FString LookFolder = Def->WornLookFolder;
+	TWeakObjectPtr<UAedirInteractionComponent> Self(this);
+	WornPreloads.Add(UAssetManager::GetStreamableManager().RequestAsyncLoad(FSoftObjectPath(MeshPath), FStreamableDelegate::CreateLambda([Self, MeshPath, LookFolder]()
+	{
+		UAedirInteractionComponent* Me = Self.Get();
+		const USkeletalMesh* Model = Me ? FindObject<USkeletalMesh>(nullptr, *MeshPath) : nullptr;
+		if (!Model)
+		{
+			return;
+		}
+		TArray<FString> Folders;
+		if (!LookFolder.IsEmpty())
+		{
+			Folders.Add(LookFolder);
+		}
+		else
+		{
+			for (const FSkeletalMaterial& Slot : Model->GetMaterials())
+			{
+				Folders.AddUnique(Slot.MaterialSlotName.ToString());
+			}
+		}
+		const IAssetRegistry& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+		TArray<FSoftObjectPath> Textures;
+		for (const FString& Folder : Folders)
+		{
+			for (const TCHAR* Suffix : { TEXT("A"), TEXT("N"), TEXT("RMF"), TEXT("R") })
+			{
+				const FString Name = FString::Printf(TEXT("T_%s_%s"), *Folder, Suffix);
+				const FSoftObjectPath Texture(FString::Printf(TEXT("/Game/Megascans/3D_Assets/%s/%s.%s"), *Folder, *Name, *Name));
+				if (Registry.GetAssetByObjectPath(Texture).IsValid())
+				{
+					Textures.Add(Texture);
+				}
+			}
+		}
+		if (!Textures.IsEmpty())
+		{
+			Me->WornPreloads.Add(UAssetManager::GetStreamableManager().RequestAsyncLoad(Textures));
+		}
+	})));
 }
 
 void UAedirInteractionComponent::UpdateDon(EAedirHand Hand, float DeltaTime)
@@ -1124,7 +1221,8 @@ bool UAedirInteractionComponent::GetReachPose(EAedirHand Hand, FVector& OutTarge
 	// A hand on a body stays reached out to where it holds it.
 	if (GetBodyGrabPoint(Hand, OutTargetWorld))
 	{
-		OutAlpha = 1.f;
+		// To a door's handle it goes softly.
+		OutAlpha = GetHeldDoor(Hand) ? ReachBlend[Index] : 1.f;
 		return true;
 	}
 	OutTargetWorld = ReachTargetCache[Index];
@@ -1388,7 +1486,8 @@ void UAedirInteractionComponent::UpdateReachBlend(float DeltaTime)
 		const bool bPassGiver = IsPassingHeld(Hand) || bJoinGiver;
 		const bool bPassTaker = IsPassingHeld(GetOtherHand(Hand));
 		const bool bConsumable = Slot.State == EAedirHandState::Holding && Slot.Item && (Slot.Item->IsConsumable() || IsDonning(Hand)) && !bHolsterMotion;
-		if (Slot.State == EAedirHandState::Reaching || bCarryingObject || bHolsterMotion || bPassGiver || bConsumable)
+		const bool bDoor = GetHeldDoor(Hand) != nullptr;
+		if (Slot.State == EAedirHandState::Reaching || bCarryingObject || bHolsterMotion || bPassGiver || bConsumable || bDoor)
 		{
 			const float BlendIn = bPassGiver || bPassTaker ? PassBlendInSeconds : (bConsumable ? ConsumableBlendInSeconds : (bHolsterMotion ? HolsterBlendInSeconds : ReachBlendInSeconds));
 			ReachBlend[Index] = FMath::Min(1.f, ReachBlend[Index] + DeltaTime / BlendIn);
@@ -1434,6 +1533,11 @@ void UAedirInteractionComponent::UpdateReachBlend(float DeltaTime)
 		{
 			const AAedirCreature* Creature = GetCreature();
 			ReachTargetCache[Index] = Creature ? Creature->GetActorTransform().TransformPositionNoScale(FVector(PassMeetForwardCm, 0.f, PassMeetUpCm)) : ReachTargetCache[Index];
+		}
+		else if (bDoor)
+		{
+			// Kept, so that let go of the handle the hand comes back from it.
+			GetBodyGrabPoint(Hand, ReachTargetCache[Index]);
 		}
 		else if (Slot.Item)
 		{
@@ -2068,7 +2172,7 @@ bool UAedirInteractionComponent::WearItem(AAedirItemActor* Item, EAedirHand From
 
 	Item->AttachToWornBone(Creature);
 	WornItems.Add(Item);
-	UAedirUISoundSubsystem::PlayItem(Creature, Item, true);
+	UAedirUISoundSubsystem::PlayWear(Creature, Item);
 	UpdateCarriedWeight();
 	return true;
 }
@@ -2181,7 +2285,7 @@ void UAedirInteractionComponent::DropFromBackpack(int32 Index)
 	const FVector Forward = Creature->GetActorForwardVector();
 	Item->SetActorLocation(Creature->GetActorLocation() + Forward * BackpackDropDistance + FVector(0.f, 0.f, BackpackDropHeight), false, nullptr, ETeleportType::TeleportPhysics);
 	Item->Detach(GetTossVelocity(Item, 0.5f));
-	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
+	UAedirUISoundSubsystem::PlayRelease(Creature, Item);
 
 	UpdateCarriedWeight();
 }
@@ -2203,7 +2307,7 @@ void UAedirInteractionComponent::DropFromWaist(int32 SlotIndex)
 
 	WaistItems[SlotIndex] = nullptr;
 	Item->Detach(GetTossVelocity(Item, 1.f));
-	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
+	UAedirUISoundSubsystem::PlayRelease(Creature, Item);
 	UpdateCarriedWeight();
 }
 
@@ -2294,6 +2398,6 @@ void UAedirInteractionComponent::TakeOffWorn(int32 WornIndex)
 	{
 		Creature->Combat->SetArmorProtection(Item->ArmorZone, GetWornArmorProtection(Item->ArmorZone));
 	}
-	UAedirUISoundSubsystem::PlayItem(Creature, Item, false);
+	UAedirUISoundSubsystem::PlayTakeOff(Creature, Item);
 	StowNewItem(Item);
 }

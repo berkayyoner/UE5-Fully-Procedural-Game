@@ -28,6 +28,8 @@ public:
 	virtual TStatId GetStatId() const override;
 
 private:
+	// The offscreen world keeps the prints as records and lays them back, aged by the time since they were made.
+	friend class UAedirOffscreenSubsystem;
 	struct FPrint
 	{
 		TWeakObjectPtr<UDecalComponent> Decal;

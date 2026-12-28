@@ -47,6 +47,8 @@ public:
 
 	static const TCHAR* GetName(EAedirSfx Kind);
 
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
+
 private:
 	void PlayAt(EAedirSfx Kind, const FVector& Location, float Strength, float SpeedShare, float PitchScale);
 	const TArray<TObjectPtr<USoundBase>>& GetTakes(EAedirSfx Kind);
@@ -58,6 +60,9 @@ private:
 	// The speed share each loaded take of a kind belongs to, for the kinds that have them.
 	TArray<float> TakeSpeeds[static_cast<int32>(EAedirSfx::Count)];
 	bool bLoaded[static_cast<int32>(EAedirSfx::Count)] = {};
+	// Every take of every kind, loaded in the background as the world begins, so the first blow of a kind does not stop
+	// the game to read its sounds from disk; held for as long as the world is.
+	TSharedPtr<struct FStreamableHandle> TakesPreload;
 
 	UPROPERTY()
 	TObjectPtr<USoundAttenuation> Attenuation;

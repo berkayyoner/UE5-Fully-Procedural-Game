@@ -2,12 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Weather/AedirSky.h"
 #include "Weather/AedirWeatherTypes.h"
 #include "AedirWeatherManager.generated.h"
 
 class ADirectionalLight;
 class AExponentialHeightFog;
 class ASkyLight;
+class UAedirSkyBodiesComponent;
 class UAedirSurfaceSubsystem;
 
 UCLASS()
@@ -40,12 +42,20 @@ public:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category="Aedir|Weather")
 	float RandomSeed = 0.f;
 
-	// Hours the day has been moved on from its own course, so the clock reads what settime asked for.
+	// Hours the clock has been moved on from its own course (by settime and by waiting), whole days included.
 	UPROPERTY(Replicated, BlueprintReadOnly, Category="Aedir|Weather")
-	float HourShift = 0.f;
+	double HourShift = 0.0;
 
-	// Puts the clock at this hour of the day (0 to 24) from now on; server only.
+	// Puts the clock forward to the next time it reads this hour of the day (0 to 24); server only.
 	void SetHour(float Hour);
+	// Moves the clock on by this many hours (days and the calendar with it); server only, seen by every machine.
+	UFUNCTION(BlueprintCallable, Category="Aedir|Weather")
+	void AdvanceClock(float Hours);
+
+	// The weather the automatic changes would turn to next from Current, by the settings' weights (never Current itself),
+	// and how many seconds of play they would wait before the next change, both rolled from Random.
+	static EAedirWeather PickNextWeather(EAedirWeather Current, FRandomStream& Random);
+	static float RollWeatherChangeSeconds(FRandomStream& Random);
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -108,11 +118,23 @@ private:
 	TWeakObjectPtr<ADirectionalLight> SunLight;
 
 	// The day goes round: the sun rises in the east, stands highest at noon and sets in the west; at night the same light is
-	// a faint blue moon high in the sky and the sky is dark. The yaw the sun was placed at is where it stands at noon.
+	// the moonlight, from where the brighter of the two moons stands, and the sky is dark. At noon the lesser moon crosses
+	// the sun and the light thins. The yaw the sun was placed at is where it stands at noon.
 	float NoonYaw = 0.f;
 	bool bNoonYawKnown = false;
 	bool bMoonUp = false;
-	void ApplyDayCycle(UDirectionalLightComponent* SunComponent, float WeatherLux);
+	void ApplyDayCycle(UDirectionalLightComponent* SunComponent, float WeatherLux, float WeatherShare);
+
+	// The sky now (sun, moons, eclipse, stars), worked out from the clock each tick on every machine.
+	void UpdateSky();
+	FAedirSkyState SkyState;
+	// Where the moonlight last came from, kept while no moon is up to give it.
+	FVector MoonLightDirection = FVector::UpVector;
+	double NextSkyLogTime = 0.0;
+	bool bSkyZoomHeld = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAedirSkyBodiesComponent> SkyBodies;
 
 public:
 	// The hour of the day, 0 to 24, and how much of full day it is (0 at night, 1 with the sun well up), for anything lit by
@@ -121,6 +143,15 @@ public:
 	// How many seconds of play one day of the game's clock takes.
 	static float GetDayRealSeconds();
 	static float GetDaylight(const UWorld* World);
+	// The game's clock in hours, not wrapped at midnight (day 0 began at 0), so each day can be told apart.
+	static double GetDayClock(const UWorld* World);
+	// The calendar date now: the year, counted from the Three Lights, and the day of it (1 the day of the Three Lights).
+	static FAedirCalendarDate GetCalendarDate(const UWorld* World);
+	UFUNCTION(BlueprintPure, Category="Aedir|Calendar", meta=(WorldContext="WorldContextObject", DisplayName="Get Calendar Date"))
+	static FAedirCalendarDate GetCalendarDateFor(const UObject* WorldContextObject);
+	// How deep into dusk the noon eclipse has taken the land now (0 none, 1 the darkest of a total eclipse).
+	static float GetEclipseDusk(const UWorld* World);
+	const FAedirSkyState& GetSkyState() const { return SkyState; }
 
 private:
 	TWeakObjectPtr<AExponentialHeightFog> HeightFog;

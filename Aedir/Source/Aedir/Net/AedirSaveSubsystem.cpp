@@ -1,11 +1,13 @@
 #include "Net/AedirSaveSubsystem.h"
 
 #include "Items/AedirCatalogItem.h"
+#include "Items/AedirClothSoilComponent.h"
 #include "Npc/AedirNpc.h"
 
 #include "Aedir.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
+#include "Effects/AedirBladeNotchComponent.h"
 #include "EngineUtils.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -20,6 +22,7 @@
 #include "UI/AedirJournalSubsystem.h"
 #include "Weather/AedirWeatherManager.h"
 #include "Weather/AedirWeatherSubsystem.h"
+#include "World/AedirOffscreenSubsystem.h"
 
 namespace
 {
@@ -28,6 +31,24 @@ namespace
 	constexpr float SaveSubsystemRestoreWeatherSeconds = 0.1f;
 	constexpr double SaveSubsystemLocationRadiusCm = 20000.0;
 	const TCHAR* const SaveSubsystemSlotPrefix = TEXT("Save_");
+
+	// The nicks in an item's edge, as saved; none for an item that never took one.
+	TArray<FAedirBladeNotch> SaveSubsystemNotchesOf(const AAedirItemActor* Item)
+	{
+		const UAedirBladeNotchComponent* Notches = Item ? Item->FindComponentByClass<UAedirBladeNotchComponent>() : nullptr;
+		return Notches ? Notches->GetNotches() : TArray<FAedirBladeNotch>();
+	}
+
+	void SaveSubsystemSetNotches(AAedirItemActor* Item, const TArray<FAedirBladeNotch>& Notches)
+	{
+		if (Item && !Notches.IsEmpty())
+		{
+			if (UAedirBladeNotchComponent* Component = UAedirBladeNotchComponent::FindOrAdd(Item))
+			{
+				Component->SetNotches(Notches);
+			}
+		}
+	}
 	const TCHAR* const SaveSubsystemFileExtension = TEXT(".sav");
 	const TCHAR* const SaveSubsystemMapPrefix = TEXT("Lvl_");
 
@@ -88,6 +109,11 @@ namespace
 			}
 		}
 
+		if (const UAedirClothSoilComponent* Soil = Creature->ClothSoil.Get())
+		{
+			Soil->GetSoilState(Result.ClothWetness, Result.ClothDirt, Result.ClothMudShare);
+		}
+
 		if (const UAedirInteractionComponent* Interaction = Creature->Interaction.Get())
 		{
 			const AAedirItemActor* LeftItem = Interaction->GetHeldItem(EAedirHand::Left);
@@ -103,6 +129,8 @@ namespace
 			Result.RightHandId = RightItem != LeftItem ? CatalogIdOf(RightItem) : FName();
 			Result.LeftHandItem = LeftItem ? TSoftClassPtr<AAedirItemActor>(LeftItem->GetClass()) : TSoftClassPtr<AAedirItemActor>();
 			Result.RightHandItem = (RightItem && RightItem != LeftItem) ? TSoftClassPtr<AAedirItemActor>(RightItem->GetClass()) : TSoftClassPtr<AAedirItemActor>();
+			Result.LeftHandNotches = SaveSubsystemNotchesOf(LeftItem);
+			Result.RightHandNotches = RightItem != LeftItem ? SaveSubsystemNotchesOf(RightItem) : TArray<FAedirBladeNotch>();
 
 			const TArray<AAedirItemActor*> WaistItems = Interaction->GetWaistItemsCopy();
 			Result.WaistItems.SetNum(WaistItems.Num());
@@ -287,6 +315,7 @@ bool UAedirSaveSubsystem::SaveWorld(const FString& Slot)
 			Cut.WoundId = 0;
 			ItemSave.Cuts.Add(Cut);
 		}
+		ItemSave.Notches = SaveSubsystemNotchesOf(Item);
 		Save->LooseItems.Add(ItemSave);
 	}
 
@@ -300,6 +329,10 @@ bool UAedirSaveSubsystem::SaveWorld(const FString& Slot)
 		NpcSave.Order = static_cast<uint8>(Npc->Order == EAedirNpcOrder::GoingTo ? EAedirNpcOrder::Waiting : Npc->Order);
 		Npc->CollectGear(NpcSave.Gear);
 		NpcSave.bGearSaved = true;
+		if (const UAedirClothSoilComponent* Soil = Npc->ClothSoil.Get())
+		{
+			Soil->GetSoilState(NpcSave.ClothWetness, NpcSave.ClothDirt, NpcSave.ClothMudShare);
+		}
 		if (Npc->Stats)
 		{
 			NpcSave.Health = Npc->Stats->GetHealth();
@@ -312,6 +345,11 @@ bool UAedirSaveSubsystem::SaveWorld(const FString& Slot)
 			NpcSave.RelationKeys.Add(Relation.PlayerKey);
 			NpcSave.RelationValues.Add(Relation.Value);
 		}
+	}
+
+	if (UAedirOffscreenSubsystem* Offscreen = World->GetSubsystem<UAedirOffscreenSubsystem>())
+	{
+		Offscreen->WriteSave(Save->Offscreen);
 	}
 
 	if (!UGameplayStatics::SaveGameToSlot(Save, Slot, SaveSubsystemUserIndex))
@@ -496,6 +534,10 @@ bool UAedirSaveSubsystem::LoadWorld(const FString& Slot)
 		{
 			Npc->RestoreGear(NpcSave->Gear);
 		}
+		if (UAedirClothSoilComponent* Soil = Npc->ClothSoil.Get(); Soil && !NpcSave->ClothDirt.IsEmpty())
+		{
+			Soil->SetSoilState(NpcSave->ClothWetness, NpcSave->ClothDirt, NpcSave->ClothMudShare);
+		}
 		Npc->Relationships.Reset();
 		for (int32 Index = 0; Index < NpcSave->RelationKeys.Num() && Index < NpcSave->RelationValues.Num(); ++Index)
 		{
@@ -507,9 +549,17 @@ bool UAedirSaveSubsystem::LoadWorld(const FString& Slot)
 		}
 	}
 
+	// The people the offscreen world keeps come back from their records, as bodies near a player and records elsewhere.
+	if (UAedirOffscreenSubsystem* Offscreen = World->GetSubsystem<UAedirOffscreenSubsystem>())
+	{
+		Offscreen->ReadSave(Save->Offscreen);
+	}
+
 	for (const FAedirItemSave& ItemSave : Save->LooseItems)
 	{
-		if (AAedirItemActor* Item = SaveSubsystemSpawnItem(World, ItemSave.ItemClass, ItemSave.Transform, ItemSave.CatalogId); Item && (!ItemSave.Stains.IsEmpty() || !ItemSave.Cuts.IsEmpty()))
+		AAedirItemActor* Item = SaveSubsystemSpawnItem(World, ItemSave.ItemClass, ItemSave.Transform, ItemSave.CatalogId);
+		SaveSubsystemSetNotches(Item, ItemSave.Notches);
+		if (Item && (!ItemSave.Stains.IsEmpty() || !ItemSave.Cuts.IsEmpty()))
 		{
 			const float LoadNow = static_cast<float>(World->GetTimeSeconds());
 			Item->ClothCuts = ItemSave.Cuts;
@@ -555,6 +605,10 @@ bool UAedirSaveSubsystem::LoadWorld(const FString& Slot)
 				CreatureSave.Skills,
 				CreatureSave.Blood);
 		}
+		if (UAedirClothSoilComponent* Soil = Creature->ClothSoil.Get(); Soil && !CreatureSave.ClothDirt.IsEmpty())
+		{
+			Soil->SetSoilState(CreatureSave.ClothWetness, CreatureSave.ClothDirt, CreatureSave.ClothMudShare);
+		}
 
 		UAedirInteractionComponent* Interaction = Creature->Interaction.Get();
 		if (!Interaction)
@@ -566,6 +620,7 @@ bool UAedirSaveSubsystem::LoadWorld(const FString& Slot)
 
 		if (AAedirItemActor* LeftItem = SaveSubsystemSpawnItem(World, CreatureSave.LeftHandItem, SpawnTransform, CreatureSave.LeftHandId))
 		{
+			SaveSubsystemSetNotches(LeftItem, CreatureSave.LeftHandNotches);
 			if (!Interaction->EquipImmediate(EAedirHand::Left, LeftItem))
 			{
 				LeftItem->Destroy();
@@ -574,6 +629,7 @@ bool UAedirSaveSubsystem::LoadWorld(const FString& Slot)
 
 		if (AAedirItemActor* RightItem = SaveSubsystemSpawnItem(World, CreatureSave.RightHandItem, SpawnTransform, CreatureSave.RightHandId))
 		{
+			SaveSubsystemSetNotches(RightItem, CreatureSave.RightHandNotches);
 			if (!Interaction->EquipImmediate(EAedirHand::Right, RightItem))
 			{
 				RightItem->Destroy();
@@ -753,14 +809,20 @@ void UAedirSaveSubsystem::ApplyCharacter(AAedirCreature* Creature, const FAedirC
 	UAedirStatsComponent* Stats = Creature->Stats.Get();
 	Stats->ApplySavedState(Character.Health, Character.MaxHealth, Character.Mana, Character.MaxMana, Character.Stamina, Character.MaxStamina, Character.Strength, Character.Athletism, Character.Skills, Character.Blood);
 	Stats->SetNeeds(Character.Hunger, Character.Thirst);
+	if (UAedirClothSoilComponent* Soil = Creature->ClothSoil.Get(); Soil && !Character.ClothDirt.IsEmpty())
+	{
+		Soil->SetSoilState(Character.ClothWetness, Character.ClothDirt, Character.ClothMudShare);
+	}
 
 	const FTransform SpawnTransform = Creature->GetActorTransform();
 	if (AAedirItemActor* Left = SaveSubsystemSpawnItem(World, Character.LeftHandItem, SpawnTransform, Character.LeftHandId))
 	{
+		SaveSubsystemSetNotches(Left, Character.LeftHandNotches);
 		Creature->Interaction->EquipImmediate(EAedirHand::Left, Left);
 	}
 	if (AAedirItemActor* Right = SaveSubsystemSpawnItem(World, Character.RightHandItem, SpawnTransform, Character.RightHandId))
 	{
+		SaveSubsystemSetNotches(Right, Character.RightHandNotches);
 		Creature->Interaction->EquipImmediate(EAedirHand::Right, Right);
 	}
 	for (int32 Index = 0; Index < Character.WaistIds.Num(); ++Index)

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "HAL/PlatformTime.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 // Dev timing of the work a wound does (aedir.HitchLog): each step's time is added up for the frame it falls in, and at the
 // end of a frame with a hit in it, and of the frames after it, one line tells the frame's length, the game, render and GPU
@@ -37,4 +38,5 @@ namespace AedirHitch
 	};
 }
 
-#define AEDIR_HITCH_SCOPE(Name) AedirHitch::FScope PREPROCESSOR_JOIN(AedirHitchScope, __LINE__)(TEXT(Name))
+// The same step is a named scope in Unreal Insights too (-trace=cpu), which costs nothing while no trace runs.
+#define AEDIR_HITCH_SCOPE(Name) TRACE_CPUPROFILER_EVENT_SCOPE_STR("Aedir " Name); AedirHitch::FScope PREPROCESSOR_JOIN(AedirHitchScope, __LINE__)(TEXT(Name))

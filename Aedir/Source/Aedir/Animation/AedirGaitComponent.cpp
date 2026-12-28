@@ -11,6 +11,10 @@
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirGestureComponent.h"
 #include "Creature/AedirStatsComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Components/StaticMeshComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
 #include "Engine/OverlapResult.h"
 #include "EngineUtils.h"
@@ -22,18 +26,135 @@
 #include "Items/AedirItemActor.h"
 #include "Items/AedirItemTypes.h"
 #include "Movement/AedirCharacterMovementComponent.h"
+#include "Algo/AnyOf.h"
+#include "Misc/ScopeExit.h"
+#include "Player/AedirPlayerCharacter.h"
 #include "Physics/AedirBalanceComponent.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Physics/AedirBodyControlComponent.h"
+#include "Physics/AedirPhysicsControl.h"
 #include "Wounds/AedirWoundComponent.h"
 
 namespace
 {
+	// Dev: aedir.PlaceRock <cm ahead of the player> <cm high> [round 0|1] [cm wide]: a low block or a rounded stone to walk over.
+	FAutoConsoleCommandWithWorldAndArgs GAedirPlaceRock(TEXT("aedir.PlaceRock"), TEXT("Puts a low stone ahead of the player: <ahead cm> <height cm> [round 0|1] [width cm]."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			const APlayerController* Viewer = World ? World->GetFirstPlayerController() : nullptr;
+			const ACharacter* Player = Viewer ? Viewer->GetCharacter() : nullptr;
+			const bool bRound = Args.IsValidIndex(2) && FCString::Atoi(*Args[2]) != 0;
+			UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, bRound ? TEXT("/Engine/BasicShapes/Sphere.Sphere") : TEXT("/Engine/BasicShapes/Cube.Cube"));
+			if (!Player || !Mesh || Args.Num() < 2)
+			{
+				return;
+			}
+			const float Ahead = FCString::Atof(*Args[0]);
+			const float High = FCString::Atof(*Args[1]);
+			const float Wide = Args.IsValidIndex(3) ? FCString::Atof(*Args[3]) : 60.f;
+			const FVector Way = Player->GetActorForwardVector().GetSafeNormal2D();
+			FHitResult Ground;
+			const FVector Over = Player->GetActorLocation() + Way * Ahead;
+			const FCollisionQueryParams Params(FName(TEXT("AedirPlaceRock")), false, Player);
+			if (!World->LineTraceSingleByChannel(Ground, Over + FVector(0.0, 0.0, 150.0), Over - FVector(0.0, 0.0, 400.0), ECC_Visibility, Params))
+			{
+				return;
+			}
+			// Half in the ground, so its top is that high over it.
+			AStaticMeshActor* Rock = World->SpawnActor<AStaticMeshActor>(Ground.ImpactPoint, Way.Rotation());
+			if (!Rock)
+			{
+				return;
+			}
+			Rock->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+			Rock->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+			Rock->SetActorScale3D(FVector(Wide / 100.f, Wide / 50.f, High / 50.f));
+			Rock->GetStaticMeshComponent()->SetCollisionProfileName(TEXT("BlockAll"));
+			UE_LOG(LogAedir, Log, TEXT("[StepOver] a %s stone %.0f cm high, %.0f wide, %.0f cm ahead"), bRound ? TEXT("round") : TEXT("square"), High, Wide, Ahead);
+		}));
+	TAutoConsoleVariable<int32> CVarAedirFootOffWalls(TEXT("aedir.FootOffWalls"), 0, TEXT("A foot is set only where it can stand, never on or past a wall (1), or wherever the ground is found under its place (0, for comparing)."));
+	TAutoConsoleVariable<int32> CVarAedirStepOver(TEXT("aedir.StepOver"), 0, TEXT("Knee-high things are walked onto and over, the body rising with the legs and not with the capsule (1), or as before (0)."));
+	TAutoConsoleVariable<int32> CVarAedirStepOverLog(TEXT("aedir.StepOverLog"), 0, TEXT("Logs every step the capsule takes up or down (1 the player, 2 everybody)."));
+	TAutoConsoleVariable<int32> CVarAedirFootCheck(TEXT("aedir.FootCheck"), 0, TEXT("Logs every foot set down where none can stand: in a wall, on something steep, too high, too narrow or without room (1)."));
+	TAutoConsoleVariable<int32> CVarAedirPainBend(TEXT("aedir.PainBend"), 0, TEXT("The waist folds over a limb cut off or a grave wound of the trunk and eases out slowly (1), or bends a little over any bad wound (0, for comparing)."));
+	TAutoConsoleVariable<int32> CVarAedirPainBendLog(TEXT("aedir.PainBendLog"), 0, TEXT("Log every body's pain bend each frame while there is any (1)."));
+	TAutoConsoleVariable<int32> CVarAedirStandGather(TEXT("aedir.StandGather"), 1, TEXT("Standing still a while, feet left wide step back to their places (1), or stay up to 14 cm off them (0, for comparing)."));
+	TAutoConsoleVariable<int32> CVarAedirLowHipsLog(TEXT("aedir.LowHipsLog"), 0, TEXT("Logs once a second a body standing still with its hips over 5 cm low for over 2 s, and every term that lowers them (1)."));
+	// Dev measure (aedir.GaitCostLog 1): time spent on the eyes' search and on ground traces by every gait, logged each second.
+	TAutoConsoleVariable<int32> CVarAedirGaitCostLog(TEXT("aedir.GaitCostLog"), 0, TEXT("Log once a second how long every gait spent looking about with its eyes and tracing the ground under its feet (1)."));
+	struct FAedirGaitCost
+	{
+		double EyeSeconds = 0.0;
+		double WorstEyeSeconds = 0.0;
+		int32 EyeSearches = 0;
+		double GroundSeconds = 0.0;
+		int32 GroundTraces = 0;
+		int32 GroundReused = 0;
+		int32 Frames = 0;
+		uint64 LastFrame = 0;
+		double Since = -1.0;
+	};
+	FAedirGaitCost GAedirGaitCost;
+	void AedirLogGaitCost(const UWorld* World)
+	{
+		FAedirGaitCost& Cost = GAedirGaitCost;
+		if (CVarAedirGaitCostLog.GetValueOnGameThread() == 0 || !World)
+		{
+			return;
+		}
+		if (Cost.LastFrame != GFrameCounter)
+		{
+			Cost.LastFrame = GFrameCounter;
+			++Cost.Frames;
+		}
+		const double Now = World->GetRealTimeSeconds();
+		if (Cost.Since < 0.0)
+		{
+			Cost.Since = Now;
+		}
+		if (Now - Cost.Since >= 1.0 && Cost.Frames > 0)
+		{
+			UE_LOG(LogAedir, Log, TEXT("[GaitCost] over %d frames: eyes %d searches, %.3f ms a frame (worst search %.3f ms); ground %.1f traces a frame (%.1f reused), %.3f ms a frame."),
+				Cost.Frames, Cost.EyeSearches, Cost.EyeSeconds * 1000.0 / Cost.Frames, Cost.WorstEyeSeconds * 1000.0, static_cast<double>(Cost.GroundTraces) / Cost.Frames,
+				static_cast<double>(Cost.GroundReused) / Cost.Frames, Cost.GroundSeconds * 1000.0 / Cost.Frames);
+			Cost = FAedirGaitCost();
+			Cost.Since = Now;
+			Cost.LastFrame = GFrameCounter;
+		}
+	}
+
+	// Smoothing that gives the same result at any frame rate: the share of the way closed in a frame is 1 - e^(-speed * dt),
+	// so ten frames of a tenth of a second close exactly as much as one second's worth (the engine's interp-to is only right
+	// for small steps and snaps outright on a long frame). A speed of zero or less goes straight to the target, as there.
+	float AedirDtShare(float DeltaTime, float Speed)
+	{
+		return Speed <= 0.f ? 1.f : 1.f - FMath::Exp(-Speed * FMath::Max(DeltaTime, 0.f));
+	}
+
+	float AedirDtInterp(float Current, float Target, float DeltaTime, float Speed)
+	{
+		return Current + (Target - Current) * AedirDtShare(DeltaTime, Speed);
+	}
+
+	FVector AedirDtInterpV(const FVector& Current, const FVector& Target, float DeltaTime, float Speed)
+	{
+		return Current + (Target - Current) * AedirDtShare(DeltaTime, Speed);
+	}
+
+	FVector2D AedirDtInterp2D(const FVector2D& Current, const FVector2D& Target, float DeltaTime, float Speed)
+	{
+		return Current + (Target - Current) * AedirDtShare(DeltaTime, Speed);
+	}
+
+	FRotator AedirDtInterpR(const FRotator& Current, const FRotator& Target, float DeltaTime, float Speed)
+	{
+		return (Current + (Target - Current).GetNormalized() * AedirDtShare(DeltaTime, Speed)).GetNormalized();
+	}
+
 	// Share of its swing left to an arm carrying a weapon.
 	constexpr float AedirArmedArmSwingShare = 0.15f;
 	constexpr float AedirSwingTwistInterpSpeed = 16.f;
 	// A catching step driven at full urgency lands this much further out under the falling body.
-	constexpr float AedirRecoveryStepUrgentCm = 26.f;
 	// Of the turn back that keeps the face ahead while the chest turns, the head takes this share and the neck the rest.
 	constexpr float AedirHeadKeepsAheadShare = 0.55f;
 	// A turn of the chest starts from the hips. A fist adds its weight forward.
@@ -99,8 +220,6 @@ namespace
 	constexpr float AirLegTuckLift = 0.35f;
 	constexpr float FootLeashTriggerShare = 1.25f;
 	constexpr float FootLeashMinCm = 36.f;
-	// Just up, a foot left further back than the leash is set down this share of the leash from its place.
-	constexpr float AedirJustUpLeashShare = 0.85f;
 	// A running foot pushes off further behind the body than it landed ahead.
 	constexpr float RunTrailShare = 1.14f;
 	constexpr float AedirRunBlendInterpSpeed = 6.f;
@@ -185,7 +304,7 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 				const float Still = 1.f - FMath::SmoothStep(static_cast<float>(FistPressStillCmPerSecMinMax.X), static_cast<float>(FMath::Max(FistPressStillCmPerSecMinMax.Y, FistPressStillCmPerSecMinMax.X + 1.0)), Speed);
 				Wanted = Over > 0.f ? -Ahead.GetSafeNormal() * (Over * Still) : FVector::ZeroVector;
 			}
-			FistHeldBack[Slot] = FMath::VInterpTo(FistHeldBack[Slot], Wanted, GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.f, FistPressRate);
+			FistHeldBack[Slot] = AedirDtInterpV(FistHeldBack[Slot], Wanted, GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.f, FistPressRate);
 			GaitState.FistArmHandWorld[Slot] += FistHeldBack[Slot];
 			GaitState.FistArmElbowWorld[Slot] += FistHeldBack[Slot] * 0.5f;
 		}
@@ -201,6 +320,7 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 			GaitState.FistArmBladeWristUp[Slot] = Fists->GetBladeWristUp(ArmHand);
 			GaitState.FistArmBladeLean[Slot] = Fists->GetBladeLean(ArmHand);
 			GaitState.FistArmBladeAimWay[Slot] = Fists->GetBladeAimWay(ArmHand);
+			GaitState.FistArmBladeFlat[Slot] = Fists->GetBladeFlat(ArmHand);
 			GaitState.FistArmItemInHand[Slot] = GaitState.FistArmArmed[Slot] ? Blade->GetRootComponent()->GetRelativeTransform().GetRotation() : FQuat::Identity;
 			GaitState.FistArmItemPlace[Slot] = GaitState.FistArmArmed[Slot] ? Blade->GetRootComponent()->GetRelativeTransform().GetLocation() : FVector::ZeroVector;
 			{
@@ -210,31 +330,27 @@ void UAedirGaitComponent::FillFistArms(const UAedirInteractionComponent* Interac
 					? HandBody->GetBoneTransform(HandBody->GetBoneIndex(HandBone)).InverseTransformPosition(Blade->GetGripWorld() + Blade->GetActorForwardVector() * (Blade->GetWeaponLength() * 0.6f))
 					: FVector::ZeroVector;
 			}
-			GaitState.FistArmItemFlat[Slot] = GaitState.FistArmArmed[Slot] && !Blade->IsHafted() ? Blade->GetFlatAxisLocal() : FVector::ZeroVector;
+			// An axe or a halberd leads with its bit as a sword with an edge.
+			GaitState.FistArmItemFlat[Slot] = GaitState.FistArmArmed[Slot] && (!Blade->IsHafted() || Fists->LeadsHaftedEdge()) ? Blade->GetFlatAxisLocal() : FVector::ZeroVector;
+			GaitState.FistArmItemBit[Slot] = GaitState.FistArmArmed[Slot] && Fists->LeadsHaftedEdge() ? UAedirFistArms::GetBitAxisLocal(Blade) : FVector::ZeroVector;
 		}
 		GaitState.FistArmGripAlpha = GaitState.FistArmArmed[1] ? Fists->GetGripAlpha() : 0.f;
 		GaitState.FistArmEdgeLeadMaxDegrees = Fists->BladeEdgeLeadMaxDegrees;
+		GaitState.FistArmFlatRollMostDegrees = Fists->BladeFlatCutRollMostDegrees;
+		GaitState.FistArmFlatRollHz = Fists->BladeFlatCutRollHz;
 		GaitState.FistArmEdgeLeadSpeedMinMax = Fists->BladeEdgeLeadSpeedMinMax;
 		GaitState.FistArmEdgeLeadRate = Fists->BladeEdgeLeadRate;
 		GaitState.FistArmEdgeLeadMaxDegreesPerSecond = Fists->BladeEdgeLeadMaxDegreesPerSecond;
+		GaitState.FistArmBitFirstMostDegrees = Fists->HaftedBitFirstMostDegrees;
 		GaitState.FistArmCaught[0] = Fists->IsBladeCaught() && Fists->GetCaughtSlot() == 0;
 		GaitState.FistArmCaught[1] = Fists->IsBladeCaught() && Fists->GetCaughtSlot() == 1;
+		GaitState.FistArmCaughtWristHold[0] = Fists->GetCaughtWristHold(0);
+		GaitState.FistArmCaughtWristHold[1] = Fists->GetCaughtWristHold(1);
 		const AAedirItemActor* RightBlade = Interaction ? Interaction->GetHeldItem(EAedirHand::Right) : nullptr;
-		GaitState.FistArmGripElbowOutShare = Fists->TwoHandElbowOutShare;
-		GaitState.FistArmGripElbowFrontCm = Fists->TwoHandElbowFrontCm;
-		GaitState.FistArmGripRaised = Fists->GetRaised(EAedirHand::Right);
-		GaitState.FistArmGripRight = FMath::Clamp(static_cast<float>(Fists->GetAim().X), 0.f, 1.f) * GaitState.FistArmGripRaised;
-		GaitState.FistArmGripElbowRiseCm = Fists->TwoHandElbowRiseCm;
-		GaitState.FistArmGripRightHang = Fists->TwoHandElbowRightHangShare;
-		GaitState.FistArmGripRestElbowBelowCm = Fists->TwoHandRestElbowBelowShoulderCm;
-		GaitState.FistArmGripWristMaxDegrees = Fists->TwoHandWristMaxDegrees;
-		GaitState.FistArmGripPalmMaxTurnDegrees = Fists->TwoHandPalmMaxTurnDegrees;
-		GaitState.FistArmGripPalmMaxTurnBackDegrees = Fists->TwoHandPalmMaxTurnBackDegrees;
-		GaitState.FistArmGripWristLetGoDegrees = Fists->TwoHandWristLetGoDegrees;
-		GaitState.FistArmGripPalmUnclearShare = Fists->TwoHandPalmUnclearShare;
 		GaitState.FistArmGripGapCm = Fists->GetGripGapCm(RightBlade);
 		GaitState.FistArmBladeUpShare = Fists->BladeGuardUpShare;
-		GaitState.FistArmBladeBendDegrees = Fists->BladeWristBendDegrees;
+		// A haft held low and long in both hands is laid along its line by the wrists as far as they go.
+		GaitState.FistArmBladeBendDegrees = FMath::Lerp(Fists->BladeWristBendDegrees, Fists->PoleGuardWristBendDegrees, Fists->GetPoleGuard());
 		GaitState.FistArmBladeSideDegrees = Fists->BladeWristSideDegrees;
 		GaitState.FistArmElbowFreeDegrees = Fists->ElbowHingeFreeDegrees;
 		GaitState.FistAlphaLeft = FMath::Max(GaitState.FistAlphaLeft, GaitState.FistArmGripAlpha);
@@ -258,8 +374,8 @@ void UAedirGaitComponent::UpdateDownAwakePose(float DeltaTime, bool bHoisted)
 	DownLookAngles(Yaw, Pitch);
 	// Lying awake, and getting up as well: the neck, the head and the waist turn to where it looks, as they would standing,
 	// and the fists are its own to hold up and throw.
-	DownLook.X = FMath::FInterpTo(DownLook.X, Yaw, DeltaTime, DownLookInterpSpeed);
-	DownLook.Y = FMath::FInterpTo(DownLook.Y, Pitch, DeltaTime, DownLookInterpSpeed);
+	DownLook.X = AedirDtInterp(DownLook.X, Yaw, DeltaTime, DownLookInterpSpeed);
+	DownLook.Y = AedirDtInterp(DownLook.Y, Pitch, DeltaTime, DownLookInterpSpeed);
 	const float LookYaw = static_cast<float>(DownLook.X);
 	const float LookPitch = static_cast<float>(DownLook.Y);
 	GaitState.bDownAwakePose = true;
@@ -317,8 +433,9 @@ float UAedirGaitComponent::ReadClutchElbowHint(int32 Slot, float Below, FVector&
 	// Across the body (for the left hand, a place to the right of the middle) the elbow comes in before the chest.
 	const float Across = FMath::Clamp(static_cast<float>(ClutchPlaceIn[Slot].Y) * Mirror / ClutchElbowAcrossCm, 0.f, 1.f);
 	const FVector Down = FMath::Lerp(Side(ClutchElbowHighHint), Side(ClutchElbowAcrossHint), Across).GetSafeNormal();
-	OutHint = FMath::Lerp(Side(ClutchElbowHint), Down, High).GetSafeNormal();
-	return ClutchElbowHintShare * FMath::Max(Out * (1.f - High), High);
+	const FVector Low = FMath::Lerp(Side(ClutchElbowHint), Side(ClutchElbowFarLowHint), Across).GetSafeNormal();
+	OutHint = FMath::Lerp(Low, Down, High).GetSafeNormal();
+	return FMath::Lerp(ClutchElbowHintShare, 1.f, Across * (1.f - High)) * FMath::Max(FMath::Lerp(Out, 1.f, Across) * (1.f - High), High);
 }
 
 bool UAedirGaitComponent::DownLookAngles(float& OutYaw, float& OutPitch) const
@@ -358,10 +475,124 @@ bool UAedirGaitComponent::DownLookAngles(float& OutYaw, float& OutPitch) const
 	return true;
 }
 
+float UAedirGaitComponent::WaistWornThicknessCm() const
+{
+	const UAedirInteractionComponent* Worn = CreatureOwner ? CreatureOwner->Interaction.Get() : nullptr;
+	if (!Worn || !Worn->HasWornArmor())
+	{
+		return 0.f;
+	}
+	static const FName WaistBones[] = { TEXT("pelvis"), TEXT("spine_01"), TEXT("thigh_l"), TEXT("thigh_r") };
+	float Thickness = 0.f;
+	for (const AAedirItemActor* Piece : Worn->GetWornItemsCopy())
+	{
+		if (Piece && Algo::AnyOf(WaistBones, [Piece](const FName& Bone) { return Piece->ArmorBones.Contains(Bone); }))
+		{
+			Thickness += Piece->ArmorMaterial == EAedirArmorMaterial::Soft ? RunArmSoftWornCm : RunArmHardWornCm;
+		}
+	}
+	return Thickness;
+}
+
+void UAedirGaitComponent::LogPlant() const
+{
+	static IConsoleVariable* PlantLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.PlantLog"));
+	const ACharacter* PlantOwner = Cast<ACharacter>(GetOwner());
+	const USkeletalMeshComponent* Shown = PlantOwner ? PlantOwner->GetMesh() : nullptr;
+	if (!PlantLog || PlantLog->GetInt() == 0 || !Shown || !PlantOwner->IsPlayerControlled() || Shown->GetBoneIndex(TEXT("ball_l")) == INDEX_NONE)
+	{
+		return;
+	}
+	const FVector C = PlantOwner->GetActorLocation();
+	const auto P = [&](const TCHAR* Bone) { const FVector V = Shown->GetBoneLocation(Bone); return FString::Printf(TEXT("%.2f %.2f %.2f"), V.X, V.Y, V.Z); };
+	const auto Roll = [&](const TCHAR* Bone) { return static_cast<float>(Shown->GetBoneQuaternion(Bone).GetAxisY().Z); };
+	UE_LOG(LogTemp, Log, TEXT("[Plant] t %.4f cap %.2f %.2f %.2f yaw %.2f speed %.1f | pelvis %s | head %s | L %s ball %s side %.3f | R %s ball %s side %.3f"),
+		GetWorld()->GetTimeSeconds(), C.X, C.Y, C.Z, PlantOwner->GetActorRotation().Yaw, PlantOwner->GetVelocity().Size2D(),
+		*P(TEXT("pelvis")), *P(TEXT("head")), *P(TEXT("foot_l")), *P(TEXT("ball_l")), Roll(TEXT("foot_l")), *P(TEXT("foot_r")), *P(TEXT("ball_r")), Roll(TEXT("foot_r")));
+	// Arms and trunk on a second line: hands, hips and knees for the hand-to-hip gap, the trunk's lean against the facing.
+	const FVector Ahead = PlantOwner->GetActorForwardVector().GetSafeNormal2D();
+	const FVector Trunk = Shown->GetBoneLocation(TEXT("spine_05")) - Shown->GetBoneLocation(TEXT("pelvis"));
+	const float TrunkPitch = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(FVector::DotProduct(Trunk, Ahead)), static_cast<float>(Trunk.Z)));
+	UE_LOG(LogTemp, Log, TEXT("[PlantArms] t %.4f | hand_l %s | hand_r %s | thigh_l %s | thigh_r %s | calf_l %s | calf_r %s | trunk %.2f lean %.2f out %.2f"),
+		GetWorld()->GetTimeSeconds(), *P(TEXT("hand_l")), *P(TEXT("hand_r")), *P(TEXT("thigh_l")), *P(TEXT("thigh_r")), *P(TEXT("calf_l")), *P(TEXT("calf_r")),
+		TrunkPitch, GaitState.SpineLeanPitch, FMath::Max(GaitState.RunArmTwistLeft, GaitState.RunArmTwistRight));
+	// Where the gait asks the feet to be, to tell its own targets from where the physical body ends up.
+	const auto V = [](const FVector& W) { return FString::Printf(TEXT("%.2f %.2f %.2f"), W.X, W.Y, W.Z); };
+	UE_LOG(LogTemp, Log, TEXT("[PlantTarget] t %.4f | L %s swing %d lift %.2f | R %s swing %d lift %.2f | hip z %.2f pitch %.2f roll %.2f | preshift %.2f foot %d"),
+		GetWorld()->GetTimeSeconds(), *V(GaitState.LeftFootWorld), bSwinging[0] ? 1 : 0, GaitState.LeftFootLift,
+		*V(GaitState.RightFootWorld), bSwinging[1] ? 1 : 0, GaitState.RightFootLift, GaitState.HipOffsetZ,
+		GaitState.PelvisRotation.Pitch, GaitState.PelvisRotation.Roll, PreShiftShare, PreShiftFoot);
+}
+
+void UAedirGaitComponent::UpdateTickOrder()
+{
+	// Dev switch for side-by-side tests: aedir.GaitBeforePhysics 0 or 1 overrides bGaitBeforePhysics (-1 leaves it).
+	static IConsoleVariable* Override = IConsoleManager::Get().RegisterConsoleVariable(TEXT("aedir.GaitBeforePhysics"), -1, TEXT("Override bGaitBeforePhysics (0 or 1; -1 leaves it)."));
+	const int32 Forced = Override ? Override->GetInt() : -1;
+	const bool bBefore = Forced >= 0 ? Forced > 0 : bGaitBeforePhysics;
+	// The muscles' component is made after the body starts: find it once it is there (only needed with the gait first).
+	UActorComponent* Muscles = OrderedMuscles.Get();
+	if (bBefore && !Muscles && GetOwner())
+	{
+		Muscles = GetOwner()->FindComponentByClass<UAedirPhysicsControl>();
+	}
+	if (TickOrderApplied == static_cast<int32>(bBefore) && (!bBefore || Muscles == OrderedMuscles.Get()))
+	{
+		return;
+	}
+	if (UActorComponent* Old = OrderedMuscles.Get())
+	{
+		if (BodyMesh)
+		{
+			Old->RemoveTickPrerequisiteComponent(BodyMesh);
+		}
+	}
+	OrderedMuscles = nullptr;
+	SetTickGroup(bBefore ? TG_PrePhysics : TG_PostPhysics);
+	if (bBefore)
+	{
+		// The capsule moves first, and the balance has its say, then the gait, then the mesh pose, then the muscles read it.
+		if (MovementComponent)
+		{
+			AddTickPrerequisiteComponent(MovementComponent);
+		}
+		if (BalanceComponent)
+		{
+			AddTickPrerequisiteComponent(BalanceComponent);
+		}
+		if (Muscles && BodyMesh)
+		{
+			Muscles->AddTickPrerequisiteComponent(BodyMesh);
+			OrderedMuscles = Muscles;
+		}
+	}
+	else
+	{
+		if (MovementComponent)
+		{
+			RemoveTickPrerequisiteComponent(MovementComponent);
+		}
+		if (BalanceComponent)
+		{
+			RemoveTickPrerequisiteComponent(BalanceComponent);
+		}
+	}
+	TickOrderApplied = static_cast<int32>(bBefore);
+}
+
+void UAedirGaitComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	FWorldDelegates::OnWorldPostActorTick.Remove(PlantLogHandle);
+	PlantLogHandle.Reset();
+	Super::EndPlay(EndPlayReason);
+}
+
 void UAedirGaitComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// Each body blinks and looks about its own way, the same way every time it starts.
+	LookChance.Initialize(static_cast<int32>(GetTypeHash(GetNameSafe(GetOwner()))));
 	CreatureOwner = Cast<AAedirCreature>(GetOwner());
 	if (!CreatureOwner)
 	{
@@ -383,6 +614,25 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	WatchGetUpJumps(DeltaTime);
+	UpdateTickOrder();
+	AedirLogGaitCost(GetWorld());
+	// Dev measure (aedir.PlantLog 1, the player): the shown feet, hips and head in the world every frame, to judge how the
+	// feet plant and how smooth the walk is.
+	{
+		static IConsoleVariable* PlantLog = IConsoleManager::Get().RegisterConsoleVariable(TEXT("aedir.PlantLog"), 0, TEXT("Log the player's shown feet, hips and head every frame (1)."));
+		// Dev: hold every frame this many milliseconds longer, to see the walk at a low frame rate where t.MaxFPS is overridden.
+		static IConsoleVariable* SlowFrames = IConsoleManager::Get().RegisterConsoleVariable(TEXT("aedir.DevFrameMs"), 0.f, TEXT("Dev: sleep this many milliseconds every frame (0 off)."));
+		if (SlowFrames && SlowFrames->GetFloat() > 0.f && Cast<APawn>(GetOwner()) && Cast<APawn>(GetOwner())->IsPlayerControlled())
+		{
+			FPlatformProcess::Sleep(SlowFrames->GetFloat() * 0.001f);
+		}
+		// Logged once the whole frame is done (physics and the pose included), whichever side of physics the gait runs on.
+		if (PlantLog && PlantLog->GetInt() != 0 && !PlantLogHandle.IsValid() && Cast<APawn>(GetOwner()) && Cast<APawn>(GetOwner())->IsPlayerControlled())
+		{
+			PlantLogHandle = FWorldDelegates::OnWorldPostActorTick.AddWeakLambda(this, [this](UWorld* TickWorld, ELevelTick, float) { if (TickWorld == GetWorld()) { LogPlant(); } });
+		}
+	}
+	LogMotion();
 
 	if (!CreatureOwner || !MovementComponent || !BodyMesh || DeltaTime <= 0.f)
 	{
@@ -466,7 +716,9 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 
 	const FVector Velocity = MovementComponent->Velocity;
 	const float Speed2D = Velocity.Size2D();
-	const float MaxGroundSpeed = MovementComponent->WalkSpeed * MovementComponent->RunSpeedMultiplier;
+	// Going sideways or back the top speeds are lower, so the legs measure walk and run against that way's own speeds.
+	const float WayShare = Speed2D > MovingSpeedThreshold ? FMath::Lerp(1.f, MovementComponent->GetDirectionalSpeedShare(Velocity), FMath::Clamp(DirectionalGaitSpeedShare, 0.f, 1.f)) : 1.f;
+	const float MaxGroundSpeed = MovementComponent->WalkSpeed * WayShare * MovementComponent->RunSpeedMultiplier;
 	const float SpeedAlpha = MaxGroundSpeed > KINDA_SMALL_NUMBER ? FMath::Clamp(Speed2D / MaxGroundSpeed, 0.f, 1.f) : 0.f;
 	// In the air the legs hang and tuck: no stepping, no target search.
 	const bool bAirborne = MovementComponent->IsFalling();
@@ -484,13 +736,13 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	const bool bStepping = bMoving || bTurning || bRecovering;
 
 	const UAedirCombatComponent* Combat = CreatureOwner->Combat.Get();
-	GaitState.StanceAlpha = FMath::FInterpTo(GaitState.StanceAlpha, (Combat && Combat->IsInFightStance()) ? 1.f : 0.f, DeltaTime, StanceInterpSpeed);
+	GaitState.StanceAlpha = AedirDtInterp(GaitState.StanceAlpha, (Combat && Combat->IsInFightStance()) ? 1.f : 0.f, DeltaTime, StanceInterpSpeed);
 	const float StanceAlpha = GaitState.StanceAlpha;
 	const bool bRightLead = Combat && Combat->IsLeadFootRight();
 	{
 		const UAedirFistArms* StanceFists = CreatureOwner->FindComponentByClass<UAedirFistArms>();
 		const float FistsUp = StanceFists ? FMath::Max(StanceFists->GetRaised(EAedirHand::Left), StanceFists->GetRaised(EAedirHand::Right)) : 0.f;
-		FistStanceAlpha = FMath::FInterpTo(FistStanceAlpha, FistsUp, DeltaTime, StanceInterpSpeed);
+		FistStanceAlpha = AedirDtInterp(FistStanceAlpha, FistsUp, DeltaTime, StanceInterpSpeed);
 	}
 	// How far the feet are set one before the other, and the hips and knees sunk: by the fight stance, or the fists' guard.
 	const float StaggerAlpha = FMath::Max(StanceAlpha, FistStanceAlpha * FistStanceFootShare);
@@ -516,12 +768,18 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	const float StanceStrideScale = FMath::Lerp(1.f, StanceWalkStrideMultiplier, StanceAlpha * (1.f - RunBlend));
 	// The stride follows the absolute speed: a walk keeps the walking stride, only speeds past it blend to the running stride,
 	// and slower movement (crouching, backing up) takes shorter steps. SpeedAlpha alone is relative to the top run speed.
-	const float WalkSpeedCm = FMath::Max(MovementComponent->WalkSpeed, 1.f);
+	const float WalkSpeedCm = FMath::Max(MovementComponent->WalkSpeed * WayShare, 1.f);
 	const float RunSpeedCm = WalkSpeedCm * MovementComponent->RunSpeedMultiplier;
 	const float RunMix = FMath::Clamp((Speed2D - WalkSpeedCm) / FMath::Max(RunSpeedCm - WalkSpeedCm, 1.f), 0.f, 1.f);
+	// Running sideways or on the diagonal the legs do not open as far as a forward run's: shorter strides across (and the
+	// feet set less wide, below), the more so the more sideways and the more of a run.
+	const float SideRunAlpha = SideAlpha * RunMix;
+	const float SideRunStride = FMath::Lerp(1.f, SideRunStrideScale, SideRunAlpha);
+	// Running backward the steps are shorter and quicker (the speed stays the same, so the cadence rises).
+	const float BackRunStride = FMath::Lerp(1.f, BackRunStrideScale, BackAlpha * RunMix);
 	const float SlowStrideScale = FMath::Max(FMath::Clamp(Speed2D / WalkSpeedCm, AedirSlowStrideMinScale, 1.f), CrouchStrideShare * CrouchAlpha);
 	const float StrideLength = FMath::Max(
-		FMath::Lerp(StrideWalkCm * SlowStrideScale, StrideRunCm, RunMix) * ActorScale * DirectionalStrideScale * AthleticsScale * StairFactor * StanceStrideScale,
+		FMath::Lerp(StrideWalkCm * SlowStrideScale, StrideRunCm, RunMix) * ActorScale * DirectionalStrideScale * SideRunStride * BackRunStride * AthleticsScale * StairFactor * StanceStrideScale,
 		AedirMinStrideLength);
 	const float SwingFraction = FMath::Lerp(SwingFractionWalk, SwingFractionRun, RunMix);
 	const FVector MoveDirection = bMoving ? Velocity.GetSafeNormal2D() : ActorForward2D;
@@ -561,19 +819,20 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		// Side-stepping: the foot on the far side crosses in front of the leading foot, which stays behind, so the feet never collide.
 		const float StrafeSign = LocalDirection.Y < 0.f ? -1.f : 1.f;
 		const float StrafeStaggerCm = bMoving ? -Side * StrafeSign * StrafeFootStaggerCm * SideAlpha * ActorScale : 0.f;
-		const float StrafeWidthScale = 1.f + (bMoving ? StrafeFootWidenShare * SideAlpha : 0.f);
+		const float StrafeWidthScale = 1.f + (bMoving ? StrafeFootWidenShare * SideAlpha * FMath::Lerp(1.f, SideRunWidenKeepShare, SideRunAlpha) : 0.f);
 		const FVector HomeXY = ActorLocation + ActorRight2D * (Side * HipHalfWidthCm * StanceWidthScale * StrafeWidthScale * ActorScale) + ActorForward2D * (StanceForwardCm + StrafeStaggerCm);
 		HomeLocation[Foot] = HomeXY;
 		// The body keeps moving while the pose catches up, so the landing leads it by a moment to stay centred under the hip.
 		const FVector LandingXY = KeepOffRisers(HomeXY + (bMoving ? MoveDirection * (LandingOffsetCm + Speed2D * AedirLandingLeadSeconds) : FVector::ZeroVector), HomeXY, ActorScale);
 
-		SampleGround(LandingXY, BottomZ, LandingLocation[Foot], LandingNormal[Foot]);
+		SampleGroundReused(GroundLanding + Foot, LandingXY, BottomZ, LandingLocation[Foot], LandingNormal[Foot]);
+		WalkLanding[Foot] = LandingLocation[Foot];
 
 		AheadLocation[Foot] = LandingLocation[Foot];
 		if (bMoving)
 		{
 			FVector AheadNormal;
-			SampleGround(LandingXY + MoveDirection * (StairProbeDistanceCm * ActorScale), BottomZ, AheadLocation[Foot], AheadNormal);
+			SampleGroundReused(GroundAhead + Foot, LandingXY + MoveDirection * (StairProbeDistanceCm * ActorScale), BottomZ, AheadLocation[Foot], AheadNormal);
 		}
 	}
 
@@ -584,14 +843,15 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			PlantedContact[Foot] = LandingLocation[Foot];
 			PlantedNormal[Foot] = LandingNormal[Foot];
 			bSwinging[Foot] = false;
-			// Just up off the ground it stands where its feet are, and steps on from there: a foot left further back than
-			// the leash is set down as near to where it is as the leash lets it, not under the hip at once.
-			if (bWasDown && BodyMesh->GetBoneIndex(Foot == 0 ? LeftFootBoneName : RightFootBoneName) != INDEX_NONE)
+			// Just up off the ground (or off its knees, or as the getting-up moves hand the feet over) it stands where its
+			// feet are, and steps on from there: a foot is set down where it is, never moved under the hip in a frame, unless
+			// it is further than JustUpFootLeashCm from there.
+			if ((bWasDown || bFeetFromAnkles) && BodyMesh->GetBoneIndex(Foot == 0 ? LeftFootBoneName : RightFootBoneName) != INDEX_NONE)
 			{
 				const FVector Ankle = BodyMesh->GetBoneLocation(Foot == 0 ? LeftFootBoneName : RightFootBoneName);
 				FVector Off = Ankle - LandingLocation[Foot];
 				Off.Z = 0.f;
-				const FVector Kept = LandingLocation[Foot] + Off.GetClampedToMaxSize(FootLeashMinCm * ActorScale * AedirJustUpLeashShare);
+				const FVector Kept = LandingLocation[Foot] + Off.GetClampedToMaxSize(JustUpFootLeashCm * ActorScale);
 				FVector Under;
 				FVector UnderNormal;
 				if (SampleGround(FVector(Kept.X, Kept.Y, Ankle.Z), BottomZ, Under, UnderNormal))
@@ -602,6 +862,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			}
 		}
 		bFeetInitialized = true;
+		bFeetFromAnkles = false;
 	}
 
 	// A kick needs a planted support leg: a step that is still running lands where the leg stands.
@@ -621,13 +882,17 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	// Stepping is decided by where each foot is relative to the body, every frame, and never depends on a clock:
 	// the next foot in turn lifts as soon as the body has left it behind, so a step cannot be missed.
 	RecoveryCooldownRemaining = FMath::Max(RecoveryCooldownRemaining - DeltaTime, 0.f);
+	SinceCatchStep += DeltaTime;
 	const bool bFootInAir = bSwinging[0] || bSwinging[1];
 	if (!bAirborne && !bKicking)
 	{
 		const float CycleSeconds = EffectiveStride / FMath::Max(Speed2D, 1.f);
 		const float MovingStepSeconds = FMath::Clamp(CycleSeconds * SwingFraction, AedirMinStepSeconds, AedirMaxStepSeconds);
 		const bool bFirstStep = bSettingOff && !bFootInAir && FMath::Min(PlantedSeconds[0], PlantedSeconds[1]) > AedirSetOffStandSeconds;
-		const float Trigger = bFirstStep ? AedirSetOffStepTriggerCm * ActorScale : (bMoving ? StepTriggerCm : (bTurning ? AedirTurnStepTriggerCm : AedirRestStepTriggerCm) * ActorScale);
+		StoodStillSeconds = bMoving || bTurning || bRecovering ? 0.f : StoodStillSeconds + DeltaTime;
+		const bool bGather = CVarAedirStandGather.GetValueOnGameThread() != 0 && StoodStillSeconds >= StandGatherSeconds;
+		const float RestTriggerCm = bGather ? FMath::Min(StandGatherCm, AedirRestStepTriggerCm) : AedirRestStepTriggerCm;
+		const float Trigger = bFirstStep ? AedirSetOffStepTriggerCm * ActorScale : (bMoving ? StepTriggerCm : (bTurning ? AedirTurnStepTriggerCm : RestTriggerCm) * ActorScale);
 		const float StepSeconds = bMoving ? MovingStepSeconds : AedirPlaceStepSeconds;
 
 		// In the stance the rear foot may stand further back than its place, up on its toes, without stepping back up to it:
@@ -660,6 +925,11 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			}
 		}
 
+		if (bGather && !bFootInAir)
+		{
+			NextStepFoot = FootDistance(0) > FootDistance(1) ? 0 : 1;
+		}
+
 		// Normally one foot at a time. A foot the body is pulling away from may lift while the other is just coming down.
 		const int32 LaterFoot = 1 - NextStepFoot;
 		const bool bLaterLanding = bSwinging[LaterFoot] && SwingElapsed[LaterFoot] / FMath::Max(SwingDuration[LaterFoot], KINDA_SMALL_NUMBER) > AedirLandingOverlapStart;
@@ -671,16 +941,135 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		const bool bNextMayStep = !bSwinging[NextStepFoot]
 			&& (bSwinging[LaterFoot] ? (bMayOverlap && bLaterLanding && FootDistance(NextStepFoot) >= Trigger * OverlapShare) : (bMayOverlap || bDoubleSupportDone || bFirstStep));
 
-		if (bRecovering && !bFootInAir && (RecoveryCooldownRemaining <= 0.f || RecoveryUrgency > 0.7f))
+		// A foot on the ground left far behind the hips steps through now, whatever the turn or the beat says.
+		int32 TrailingFoot = INDEX_NONE;
+		if (bMoving && !bRecovering && BodyMesh)
 		{
-			// The foot furthest towards the fall direction takes the catching step.
+			const FVector Hips = BodyMesh->GetBoneLocation(PelvisBoneName);
+			float MostBehind = TrailStepBehindCm * ActorScale;
+			for (int32 Foot = 0; Foot < 2; ++Foot)
+			{
+				const float Behind = static_cast<float>(FVector::DotProduct(Hips - PlantedContact[Foot], MoveDirection));
+				// The other foot down, or on its way down: both may be off the ground for a moment, as in a run.
+				const bool bOtherDown = !bSwinging[1 - Foot] || SwingElapsed[1 - Foot] / FMath::Max(SwingDuration[1 - Foot], KINDA_SMALL_NUMBER) > 0.5f;
+				if (!bSwinging[Foot] && bOtherDown && Behind > MostBehind)
+				{
+					MostBehind = Behind;
+					TrailingFoot = Foot;
+				}
+			}
+		}
+		// Stepping on the spot (not walking on, not catching the weight) the hips first go over the foot that stays, and
+		// only then is the other lifted: lifted at once, the weight was left between the feet with one of them gone.
+		const auto ReadyToLift = [&](int32 Foot)
+		{
+			if (bMoving || bRecovering || StepPreShiftSeconds <= 0.f)
+			{
+				return true;
+			}
+			if (PreShiftFoot != Foot)
+			{
+				// A shift under way for the other foot is finished or let go first: switching at once, the two steps
+				// took the shift from each other every frame and neither foot ever lifted.
+				if (PreShiftFoot != INDEX_NONE && PreShiftShare > 0.f && !bSwinging[PreShiftFoot])
+				{
+					return false;
+				}
+				PreShiftFoot = Foot;
+				PreShiftShare = 0.f;
+			}
+			bPreShiftAsked = true;
+			bPreShiftDone = false;
+			PreShiftShare = FMath::Min(PreShiftShare + DeltaTime / StepPreShiftSeconds, 1.f);
+			return PreShiftShare >= 1.f;
+		};
+		static const IConsoleVariable* CatchLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.CaptureLog"));
+		if (bRecovering && (bFootInAir || RecoveryCooldownRemaining > 0.f) && CatchLog && CatchLog->GetInt() != 0 && (CatchLog->GetInt() > 1 || CreatureOwner->IsPlayerControlled()))
+		{
+			UE_LOG(LogAedir, Log, TEXT("[CatchWait] %s wants a catch step (urgency %.2f) but %s%s"), *GetNameSafe(GetOwner()), RecoveryUrgency,
+				bFootInAir ? *FString::Printf(TEXT("a foot is in the air (left %.2f, right %.2f of its step, fixed %d %d) "), bSwinging[0] ? SwingElapsed[0] / FMath::Max(SwingDuration[0], KINDA_SMALL_NUMBER) : 0.f, bSwinging[1] ? SwingElapsed[1] / FMath::Max(SwingDuration[1], KINDA_SMALL_NUMBER) : 0.f, bSwingFixedTarget[0] ? 1 : 0, bSwingFixedTarget[1] ? 1 : 0) : TEXT(""),
+				RecoveryCooldownRemaining > 0.f ? *FString::Printf(TEXT("the last catch was %.2f s too recent"), RecoveryCooldownRemaining) : TEXT(""));
+		}
+		// Hurried, a foot already in an ordinary swing is turned to the catch at once: waiting for it to come down first, a
+		// fast sideways stop had the weight far past the feet before the catching step even began.
+		static const IConsoleVariable* CatchRedirect = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.CatchRedirect"));
+		int32 RedirectFoot = INDEX_NONE;
+		if (bRecovering && bFootInAir && RecoveryCooldownRemaining <= 0.f && RecoveryUrgency >= CatchRedirectFromUrgency && (!CatchRedirect || CatchRedirect->GetInt() != 0))
+		{
+			for (int32 Foot = 0; Foot < 2; ++Foot)
+			{
+				const float Through = bSwinging[Foot] ? SwingElapsed[Foot] / FMath::Max(SwingDuration[Foot], KINDA_SMALL_NUMBER) : 1.f;
+				if (bSwinging[Foot] && !bSwingFixedTarget[Foot] && !bSwinging[1 - Foot] && Through < CatchRedirectBeforeShare)
+				{
+					RedirectFoot = Foot;
+				}
+			}
+		}
+		if (RedirectFoot != INDEX_NONE)
+		{
+			const int32 Foot = RedirectFoot;
+			const float Urgency = FMath::Clamp(RecoveryUrgency, 0.f, 1.f);
+			const float Through = FMath::Clamp(SwingElapsed[Foot] / FMath::Max(SwingDuration[Foot], KINDA_SMALL_NUMBER), 0.f, 1.f);
+			const float Smooth = Through * Through * (3.f - 2.f * Through);
+			const float Left = FMath::Max(SwingDuration[Foot] - SwingElapsed[Foot], 0.f);
+			const FVector Side = ActorTransform.GetUnitAxis(EAxis::Y) * (Foot == 0 ? -1.f : 1.f) * HipHalfWidthCm * ActorScale;
+			const FVector CatchWorld = LeadCapturePoint(Foot, Left, Urgency) + RecoveryDirection * FMath::Lerp(static_cast<float>(CatchStepPastCmMinMax.X), static_cast<float>(CatchStepPastCmMinMax.Y), Urgency) * ActorScale + Side;
+			const FVector Start = SwingStartContact[Foot];
+			FVector Offset = CatchWorld - Start;
+			Offset.Z = 0.f;
+			Offset = Offset.GetClampedToMaxSize(FMath::Lerp(static_cast<float>(CatchStepMostCmMinMax.X), static_cast<float>(CatchStepMostCmMinMax.Y), Urgency) * ActorScale);
+			if (SampleGround(Start + Offset, BottomZ, FixedLandingWorld[Foot], FixedLandingNormal[Foot]))
+			{
+				// The swing goes on from where the foot is now: its start is moved so the foot does not jump to the new line.
+				const FVector Now = FMath::Lerp(SwingStartContact[Foot], LandingLocation[Foot], Smooth);
+				SwingStartContact[Foot] = Smooth < 0.95f ? (Now - FixedLandingWorld[Foot] * Smooth) / (1.f - Smooth) : Now;
+				bSwingFixedTarget[Foot] = true;
+				RecoveryCooldownRemaining = FMath::Lerp(static_cast<float>(CatchStepPauseSecondsMinMax.X), static_cast<float>(CatchStepPauseSecondsMinMax.Y), Urgency);
+				LastCatchFoot = Foot;
+				SinceCatchStep = 0.f;
+				BalanceComponent->OnRecoveryStepTaken();
+				UE_CLOG(CatchLog && CatchLog->GetInt() != 0 && (CatchLog->GetInt() > 1 || CreatureOwner->IsPlayerControlled()), LogAedir, Log, TEXT("[CatchTurn] %s turns its swinging %s foot (%.2f through, %.2f s left) to catch the weight, urgency %.2f, %.0f cm from where it lifted."),
+					*GetNameSafe(GetOwner()), Foot == 0 ? TEXT("left") : TEXT("right"), Through, Left, Urgency, Offset.Size());
+			}
+		}
+		else if (bRecovering && !bFootInAir && RecoveryCooldownRemaining <= 0.f)
+		{
+			// The first catching step is taken by the foot furthest towards the fall; steps that follow it go foot after foot.
 			const double ReachLeft = FVector::DotProduct(PlantedContact[0] - ActorLocation, RecoveryDirection);
 			const double ReachRight = FVector::DotProduct(PlantedContact[1] - ActorLocation, RecoveryDirection);
-			// The harder it was driven, the further the catching foot goes out under it.
-			const FVector CatchWorld = BalanceComponent->GetCenterOfMassWorld() + RecoveryDirection * (RecoveryStepLandingCm + RecoveryUrgency * AedirRecoveryStepUrgentCm);
-			BeginRecoverySwing(ReachRight > ReachLeft ? 1 : 0, CatchWorld, StrideLength * 0.5f * RecoveryStepMaxStrideMultiplier, RecoveryUrgency, BottomZ);
-			RecoveryCooldownRemaining = RecoveryStepCooldownSeconds;
+			const int32 CatchFoot = SinceCatchStep < CatchStepChainSeconds && LastCatchFoot != INDEX_NONE ? 1 - LastCatchFoot : (ReachRight > ReachLeft ? 1 : 0);
+			// The foot goes to where the weight is falling to (the capture point), a little past it, and at its own side of
+			// the hips so the two feet do not land on one spot. The worse the loss, the further and the sooner.
+			const float Urgency = FMath::Clamp(RecoveryUrgency, 0.f, 1.f);
+			const FVector Side = ActorTransform.GetUnitAxis(EAxis::Y) * (CatchFoot == 0 ? -1.f : 1.f) * HipHalfWidthCm * ActorScale;
+			const float CatchSeconds = FMath::Lerp(static_cast<float>(CatchStepSecondsMinMax.X), static_cast<float>(CatchStepSecondsMinMax.Y), Urgency);
+			const FVector CatchWorld = LeadCapturePoint(CatchFoot, CatchSeconds, Urgency) + RecoveryDirection * FMath::Lerp(static_cast<float>(CatchStepPastCmMinMax.X), static_cast<float>(CatchStepPastCmMinMax.Y), Urgency) * ActorScale + Side;
+			BeginRecoverySwing(CatchFoot, CatchWorld, FMath::Lerp(static_cast<float>(CatchStepMostCmMinMax.X), static_cast<float>(CatchStepMostCmMinMax.Y), Urgency) * ActorScale, Urgency, BottomZ);
+			RecoveryCooldownRemaining = FMath::Lerp(static_cast<float>(CatchStepPauseSecondsMinMax.X), static_cast<float>(CatchStepPauseSecondsMinMax.Y), Urgency);
+			LastCatchFoot = CatchFoot;
+			SinceCatchStep = 0.f;
 			BalanceComponent->OnRecoveryStepTaken();
+		}
+		else if (TrailingFoot != INDEX_NONE)
+		{
+			LogStep(TrailingFoot, LandingLocation[TrailingFoot], TrailStepBehindCm * ActorScale);
+			NextStepFoot = TrailingFoot;
+			BeginStep(TrailingFoot, StepSeconds);
+			// The step is no rescue where the foot cannot get under the body in time: what it falls short by in that swing
+			// (at the fastest a foot can swing through) is lost from the balance the way the body goes, and the balance
+			// staggers it or brings it down.
+			const FVector Hips = BodyMesh->GetBoneLocation(PelvisBoneName);
+			const float Travel = static_cast<float>(FVector::DotProduct(LandingLocation[TrailingFoot] - PlantedContact[TrailingFoot], MoveDirection));
+			const float Short = Travel - TrailStepFootSpeed * ActorScale * StepSeconds;
+			if (Short > 0.f && BalanceComponent)
+			{
+				const float Loss = FMath::Clamp(Short / FMath::Max(TrailFallShortCm * ActorScale, 1.f), 0.f, 1.f);
+				BalanceComponent->ApplyBalanceImpact(MoveDirection, Loss);
+				static const IConsoleVariable* TrailLog = nullptr;
+				TrailLog = TrailLog ? TrailLog : IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.TrailCheck"));
+				UE_CLOG(TrailLog && TrailLog->GetInt() != 0, LogAedir, Log, TEXT("[TrailCheck] %s: the %s foot %.0f cm behind the hips cannot get under it in %.2f s (%.0f cm short): balance loss %.2f."),
+					*GetNameSafe(CreatureOwner), TrailingFoot == 0 ? TEXT("left") : TEXT("right"), static_cast<float>(FVector::DotProduct(Hips - PlantedContact[TrailingFoot], MoveDirection)), StepSeconds, Short, Loss);
+			}
 		}
 		else if (bNextMayStep && [&]()
 			{
@@ -693,17 +1082,21 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 					return false;
 				}
 				return FootDistance(NextStepFoot) >= Trigger || (bOnBeat && Since >= StepGapSeconds * RunBeatDueShare && FootDistance(NextStepFoot) >= Trigger * RunBeatDueTriggerShare);
-			}())
+			}() && ReadyToLift(NextStepFoot))
 		{
-			LogStep(NextStepFoot, LandingLocation[NextStepFoot], Trigger);
-			BeginStep(NextStepFoot, StepSeconds);
+			const int32 Foot = NextStepFoot;
+			LogStep(Foot, LandingLocation[Foot], Trigger);
+			BeginStep(Foot, StepSeconds);
 		}
-		else if (!bFootInAir && bMayOverlap && FootDistance(1 - NextStepFoot) >= Trigger * AedirOutOfTurnStepShare && FootDistance(1 - NextStepFoot) >= FootDistance(NextStepFoot))
+		else if (!bFootInAir && bMayOverlap && FootDistance(1 - NextStepFoot) >= Trigger * AedirOutOfTurnStepShare && FootDistance(1 - NextStepFoot) >= FootDistance(NextStepFoot) && ReadyToLift(1 - NextStepFoot))
 		{
-			LogStep(1 - NextStepFoot, LandingLocation[1 - NextStepFoot], Trigger * AedirOutOfTurnStepShare);
-			BeginStep(1 - NextStepFoot, StepSeconds);
+			const int32 Foot = 1 - NextStepFoot;
+			LogStep(Foot, LandingLocation[Foot], Trigger * AedirOutOfTurnStepShare);
+			BeginStep(Foot, StepSeconds);
 		}
 	}
+
+	CheckTrailingFeet(DeltaTime, bMoving, MoveDirection);
 
 	float RiseCm[2] = { 0.f, 0.f };
 	float MaxRise = 0.f;
@@ -716,7 +1109,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	}
 
 	const float StairTarget = FMath::Lerp(1.f, StairStrideMultiplier, FMath::Clamp(MaxRise / StairHeightForShorteningCm, 0.f, 1.f));
-	StairFactor = FMath::FInterpTo(StairFactor, StairTarget, DeltaTime, StairFactorInterpSpeed);
+	StairFactor = AedirDtInterp(StairFactor, StairTarget, DeltaTime, StairFactorInterpSpeed);
 
 	// A bigger body lifts its feet as much higher as it is bigger; crouched, higher still under the bent knees.
 	const float SpeedStepHeight = (BaseStepHeightCm + StepHeightSpeedBonusCm * SpeedAlpha + RunStepHeightBonusCm * RunMix + CrouchStepHeightBonusCm * CrouchAlpha) * ActorScale;
@@ -773,6 +1166,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 				bSwinging[Foot] = false;
 				PlantedContact[Foot] = Target;
 				PlantedNormal[Foot] = TargetUp;
+				CheckFooting(Foot, BottomZ);
 			}
 		}
 		else
@@ -780,7 +1174,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			// A planted foot follows the real ground under it, on a slope or while the body changes height, so it never hovers or sinks.
 			FVector PlantedGround;
 			FVector PlantedGroundNormal;
-			if (SampleGround(PlantedContact[Foot], BottomZ, PlantedGround, PlantedGroundNormal))
+			if (SampleGroundReused(GroundPlanted + Foot, PlantedContact[Foot], BottomZ, PlantedGround, PlantedGroundNormal))
 			{
 				PlantedContact[Foot].Z = PlantedGround.Z;
 				PlantedNormal[Foot] = PlantedGroundNormal;
@@ -849,7 +1243,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	GaitState.RightGroundZ = bAirborne || (bKicking && KickFoot == 1) ? -UE_BIG_NUMBER : static_cast<float>(Contact[1].Z);
 	GaitState.LeftFootLift = Lift[0];
 	GaitState.RightFootLift = Lift[1];
-	GaitState.AirFootLoose = FMath::FInterpTo(GaitState.AirFootLoose, bAirborne ? 1.f : 0.f, DeltaTime, bAirborne ? AirFootLooseInterpSpeed : AirFootLandInterpSpeed);
+	GaitState.AirFootLoose = AedirDtInterp(GaitState.AirFootLoose, bAirborne ? 1.f : 0.f, DeltaTime, bAirborne ? AirFootLooseInterpSpeed : AirFootLandInterpSpeed);
 	GaitState.bFeetInAir = bAirborne;
 	GaitState.LeftFootRot = ComputeFootTilt(TargetNormal[0], ActorUp, GaitState.LeftFootRot, DeltaTime);
 	GaitState.RightFootRot = ComputeFootTilt(TargetNormal[1], ActorUp, GaitState.RightFootRot, DeltaTime);
@@ -859,19 +1253,22 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		* (bKicking ? FMath::Lerp(1.f, KickMoveSpeedShare, KickAlpha) : 1.f));
 
 	const float RunTarget = MovementComponent->IsRunningNow() ? SpeedAlpha : 0.f;
-	RunBlend = FMath::FInterpTo(RunBlend, RunTarget, DeltaTime, AedirRunBlendInterpSpeed);
+	RunBlend = AedirDtInterp(RunBlend, RunTarget, DeltaTime, AedirRunBlendInterpSpeed);
 
 	const float ContactAverageZ = (Contact[0].Z + Contact[1].Z) * 0.5f;
 	// The pelvis follows the average foot height but sinks mostly to the lower foot, so a foot on a lower step can still reach its floor.
 	const float LowestContactZ = FMath::Min(Contact[0].Z, Contact[1].Z);
 	const float HipFollowZ = LowestContactZ < ContactAverageZ ? FMath::Lerp(ContactAverageZ, LowestContactZ, HipLowerFootShare) : ContactAverageZ;
 	const float DynamicHipTarget = bAirborne ? 0.f : FMath::Clamp(HipFollowZ - BottomZ, HipDynamicMinCm, HipDynamicMaxCm);
-	DynamicHipOffset = FMath::FInterpTo(DynamicHipOffset, DynamicHipTarget, DeltaTime, HipOffsetInterpSpeed);
+	// Taken off before the ease: the hips stay at their height in the world as the capsule jumps a step, and rise from there.
+	DynamicHipOffset -= TakeCapsuleStep(MovementComponent, BottomZ, bAirborne, ActorScale);
+	DynamicHipOffset = AedirDtInterp(DynamicHipOffset, DynamicHipTarget, DeltaTime, HipOffsetInterpSpeed);
 	const float RunLowering = -HipRunLoweringCm * RunBlend;
 	// A walk is already a clear pelvis motion, so the gait terms start at 70% of their size and not at zero.
 	const float GaitIntensity = bMoving ? FMath::Lerp(0.7f, 1.f, SpeedAlpha) : 0.f;
 	// The pelvis only ever sinks below its standing height, deepest while both feet are down, so no foot is lifted off the ground by it.
-	const float Bounce = -HipBounceCm * FMath::Lerp(1.f, HipBounceRunScale, RunBlend) * (0.5f + 0.5f * FMath::Cos(2.f * UE_PI * Phase * AedirMovingBounceFrequency)) * GaitIntensity;
+	const float Bounce = -HipBounceCm * FMath::Lerp(1.f, HipBounceRunScale, RunBlend) * (0.5f + 0.5f * FMath::Cos(2.f * UE_PI * Phase * AedirMovingBounceFrequency)) * GaitIntensity
+		* FMath::Pow(FMath::Clamp(WayShare, 0.f, 1.f), FMath::Max(HipBounceWayShareExponent, 0.f));
 	GaitState.HipOffsetZ = DynamicHipOffset + RunLowering + Bounce;
 	// Just hauled up off the ground, the body stands where it came up, the hips still low: the pose starts from there and
 	// rises to standing as the body settles, instead of straightening the legs from it in a frame or two.
@@ -903,6 +1300,10 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	const float ReachLowerCm = (Interaction ? FMath::Max(Interaction->GetPelvisLowerZ(), 0.f) : 0.f) + (LowFists ? LowFists->GetHipDrop() * ActorScale : 0.f);
 	const float ReachLowerAlpha = FMath::Clamp(ReachLowerCm / FMath::Max(ReachLowerMaxCm, KINDA_SMALL_NUMBER), 0.f, 1.f);
 	GaitState.HipOffsetZ -= ReachLowerCm;
+	// Lying down on purpose, the pose folds the knees and hips under the body as the hold goes (the trunk leans over them
+	// below, with the rest of its lean).
+	const float LieDown = BalanceComponent ? FMath::SmoothStep(0.f, 1.f, BalanceComponent->GetLieDownShare()) : 0.f;
+	GaitState.HipOffsetZ -= LieDownHipDropCm * ActorScale * LieDown;
 	GaitState.HipForwardOffset = Interaction ? Interaction->GetReachHipForward() * ActorScale : 0.f;
 	GaitState.HipOffsetZ -= StanceHipLowerCm * SinkAlpha;
 	// Kicking off the ground the hips sink on the standing leg: a little as the knee gives, and as much more as the leg has to
@@ -921,7 +1322,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 
 	// Crouching shrinks the capsule, so the pelvis drops by the same amount and the camera boom stays on the body.
 	const float CrouchDropCm = FMath::Max(CreatureOwner->GetDefaultHalfHeight() - MovementComponent->GetCrouchedHalfHeight(), 0.f) * ActorScale;
-	CrouchAlpha = FMath::FInterpTo(CrouchAlpha, CreatureOwner->bIsCrouched ? 1.f : 0.f, DeltaTime, 3.5f);
+	CrouchAlpha = AedirDtInterp(CrouchAlpha, CreatureOwner->bIsCrouched ? 1.f : 0.f, DeltaTime, 3.5f);
 	GaitState.HipOffsetZ -= CrouchDropCm * CrouchAlpha;
 	// Going over, the legs give and the hips sink.
 	GaitState.HipOffsetZ -= BalanceComponent ? BalanceComponent->GetBalanceSinkCm() : 0.f;
@@ -941,12 +1342,20 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	{
 		// The landing speed becomes a downward velocity of the pelvis, which a spring-damper then turns into a visible sink and recovery.
 		const float AthleticsAbsorb = 1.f - 0.6f * FMath::Clamp(Athletism / 100.f, 0.f, 1.f);
-		LandingDipVelocity += FMath::Min(AirFallSpeed, 1500.f) * LandingDipKick * AthleticsAbsorb * ActorScale;
+		// A weak or worn-out body gives further under it.
+		const float Weakness = 1.f - FMath::Clamp(BalanceComponent ? BalanceComponent->GetUprightStrength() : 1.f, 0.f, 1.f);
+		LandingDipVelocity += FMath::Min(AirFallSpeed, 1500.f) * LandingDipKick * AthleticsAbsorb * ActorScale * FMath::Lerp(1.f, LandingWeakKickScale, Weakness);
 		AirFallSpeed = 0.f;
 	}
-	const float DipAcceleration = -LandingDipStiffness * LandingDipCm - LandingDipDamping * LandingDipVelocity;
-	LandingDipVelocity += DipAcceleration * DeltaTime;
-	LandingDipCm = FMath::Clamp(LandingDipCm + LandingDipVelocity * DeltaTime, 0.f,LandingDipMaxCm * ActorScale);
+	// The spring in short even steps (semi-implicit), so a long frame does not overshoot it.
+	const int32 DipSteps = FMath::Clamp(FMath::CeilToInt(DeltaTime / FMath::Max(LandingDipStepSeconds, 0.001f)), 1, 64);
+	const float DipStep = DeltaTime / DipSteps;
+	for (int32 Step = 0; Step < DipSteps; ++Step)
+	{
+		const float DipAcceleration = -LandingDipStiffness * LandingDipCm - LandingDipDamping * LandingDipVelocity;
+		LandingDipVelocity += DipAcceleration * DipStep;
+		LandingDipCm = FMath::Clamp(LandingDipCm + LandingDipVelocity * DipStep, 0.f, LandingDipMaxCm * ActorScale);
+	}
 	GaitState.HipOffsetZ -= LandingDipCm;
 
 	// The pelvis sinks just enough for every foot on the ground to be reachable. Without this the leg runs out of length and the foot hovers.
@@ -972,8 +1381,35 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	}
 	const float MaxFootDrop = FMath::Lerp(AedirFootDropWalkMaxCm, AedirFootDropRunMaxCm, RunMix) * ActorScale;
 	const float FootDropTarget = FMath::Clamp(NeededFootDrop, 0.f, MaxFootDrop);
-	FootReachDropCm = FMath::FInterpTo(FootReachDropCm, FootDropTarget, DeltaTime, FootDropTarget > FootReachDropCm ? AedirFootDropDownSpeed : AedirFootDropUpSpeed);
+	FootReachDropCm = AedirDtInterp(FootReachDropCm, FootDropTarget, DeltaTime, FootDropTarget > FootReachDropCm ? AedirFootDropDownSpeed : AedirFootDropUpSpeed);
 	GaitState.HipOffsetZ -= FootReachDropCm;
+	// Dev: standing still with the hips well under where they stand, what holds them there.
+	if (CVarAedirLowHipsLog.GetValueOnGameThread() != 0 && BodyMesh && BalanceComponent && !BalanceComponent->IsRagdoll() && !BalanceComponent->IsGettingUp())
+	{
+		const USkeletalMesh* Model = BodyMesh->GetSkeletalMeshAsset();
+		const int32 PelvisIndex = Model ? Model->GetRefSkeleton().FindBoneIndex(TEXT("pelvis")) : INDEX_NONE;
+		const bool bStill = !bAirborne && Velocity.Size2D() < 20.0;
+		if (PelvisIndex != INDEX_NONE && bStill)
+		{
+			const FVector Standing = BodyMesh->GetComponentTransform().TransformPosition(FAnimationRuntime::GetComponentSpaceTransformRefPose(Model->GetRefSkeleton(), PelvisIndex).GetLocation());
+			const FBodyInstance* PelvisBody = BodyMesh->GetBodyInstance(TEXT("pelvis"));
+			const float PhysicsLow = static_cast<float>(Standing.Z - (PelvisBody && PelvisBody->IsInstanceSimulatingPhysics() ? PelvisBody->GetCOMPosition().Z + (BodyMesh->GetBoneLocation(TEXT("pelvis")).Z - PelvisBody->GetCOMPosition().Z) : BodyMesh->GetBoneLocation(TEXT("pelvis")).Z));
+			const float BoneLow = static_cast<float>(Standing.Z - BodyMesh->GetBoneLocation(TEXT("pelvis")).Z);
+			LowHipsSeconds = BoneLow > 5.f * ActorScale ? LowHipsSeconds + DeltaTime : 0.f;
+			const double Now = GetWorld()->GetTimeSeconds();
+			if (LowHipsSeconds > 2.f && Now >= NextLowHipsLogTime)
+			{
+				NextLowHipsLogTime = Now + 1.0;
+				UE_LOG(LogAedir, Log, TEXT("[LowHips] %s stands %.1f cm low (physics %.1f) for %.1f s: pose offset %.1f = ground %.1f run %.1f bounce %.1f getup %.1f limp/reach %.1f lie %.2f stance %.2f (fists %.2f) crouch %.2f (crouched %d) sink %.1f landing %.1f foot reach %.1f; feet %.0f cm apart | %s"),
+					*GetNameSafe(CreatureOwner), BoneLow, PhysicsLow, LowHipsSeconds, GaitState.HipOffsetZ, DynamicHipOffset, RunLowering, Bounce, StandUpDrop, ReachLowerCm, LieDown, SinkAlpha, FistStanceAlpha, CrouchAlpha, CreatureOwner->bIsCrouched ? 1 : 0,
+					BalanceComponent->GetBalanceSinkCm(), LandingDipCm, FootReachDropCm, FVector::Dist2D(Contact[0], Contact[1]), *BalanceComponent->DescribeStandHold());
+			}
+		}
+		else
+		{
+			LowHipsSeconds = 0.f;
+		}
+	}
 
 	FVector LeftReachTarget = FVector::ZeroVector;
 	FVector RightReachTarget = FVector::ZeroVector;
@@ -1070,7 +1506,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		const bool bShared = Interaction && Interaction->GetHeldItem(EAedirHand::Left) && Interaction->GetHeldItem(EAedirHand::Left) == Interaction->GetHeldItem(EAedirHand::Right);
 		const float Strength = CreatureOwner->Stats ? FMath::Max(CreatureOwner->Stats->Strength, 1.f) : 10.f;
 		const float RollTarget = bShared ? 0.f : FMath::Clamp((Left - Right) / Strength * AedirLoadRollPerRatio, -AedirLoadRollMax, AedirLoadRollMax);
-		LoadRoll = FMath::FInterpTo(LoadRoll, RollTarget, DeltaTime, AedirLoadRollInterpSpeed);
+		LoadRoll = AedirDtInterp(LoadRoll, RollTarget, DeltaTime, AedirLoadRollInterpSpeed);
 	}
 	const FRotator BalanceLean = BalanceComponent ? BalanceComponent->GetPelvisLean() : FRotator::ZeroRotator;
 	// The stride turn of the hips and, against them, of the chest; held back in a fighting stance and when stepping sideways
@@ -1116,17 +1552,20 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 
 	// The trunk leans the way the body runs, forward going forward and back going backwards, and rocks with the strides.
 	const float RunRock = FMath::Sin(4.f * UE_PI * Phase) * RunStridePitchDegrees * RunBlend * GaitSwagger;
-	GaitState.SpineLeanPitch = -MaxRunForwardLeanDegrees * SpeedAlpha * static_cast<float>(LocalDirection.X) - RunRock + BalanceLean.Pitch * BalanceLeanSpineShare + LookPitch * SpinePitchShare + TrunkInertia.X;
+	// Going back the lean is kept smaller (BackRunLeanShare): a runner backing away leans back far less than one going on leans in.
+	const float RunLeanShare = LocalDirection.X < 0.0 ? FMath::Lerp(1.f, BackRunLeanShare, static_cast<float>(-LocalDirection.X)) : 1.f;
+	GaitState.SpineLeanPitch = -MaxRunForwardLeanDegrees * SpeedAlpha * RunLeanShare * static_cast<float>(LocalDirection.X) - RunRock + BalanceLean.Pitch * BalanceLeanSpineShare + LookPitch * SpinePitchShare + TrunkInertia.X;
 	GaitState.SpineLeanPitch -= ReachLean * (1.f - AedirReachHipHingeShare);
 	// Crouching bends the spine forward too, the body does not just sink on its legs.
 	// Giving up it sinks with the trunk up, not bent over.
 	const float CrouchLean = CreatureOwner->Gesture ? FMath::Lerp(1.f, CreatureOwner->Gesture->SurrenderCrouchLeanShare, FMath::SmoothStep(0.f, 1.f, CreatureOwner->Gesture->GetSurrenderShare())) : 1.f;
 	GaitState.SpineLeanPitch -= CrouchSpineLeanDegrees * CrouchAlpha * CrouchLean;
+	GaitState.SpineLeanPitch -= LieDownTrunkLeanDegrees * LieDown;
 	GaitState.SpineLeanPitch -= StanceSpineLeanDegrees * StanceAlpha * (1.f - CrouchAlpha);
 	GaitState.SpineLeanPitch -= ProtectiveSpineLeanDegrees * ProtectiveAlpha;
 	// Backward positive: the torso leans back to bring the kicking leg up.
 	GaitState.SpineLeanPitch += KickSpineLeanDegrees * KickAlpha;
-	SmoothedPunchLean = FMath::FInterpTo(SmoothedPunchLean, Combat ? Combat->GetPunchLeanDegrees() : 0.f, DeltaTime, AedirPunchLeanInterpSpeed);
+	SmoothedPunchLean = AedirDtInterp(SmoothedPunchLean, Combat ? Combat->GetPunchLeanDegrees() : 0.f, DeltaTime, AedirPunchLeanInterpSpeed);
 	GaitState.SpineLeanPitch -= SmoothedPunchLean;
 	// A headbutt draws the trunk back and throws it forward with the head, the hips going into it.
 	if (const float Butt = Combat ? Combat->GetHeadbuttShare() : 0.f; Butt != 0.f)
@@ -1135,12 +1574,13 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		GaitState.HipForwardOffset += FMath::Max(Butt, 0.f) * Combat->HeadbuttHipForwardCm * ActorScale;
 	}
 	// The spine gives with a vertical blow: it bends into one that goes down and arches under one raised overhead.
-	SmoothedSwingBend = FMath::FInterpTo(SmoothedSwingBend, Combat ? Combat->GetSwingBendDegrees() : 0.f, DeltaTime, AedirSwingTwistInterpSpeed);
+	SmoothedSwingBend = AedirDtInterp(SmoothedSwingBend, Combat ? Combat->GetSwingBendDegrees() : 0.f, DeltaTime, AedirSwingTwistInterpSpeed);
 	GaitState.SpineLeanPitch -= SmoothedSwingBend;
 	// A bad wound still bleeding in the chest, the belly or the hips bends the waist forward over it.
 	{
 		float TrunkHurt = 0.f;
 		const UWorld* WoundWorld = GetWorld();
+		const bool bPainBends = CVarAedirPainBend.GetValueOnGameThread() != 0;
 		if (Wounds && WoundWorld && !(BalanceComponent && BalanceComponent->IsRagdoll()))
 		{
 			const AGameStateBase* GameState = WoundWorld->GetGameState();
@@ -1149,7 +1589,8 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 			{
 				const FString Bone = Wound.Bone.ToString();
 				const float Severity = Wound.GetSeverity();
-				if ((Bone.StartsWith(TEXT("spine")) || Bone == TEXT("pelvis")) && Severity >= TrunkWoundBendFromSeverity
+				// The pain bend answers wounds and lost limbs itself (PosePain).
+				if (!bPainBends && (Bone.StartsWith(TEXT("spine")) || Bone == TEXT("pelvis")) && Severity >= TrunkWoundBendFromSeverity
 					&& UAedirWoundComponent::ComputeBleedRate(Wound.Type, Severity, static_cast<float>(ServerNow - Wound.StartServerTime)) > 0.f)
 				{
 					TrunkHurt = FMath::Max(TrunkHurt, (Severity - TrunkWoundBendFromSeverity) / FMath::Max(1.f - TrunkWoundBendFromSeverity, 0.05f));
@@ -1164,14 +1605,22 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 					TrunkHurt = FMath::Max(TrunkHurt, FMath::Lerp(LimbHurtBendMinMax.X, LimbHurtBendMinMax.Y, (Level - 1) / 2.f));
 				}
 			}
-			if (Wounds->HasSevered())
+			if (!bPainBends && Wounds->HasSevered())
 			{
 				TrunkHurt = FMath::Max(TrunkHurt, LimbLostBend);
 			}
 		}
-		SmoothedWoundBend = FMath::FInterpTo(SmoothedWoundBend, FMath::SmoothStep(0.f, 1.f, FMath::Clamp(TrunkHurt * 1.5f, 0.f, 1.f)) * (CreatureOwner->Stats && CreatureOwner->Stats->IsDead() ? 0.f : 1.f), DeltaTime, TrunkWoundBendInSpeed);
-		GaitState.SpineLeanPitch -= SmoothedWoundBend * TrunkWoundBendDegrees;
-		GaitState.HipForwardOffset -= SmoothedWoundBend * TrunkWoundHipBackCm * ActorScale;
+		SmoothedWoundBend = AedirDtInterp(SmoothedWoundBend, FMath::SmoothStep(0.f, 1.f, FMath::Clamp(TrunkHurt * 1.5f, 0.f, 1.f)) * (CreatureOwner->Stats && CreatureOwner->Stats->IsDead() ? 0.f : 1.f), DeltaTime, TrunkWoundBendInSpeed);
+		// Leaning over to go down on its side from its knees, it comes up out of this bend too.
+		const float Upright = 1.f - FMath::SmoothStep(0.f, 1.f, MortalSideLean);
+		GaitState.SpineLeanPitch -= SmoothedWoundBend * TrunkWoundBendDegrees * Upright;
+		GaitState.HipForwardOffset -= SmoothedWoundBend * TrunkWoundHipBackCm * ActorScale * Upright;
+	}
+	// Landing, the hips fold as the knees do: the trunk comes forward over the feet and the seat goes back.
+	{
+		const float DipCm = LandingDipCm / FMath::Max(ActorScale, 0.01f);
+		GaitState.SpineLeanPitch -= DipCm * LandingLeanDegreesPerCm;
+		GaitState.HipForwardOffset -= DipCm * LandingHipBackPerCm * ActorScale;
 	}
 	// The trunk drawn tight a moment after a blow on it.
 	{
@@ -1189,39 +1638,52 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		}
 	}
 	const float TwistTarget = FMath::Clamp(LookYaw * SpineTwistScale, -SpineTwistLimitDegrees, SpineTwistLimitDegrees);
-	SmoothedSpineTwist = FMath::FInterpTo(SmoothedSpineTwist, TwistTarget, DeltaTime, LookInterpSpeed);
-	SmoothedSwingTwist = FMath::FInterpTo(SmoothedSwingTwist, Combat ? Combat->GetSwingTwistDegrees() : 0.f, DeltaTime, AedirSwingTwistInterpSpeed);
+	SmoothedSpineTwist = AedirDtInterp(SmoothedSpineTwist, TwistTarget, DeltaTime, LookInterpSpeed);
+	SmoothedSwingTwist = AedirDtInterp(SmoothedSwingTwist, Combat ? Combat->GetSwingTwistDegrees() : 0.f, DeltaTime, AedirSwingTwistInterpSpeed);
 	GaitState.SpineTwistYaw = SmoothedSpineTwist + SwingTurn - SwingHips + (Interaction ? Interaction->GetReachTwistDegrees() : 0.f);
 	// The spine carries the chest from the hips' turn round to its own.
-	GaitState.SpineTwistYaw += ChestStrideYaw - PelvisYaw;
+	GaitState.SpineTwistYaw += ChestStrideYaw - PelvisYaw + ClutchTrunkTurnNow;
 
 	const float CrouchLift = CrouchHeadLiftDegrees * CrouchAlpha * CrouchLean;
 	// The glance at a targeted item comes on top of the view's turn, split between the head and the neck.
 	const FVector2D HeadGlance = ItemGlanceTurn * (1.f - ItemGlanceNeckShare);
 	const FVector2D NeckGlance = ItemGlanceTurn * ItemGlanceNeckShare;
+	// V held: the head and neck alone take the camera's way, on top of the view's look.
+	UpdateFreeLook(DeltaTime, LookYaw, LookPitch);
 	const FRotator HeadTarget(
-		LookPitch * HeadPitchShare + TrunkInertia.X * AedirInertiaHeadShare + CrouchLift * (1.f - CrouchHeadLiftNeckShare) + static_cast<float>(HeadGlance.X),
-		FMath::Clamp(LookYaw * HeadYawScale, -HeadYawLimitDegrees, HeadYawLimitDegrees) + static_cast<float>(HeadGlance.Y),
+		LookPitch * HeadPitchShare + TrunkInertia.X * AedirInertiaHeadShare + CrouchLift * (1.f - CrouchHeadLiftNeckShare) + static_cast<float>(HeadGlance.X) + FreeLookPitch * (1.f - FreeLookNeckShare),
+		FMath::Clamp(LookYaw * HeadYawScale, -HeadYawLimitDegrees, HeadYawLimitDegrees) + static_cast<float>(HeadGlance.Y) + FreeLookYaw * (1.f - FreeLookNeckShare),
 		0.f);
 	const FRotator NeckTarget(
-		LookPitch * NeckPitchShare + CrouchLift * CrouchHeadLiftNeckShare + static_cast<float>(NeckGlance.X),
-		FMath::Clamp(LookYaw * NeckYawScale, -NeckYawLimitDegrees, NeckYawLimitDegrees) + static_cast<float>(NeckGlance.Y),
+		LookPitch * NeckPitchShare + CrouchLift * CrouchHeadLiftNeckShare + static_cast<float>(NeckGlance.X) + FreeLookPitch * FreeLookNeckShare,
+		FMath::Clamp(LookYaw * NeckYawScale, -NeckYawLimitDegrees, NeckYawLimitDegrees) + static_cast<float>(NeckGlance.Y) + FreeLookYaw * FreeLookNeckShare,
 		0.f);
 	// The chest turns with a swing, a punch or a reach, and the neck and head turn back against it: the eyes stay on the
 	// enemy ahead, not on the weapon.
 	const UAedirFistArms* WaistFists = CreatureOwner ? CreatureOwner->FindComponentByClass<UAedirFistArms>() : nullptr;
 	const float ChestTurn = SmoothedSwingTwist * (1.f + AedirSwingPelvisShare) + (Interaction ? Interaction->GetReachTwistDegrees() : 0.f) + (WaistFists ? WaistFists->GetWaistYaw() : 0.f) + ChestStrideYaw;
-	const FRotator HeadKept(HeadTarget.Pitch, HeadTarget.Yaw - ChestTurn * AedirHeadKeepsAheadShare, HeadTarget.Roll);
-	const FRotator NeckKept(NeckTarget.Pitch, NeckTarget.Yaw - ChestTurn * (1.f - AedirHeadKeepsAheadShare), NeckTarget.Roll);
-	GaitState.HeadLookRotation = FMath::RInterpTo(GaitState.HeadLookRotation, HeadKept, DeltaTime, LookInterpSpeed);
-	GaitState.NeckLookRotation = FMath::RInterpTo(GaitState.NeckLookRotation, NeckKept, DeltaTime, LookInterpSpeed);
+	// The stride's turn of the chest comes and goes every step, too quickly for the look's easing: the neck and head take it
+	// back as it is, else the head was late on it and swung with the strides.
+	const float SteadyTurn = ChestTurn - ChestStrideYaw;
+	const FRotator HeadKept(HeadTarget.Pitch, HeadTarget.Yaw - SteadyTurn * AedirHeadKeepsAheadShare, HeadTarget.Roll);
+	const FRotator NeckKept(NeckTarget.Pitch, NeckTarget.Yaw - SteadyTurn * (1.f - AedirHeadKeepsAheadShare), NeckTarget.Roll);
+	// Eased on from where the look was last frame, without the stride's part it had then.
+	const FRotator SteadyHead = AedirDtInterpR(GaitState.HeadLookRotation + FRotator(0.f, HeadStrideCounter, 0.f), HeadKept, DeltaTime, LookInterpSpeed);
+	const FRotator SteadyNeck = AedirDtInterpR(GaitState.NeckLookRotation + FRotator(0.f, NeckStrideCounter, 0.f), NeckKept, DeltaTime, LookInterpSpeed);
+	HeadStrideCounter = ChestStrideYaw * StrideHeadCounterShare * AedirHeadKeepsAheadShare;
+	NeckStrideCounter = ChestStrideYaw * StrideHeadCounterShare * (1.f - AedirHeadKeepsAheadShare);
+	GaitState.HeadLookRotation = SteadyHead - FRotator(0.f, HeadStrideCounter, 0.f);
+	GaitState.NeckLookRotation = SteadyNeck - FRotator(0.f, NeckStrideCounter, 0.f);
 
-	ArmBlend = FMath::FInterpTo(ArmBlend, bMoving ? 1.f : 0.f, DeltaTime, ArmBlendInterpSpeed);
+	ArmBlend = AedirDtInterp(ArmBlend, bMoving ? 1.f : 0.f, DeltaTime, ArmBlendInterpSpeed);
 	const float DirectionalArmScale = FMath::Lerp(1.f, ArmSideScale, SideAlpha) * FMath::Lerp(1.f, ArmBackScale, BackAlpha);
 	const float ArmAmplitude = FMath::Lerp(MaxArmSwingWalkDegrees, MaxArmSwingRunDegrees, SpeedAlpha * SpeedAlpha) * DirectionalArmScale * ArmBlend * GaitSwagger;
 	// The arms follow the legs: their swing is a little behind the stride phase.
 	GaitState.ArmSwingLeft = FMath::Sin(2.f * UE_PI * (Phase + 0.5f - ArmPhaseLag)) * ArmAmplitude;
 	GaitState.ArmSwingRight = FMath::Sin(2.f * UE_PI * (Phase - ArmPhaseLag)) * ArmAmplitude;
+	// The swing as the stride gives it, before a held weapon or a reach calms it: where the hand is in its pendulum.
+	const float StrideSwingLeft = GaitState.ArmSwingLeft;
+	const float StrideSwingRight = GaitState.ArmSwingRight;
 	GaitState.ArmSwingLeft *= 1.f - LeftReachAlpha;
 	GaitState.ArmSwingRight *= 1.f - RightReachAlpha;
 	// A hand with a weapon in it is carried steady and hardly swings; the free one swings for both.
@@ -1252,8 +1714,20 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		}
 	}
 	const float BalanceNow = BalanceComponent ? BalanceComponent->GetBalance() : 1.f;
-	GaitState.ArmBalanceSpread = FMath::FInterpTo(GaitState.ArmBalanceSpread, FMath::Clamp((0.85f - BalanceNow) / 0.5f, 0.f, 1.f), DeltaTime, 10.f);
+	GaitState.ArmBalanceSpread = AedirDtInterp(GaitState.ArmBalanceSpread, FMath::Clamp((0.85f - BalanceNow) / 0.5f, 0.f, 1.f), DeltaTime, 10.f);
 	GaitState.ArmRunSpread = RunBlend * RunArmSpreadShare;
+	// Running, each upper arm rolls outward about its own length as the hand passes the waist (the bottom of its swing), the
+	// more so over clothes and armour worn there, and back as the arm swings up.
+	// The worn clothes are only looked through while running: standing or walking there is no roll to size.
+	const float TwistAtBottom = RunBlend > 0.f ? RunBlend * (RunArmTwistDegrees + (RunArmClearanceCm + WaistWornThicknessCm()) * RunArmTwistDegreesPerCm) : 0.f;
+	const auto TwistFor = [&](float Swing)
+	{
+		const float From = static_cast<float>(RunArmTwistFadeSwingDegreesMinMax.X);
+		const float To = FMath::Max(static_cast<float>(RunArmTwistFadeSwingDegreesMinMax.Y), From + 0.1f);
+		return TwistAtBottom * (1.f - FMath::SmoothStep(From, To, FMath::Abs(Swing)));
+	};
+	GaitState.RunArmTwistLeft = TwistFor(StrideSwingLeft);
+	GaitState.RunArmTwistRight = TwistFor(StrideSwingRight);
 	const UAedirInteractionComponent* Hands = CreatureOwner ? CreatureOwner->Interaction.Get() : nullptr;
 	// A blade the fists hold is theirs: the older weapon code does not turn its hand, neither raised nor carried.
 	const UAedirFistArms* BladeFists = CreatureOwner ? CreatureOwner->FindComponentByClass<UAedirFistArms>() : nullptr;
@@ -1335,6 +1809,8 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	}
 	GaitState.LeftArmReachAlpha = LeftReachAlpha;
 	GaitState.RightArmReachAlpha = RightReachAlpha;
+	GaitState.HandJobAlpha[0] = HandJobNow[0];
+	GaitState.HandJobAlpha[1] = HandJobNow[1];
 	GaitState.LeftReachTargetWorld = LeftReachTarget;
 	GaitState.RightReachTargetWorld = RightReachTarget;
 	GaitState.FistAlphaLeft = Combat ? FMath::Clamp(Combat->GetFistAlpha(EAedirHand::Left), 0.f, 1.f) : 0.f;
@@ -1358,7 +1834,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	const bool bDead = CreatureOwner->Stats && CreatureOwner->Stats->IsDead();
 	const float Alive = bDead ? 0.f : 1.f;
 	GaitState.MotionAlpha = Alive;
-	GaitState.HeelPeelShare = FMath::FInterpTo(GaitState.HeelPeelShare, bMoving || bAirborne ? 1.f : 0.f, DeltaTime, HeelPeelInterpSpeed);
+	GaitState.HeelPeelShare = AedirDtInterp(GaitState.HeelPeelShare, bMoving || bAirborne ? 1.f : 0.f, DeltaTime, HeelPeelInterpSpeed);
 	MotionClock += DeltaTime;
 
 	const float StaminaFraction = CreatureOwner->Stats ? FMath::Clamp(CreatureOwner->Stats->GetStaminaFraction(), 0.f, 1.f) : 1.f;
@@ -1379,12 +1855,12 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 
 	const FVector Acceleration = (PlanarVelocity - PreviousPlanarVelocity) / DeltaTime;
 	PreviousPlanarVelocity = PlanarVelocity;
-	SmoothedAcceleration = FMath::VInterpTo(SmoothedAcceleration, Acceleration, DeltaTime, InertiaSmoothingSpeed);
+	SmoothedAcceleration = AedirDtInterpV(SmoothedAcceleration, Acceleration, DeltaTime, InertiaSmoothingSpeed);
 	const FVector LocalAcceleration = ActorTransform.InverseTransformVectorNoScale(SmoothedAcceleration);
 
 	const float YawRate = FRotator::NormalizeAxis(ActorYaw - PreviousActorYaw) / DeltaTime;
 	PreviousActorYaw = ActorYaw;
-	SmoothedYawRate = FMath::FInterpTo(SmoothedYawRate, YawRate, DeltaTime, InertiaSmoothingSpeed);
+	SmoothedYawRate = AedirDtInterp(SmoothedYawRate, YawRate, DeltaTime, InertiaSmoothingSpeed);
 
 	const float ForwardLoad = FMath::Clamp(LocalAcceleration.X / InertiaAccelerationScaleCm, -1.f, 1.f);
 	const float RightLoad = FMath::Clamp(LocalAcceleration.Y / InertiaAccelerationScaleCm, -1.f, 1.f);
@@ -1462,7 +1938,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 
 	// Idle sway and weight shift only while standing still and out of the fighting stance.
 	const float IdleTarget = bStepping ? 0.f : 1.f - StanceAlpha;
-	IdleBlend = FMath::FInterpTo(IdleBlend, IdleTarget, DeltaTime, IdleBlendInterpSpeed);
+	IdleBlend = AedirDtInterp(IdleBlend, IdleTarget, DeltaTime, IdleBlendInterpSpeed);
 	const float IdleGate = IdleBlend * Alive;
 
 	const float SwayA = FMath::Sin(2.f * UE_PI * IdleSwayFrequencyA * MotionClock);
@@ -1478,7 +1954,32 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	const float StanceSide = FMath::Sin(2.f * UE_PI * Phase);
 	// The sideways hip shift is subtle in a walk (about 40%) and reaches full size only when running.
 	const float LateralIntensity = bMoving ? FMath::Lerp(0.3f, 1.f, SpeedAlpha * SpeedAlpha) : 0.f;
-	const float GaitLateral = StanceSide * WalkWeightShiftLateralCm * LateralIntensity * Alive;
+	// Stepping without walking on (a turn on the spot, a step to the side, a step to catch the weight) the hips go over the
+	// foot left standing while the other is up, with the foot as it really is in its step: on one foot the weight is over
+	// that foot, not carried beside it by the hold.
+	float StandingOn = FMath::Sqrt(FMath::Clamp(GaitState.LeftFootLift, 0.f, 1.f)) - FMath::Sqrt(FMath::Clamp(GaitState.RightFootLift, 0.f, 1.f));
+	// Before the foot is lifted the hips are already going over the other (StepPreShiftSeconds); once it is down again that
+	// lets go as fast.
+	if (PreShiftFoot != INDEX_NONE)
+	{
+		const float Over = PreShiftFoot == 0 ? 1.f : -1.f;
+		StandingOn = Over * FMath::Max(Over * StandingOn, PreShiftShare);
+		if (!bSwinging[PreShiftFoot] && GaitState.LeftFootLift <= KINDA_SMALL_NUMBER && GaitState.RightFootLift <= KINDA_SMALL_NUMBER && PreShiftShare >= 1.f)
+		{
+			bPreShiftDone = true;
+		}
+		// A step given up before its foot lifted (the turn ended, the weight caught) lets the hips back too.
+		const bool bAbandoned = !bPreShiftAsked && !bSwinging[PreShiftFoot];
+		if (bPreShiftDone || bMoving || bAbandoned)
+		{
+			PreShiftShare = FMath::Max(PreShiftShare - DeltaTime / FMath::Max(StepPreShiftSeconds, 0.01f), 0.f);
+			PreShiftFoot = PreShiftShare > 0.f ? PreShiftFoot : INDEX_NONE;
+			bPreShiftDone = PreShiftShare > 0.f;
+		}
+	}
+	bPreShiftAsked = false;
+	const float GaitLateral = bMoving ? StanceSide * WalkWeightShiftLateralCm * LateralIntensity * Alive
+		: StandingOn * StepWeightShiftLateralCm * ActorScale * Alive;
 	// The pelvis drops on the side of the foot in the air, as the leg it hangs from is lifted off the ground: with the foot
 	// as it really is in its step, not the phase of the stride, so the hip is lowest while the foot is up, not as it comes
 	// down. The spine leans back against it (SpineCounterRollDegrees), so the trunk above stays upright.
@@ -1502,6 +2003,14 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	if (BalanceComponent && BalanceComponent->IsGettingUp())
 	{
 		PoseGetUp(ActorTransform, BottomZ, ActorScale);
+		// Up again, the bend comes in from upright.
+		PainBend = FVector2D::ZeroVector;
+		PainBendSpeed = FVector2D::ZeroVector;
+	}
+	else
+	{
+		PosePain(ActorScale, DeltaTime);
+		PoseMortal(ActorTransform, BottomZ, ActorScale, DeltaTime);
 	}
 	GaitState.bProceduralActive = true;
 	UE_CLOG(JumpStandFrames > 0, LogAedir, Display, TEXT("[GetUpWatch] %s after the step %d: right reach %.2f at %s, clutch %.2f %.2f lay %.2f %.2f, flinch %d %d, hint %.2f %.2f, object %.2f grip %.2f fists %.2f %.2f"),
@@ -1593,10 +2102,11 @@ void UAedirGaitComponent::PoseGetUp(const FTransform& ActorTransform, float Bott
 	const float StandHeight = BalanceComponent->GetPelvisStandHeight();
 	const float Size = StandHeight > KINDA_SMALL_NUMBER ? StandHeight / AedirGetUpReferenceHipCm : ActorScale;
 
-	// The feet take their steps from scratch once the body is up.
+	// The feet take their steps from where the moves have them once the body is up.
 	if (Weight > 0.99f)
 	{
 		bFeetInitialized = false;
+		bFeetFromAnkles = true;
 	}
 
 	// The hips, too, set out from how they lay: moved and turned from there to where the moves start.
@@ -1664,6 +2174,273 @@ void UAedirGaitComponent::PoseGetUp(const FTransform& ActorTransform, float Bott
 	GaitState.ObjectAlpha *= 1.f - Weight;
 	GaitState.KickToePoint *= 1.f - Weight;
 	GaitState.KickKneeShare *= 1.f - Weight;
+}
+
+void UAedirGaitComponent::PosePain(float ActorScale, float DeltaTime)
+{
+	const UAedirWoundComponent* Wounds = CreatureOwner ? CreatureOwner->Wounds.Get() : nullptr;
+	const UWorld* World = GetWorld();
+	if (CVarAedirPainBend.GetValueOnGameThread() == 0 || !Wounds || !World)
+	{
+		PainBend = FVector2D::ZeroVector;
+		PainBendSpeed = FVector2D::ZeroVector;
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	const FVector2D Most(FMath::Max(PainMostDegrees.X, 1.0), FMath::Max(PainMostDegrees.Y, 1.0));
+	// What is left of the bend's room forward, back, right and left: each pain takes its share of what the others left.
+	double Room[4] = { 1.0, 1.0, 1.0, 1.0 };
+	const auto Add = [&](double Forward, double Right)
+	{
+		Room[Forward >= 0.0 ? 0 : 1] *= 1.0 - FMath::Clamp(FMath::Abs(Forward) / Most.X, 0.0, 1.0);
+		Room[Right >= 0.0 ? 2 : 3] *= 1.0 - FMath::Clamp(FMath::Abs(Right) / Most.Y, 0.0, 1.0);
+	};
+	// 1 in the first pain, 0 once it has eased.
+	const auto Fresh = [&](double Age)
+	{
+		return 1.0 - FMath::SmoothStep(0.0, 1.0, FMath::Clamp((Age - PainWorstSeconds) / FMath::Max(PainEaseSeconds, 0.1f), 0.0, 1.0));
+	};
+	if (!(CreatureOwner->Stats && CreatureOwner->Stats->IsDead()))
+	{
+		// Each limb from its end in: the furthest in that came off says how much, the last to come off how fresh it is.
+		static const FName Parts[4][3] = {
+			{ TEXT("hand_l"), TEXT("lowerarm_l"), TEXT("upperarm_l") },
+			{ TEXT("hand_r"), TEXT("lowerarm_r"), TEXT("upperarm_r") },
+			{ TEXT("foot_l"), TEXT("calf_l"), TEXT("thigh_l") },
+			{ TEXT("foot_r"), TEXT("calf_r"), TEXT("thigh_r") },
+		};
+		for (int32 Limb = 0; Limb < 4; ++Limb)
+		{
+			int32 Worst = INDEX_NONE;
+			double Since = -1.0e6;
+			for (int32 Part = 0; Part < 3; ++Part)
+			{
+				const int32 Slot = Limb * 3 + Part;
+				const uint16 Bit = static_cast<uint16>(1 << Slot);
+				if (!Wounds->IsSevered(Parts[Limb][Part]))
+				{
+					PainLostKnown &= ~Bit;
+					continue;
+				}
+				if ((PainLostKnown & Bit) == 0)
+				{
+					PainLostKnown |= Bit;
+					// Gone already when the body came into the world, the pain has long eased.
+					PainLostTime[Slot] = bPainLooked ? Now : Now - PainWorstSeconds - PainEaseSeconds;
+				}
+				Worst = Part;
+				Since = FMath::Max(Since, PainLostTime[Slot]);
+			}
+			if (Worst != INDEX_NONE)
+			{
+				const FVector2D& Range = Limb >= 2 ? (Worst == 0 ? PainLostFootDegreesMinMax : PainLostLegDegreesMinMax) : Worst == 0 ? PainLostHandDegreesMinMax : Worst == 1 ? PainLostForearmDegreesMinMax : PainLostArmDegreesMinMax;
+				const double Pain = Fresh(Now - Since);
+				Add(FMath::Lerp(Range.X, Range.Y, Pain), FMath::Lerp(PainLostSideDegreesMinMax.X, PainLostSideDegreesMinMax.Y, Pain) * (Limb % 2 == 0 ? -1.0 : 1.0));
+			}
+		}
+	}
+	// The grave wounds of the trunk, each from where it lies on the body standing upright: read off the bent body, the
+	// bend itself would turn its direction.
+	const USkeletalMesh* Model = BodyMesh ? BodyMesh->GetSkeletalMeshAsset() : nullptr;
+	const int32 HipBone = Model ? Model->GetRefSkeleton().FindBoneIndex(TEXT("pelvis")) : INDEX_NONE;
+	const int32 LeftHip = Model ? Model->GetRefSkeleton().FindBoneIndex(TEXT("thigh_l")) : INDEX_NONE;
+	const int32 RightHip = Model ? Model->GetRefSkeleton().FindBoneIndex(TEXT("thigh_r")) : INDEX_NONE;
+	if (HipBone != INDEX_NONE && LeftHip != INDEX_NONE && RightHip != INDEX_NONE && !(CreatureOwner->Stats && CreatureOwner->Stats->IsDead()))
+	{
+		const FReferenceSkeleton& Skeleton = Model->GetRefSkeleton();
+		const AGameStateBase* GameState = World->GetGameState();
+		const double ServerNow = GameState ? GameState->GetServerWorldTimeSeconds() : Now;
+		for (const FAedirWound& Wound : Wounds->ActiveWounds)
+		{
+			const int32 WoundBone = Skeleton.FindBoneIndex(Wound.Bone);
+			if (WoundBone == INDEX_NONE || !(Wound.Bone == TEXT("pelvis") || Wound.Bone.ToString().StartsWith(TEXT("spine"))) || !Wounds->IsGraveWound(Wound))
+			{
+				continue;
+			}
+			const FVector RightWay = (FAnimationRuntime::GetComponentSpaceTransformRefPose(Skeleton, RightHip).GetLocation() - FAnimationRuntime::GetComponentSpaceTransformRefPose(Skeleton, LeftHip).GetLocation()).GetSafeNormal2D();
+			const FVector AheadWay = FVector::CrossProduct(RightWay, FVector::UpVector);
+			const FTransform Rest = FAnimationRuntime::GetComponentSpaceTransformRefPose(Skeleton, WoundBone);
+			// Which way it lies: the way its skin faces and where it is off the body's middle, alike.
+			const FVector OffMiddle = (Rest.TransformPosition(FVector(Wound.Offset)) - FAnimationRuntime::GetComponentSpaceTransformRefPose(Skeleton, HipBone).GetLocation()).GetSafeNormal2D();
+			const FVector Way = (OffMiddle + Rest.TransformVectorNoScale(FVector(Wound.Normal)).GetSafeNormal2D()).GetSafeNormal2D();
+			const double Ahead = FVector::DotProduct(Way, AheadWay);
+			const double Right = FVector::DotProduct(Way, RightWay);
+			const double Deep = Wound.bToBone ? 1.0 : FMath::Clamp(Wound.Type == EAedirWoundType::Puncture ? FMath::Max(Wound.GetDeepShare(), Wound.GetSeverity()) : Wound.GetDeepShare(), 0.f, 1.f);
+			const double Pain = FMath::Lerp(static_cast<double>(PainWoundRestShare), 1.0, Fresh(ServerNow - Wound.StartServerTime));
+			// Forward for the front and the flanks, turning to an arch back only for one well round on the back.
+			const double Fold = FMath::Lerp(-static_cast<double>(PainBackArchShare), 1.0, FMath::SmoothStep(-0.8, -0.2, Ahead));
+			Add(FMath::Lerp(PainWoundDegreesMinMax.X, PainWoundDegreesMinMax.Y, Deep) * Fold * Pain, FMath::Lerp(PainWoundSideDegreesMinMax.X, PainWoundSideDegreesMinMax.Y, Deep) * Right * Pain);
+		}
+	}
+	bPainLooked = true;
+	const FVector2D Wanted((Room[1] - Room[0]) * Most.X, (Room[3] - Room[2]) * Most.Y);
+	// A spring damped just enough not to overshoot, worked out exactly for the frame's length, so it is the same at any
+	// frame rate: quick into the bend, slow out of it.
+	{
+		const bool bIn = Wanted.SizeSquared() > PainBend.SizeSquared();
+		// About nine tenths of the way there in the time given.
+		const double Rate = 3.9 / FMath::Max(bIn ? PainInSeconds : PainOutSeconds, 0.05f);
+		const double Decay = FMath::Exp(-Rate * DeltaTime);
+		const FVector2D Off = PainBend - Wanted;
+		const FVector2D Drive = PainBendSpeed + Off * Rate;
+		PainBend = Wanted + (Off + Drive * DeltaTime) * Decay;
+		PainBendSpeed = (PainBendSpeed - Drive * (Rate * DeltaTime)) * Decay;
+	}
+	if (PainBend.IsNearlyZero(0.05) && Wanted.IsNearlyZero())
+	{
+		return;
+	}
+	// What a broken limb or the mortal wound's own stages already bend the waist counts towards it.
+	const double Already = SmoothedWoundBend * TrunkWoundBendDegrees + MortalBendDegrees * FMath::SmoothStep(0.f, 1.f, MortalBend);
+	const double Forward = PainBend.X >= 0.0 ? FMath::Max(PainBend.X - Already, 0.0) : PainBend.X;
+	const float Hinge = FMath::Clamp(PainHipHingeShare, 0.f, 1.f);
+	GaitState.PelvisRotation.Pitch -= Forward * Hinge;
+	GaitState.SpineLeanPitch -= static_cast<float>(Forward * (1.0 - Hinge));
+	GaitState.SpineLeanRoll += static_cast<float>(PainBend.Y);
+	const double Share = FMath::Clamp(Forward / Most.X, 0.0, 1.0);
+	GaitState.NeckLookRotation.Pitch -= PainNeckDegrees * Share;
+	GaitState.HipForwardOffset -= PainHipBackCm * ActorScale * static_cast<float>(FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(Forward, 0.0, 90.0))));
+	GaitState.HipOffsetZ -= PainKneeGiveCm * ActorScale * static_cast<float>(Share);
+	if (CVarAedirPainBendLog.GetValueOnGameThread() != 0 && BodyMesh)
+	{
+		const FTransform& Actor = CreatureOwner->GetActorTransform();
+		const FVector Hips = BodyMesh->GetBoneLocation(TEXT("pelvis"));
+		const FVector Trunk = Actor.InverseTransformVectorNoScale((BodyMesh->GetBoneLocation(TEXT("neck_01")) - Hips).GetSafeNormal());
+		const FVector Face = Actor.InverseTransformVectorNoScale((BodyMesh->GetBoneLocation(TEXT("head")) - BodyMesh->GetBoneLocation(TEXT("neck_01"))).GetSafeNormal());
+		UE_LOG(LogAedir, Log, TEXT("[PainBend] %s t %.3f wanted %.1f %.1f is %.1f %.1f added %.1f | body trunk fwd %.1f right %.1f neck fwd %.1f deg, balance %.2f edge %.1f"), *GetNameSafe(CreatureOwner), Now, Wanted.X, Wanted.Y, PainBend.X, PainBend.Y, Forward,
+			FMath::RadiansToDegrees(FMath::Atan2(Trunk.X, Trunk.Z)), FMath::RadiansToDegrees(FMath::Atan2(Trunk.Y, Trunk.Z)), FMath::RadiansToDegrees(FMath::Atan2(Face.X, Face.Z)),
+			BalanceComponent ? BalanceComponent->GetBalance() : 1.f, BalanceComponent ? BalanceComponent->GetComEdgeCm() : 0.f);
+	}
+}
+
+void UAedirGaitComponent::PoseMortal(const FTransform& ActorTransform, float BottomZ, float ActorScale, float DeltaTime)
+{
+	// Bleeding out from a mortal wound: weaving on its feet, bent over the wound, then down on one knee and on both.
+	const int32 Stage = BalanceComponent && BalanceComponent->IsMortallyWounded() && !BalanceComponent->IsRagdoll() ? BalanceComponent->GetMortalStage() : 0;
+	const int32 KneelLeg = BalanceComponent && BalanceComponent->GetMortalSide() < 0.f ? 0 : 1;
+	for (int32 Leg = 0; Leg < 2; ++Leg)
+	{
+		const float Want = Stage >= 4 || (Stage == 3 && Leg == KneelLeg) ? 1.f : 0.f;
+		MortalKneel[Leg] = FMath::FInterpConstantTo(MortalKneel[Leg], Want, DeltaTime, MortalPoseInSpeed);
+	}
+	// About to go down on its side, the trunk comes up out of the bend and leans away from the wound, so it goes over onto
+	// that side and not onto its face over the wound.
+	// Sagging instead, it stays bent and its weight takes it over.
+	const bool bSags = UAedirBalanceComponent::IsMortalSagOn();
+	const bool bLeansOver = Stage >= 5 && !bSags;
+	MortalBend = FMath::FInterpConstantTo(MortalBend, Stage >= 2 && !bLeansOver ? 1.f : 0.f, DeltaTime, bLeansOver ? MortalSideLeanSpeed : MortalPoseInSpeed);
+	MortalSideLean = FMath::FInterpConstantTo(MortalSideLean, bLeansOver ? 1.f : 0.f, DeltaTime, MortalSideLeanSpeed);
+	const float Sag = Stage >= 5 && bSags ? BalanceComponent->GetMortalSag() : 0.f;
+	MortalSagPhase = Sag > 0.f ? FMath::Fmod(MortalSagPhase + DeltaTime * MortalSagSwayHz, 1.f) : 0.f;
+	GaitState.SpineLeanPitch -= MortalSagBendDegrees * Sag;
+	GaitState.SpineLeanRoll += FMath::Sin(MortalSagPhase * UE_TWO_PI) * MortalSagSwayDegrees * Sag * (BalanceComponent ? BalanceComponent->GetMortalSide() : 1.f);
+	MortalSway = FMath::FInterpConstantTo(MortalSway, Stage >= 1 ? 1.f : 0.f, DeltaTime, MortalPoseInSpeed);
+	const float Down = FMath::SmoothStep(0.f, 1.f, FMath::Max(MortalKneel[0], MortalKneel[1]));
+	if (Down <= 0.f && bMortalPosed)
+	{
+		// Up off the knees again: the feet take their steps from where they are.
+		bMortalPosed = false;
+		bFeetInitialized = false;
+		bFeetFromAnkles = true;
+	}
+	if (Down <= 0.f && MortalBend <= 0.f && MortalSway <= 0.f && MortalSideLean <= 0.f)
+	{
+		return;
+	}
+	GaitState.SpineLeanRoll -= BalanceComponent->GetMortalSide() * MortalSideLeanDegrees * FMath::SmoothStep(0.f, 1.f, MortalSideLean);
+	MortalSwayPhase = FMath::Fmod(MortalSwayPhase + DeltaTime * MortalSwayHz, 1.f);
+	GaitState.HipLateralOffset += FMath::Sin(MortalSwayPhase * UE_TWO_PI) * MortalSwayCm * ActorScale * MortalSway * (1.f - Down);
+	const float Bend = FMath::SmoothStep(0.f, 1.f, MortalBend);
+	GaitState.SpineLeanPitch -= MortalBendDegrees * Bend;
+	GaitState.HipForwardOffset -= MortalBendHipBackCm * ActorScale * Bend * (1.f - Down);
+	if (Down <= 0.f)
+	{
+		return;
+	}
+	bMortalPosed = true;
+	const float StandHeight = BalanceComponent->GetPelvisStandHeight();
+	const float Size = StandHeight > KINDA_SMALL_NUMBER ? StandHeight / AedirGetUpReferenceHipCm : ActorScale;
+	const float Both = FMath::SmoothStep(0.f, 1.f, FMath::Min(MortalKneel[0], MortalKneel[1]));
+	const float HipHeight = FMath::Lerp(static_cast<float>(MortalKneelHipHeightMinMax.Y), static_cast<float>(MortalKneelHipHeightMinMax.X), Both) * Size;
+	GaitState.HipOffsetZ = FMath::Lerp(GaitState.HipOffsetZ, HipHeight - StandHeight, Down);
+	GaitState.HipForwardOffset *= 1.f - Down;
+	GaitState.ArmSwingLeft *= 1.f - Down;
+	GaitState.ArmSwingRight *= 1.f - Down;
+	const auto OnGround = [&](const FVector& Local, float Side)
+	{
+		const FVector Flat = ActorTransform.TransformPositionNoScale(FVector(Local.X * Size, Side * Local.Y * Size, 0.f));
+		FVector Ground;
+		FVector Normal;
+		SampleGround(Flat, BottomZ, Ground, Normal);
+		return Ground + FVector(0.f, 0.f, Local.Z * Size);
+	};
+	for (int32 Leg = 0; Leg < 2; ++Leg)
+	{
+		const float Side = Leg == 0 ? -1.f : 1.f;
+		const float Kneel = FMath::SmoothStep(0.f, 1.f, MortalKneel[Leg]);
+		const float Front = FMath::Max(Down - Kneel, 0.f);
+		FVector& Foot = Leg == 0 ? GaitState.LeftFootWorld : GaitState.RightFootWorld;
+		float& Lift = Leg == 0 ? GaitState.LeftFootLift : GaitState.RightFootLift;
+		Foot = FMath::Lerp(Foot, OnGround(MortalFrontFoot, Side), Front);
+		Foot = FMath::Lerp(Foot, OnGround(MortalKneelFoot, Side), Kneel);
+		// Lifted on its way there, not slid over the ground.
+		Foot.Z += (FMath::Sin(Kneel * UE_PI) + FMath::Sin(Front * UE_PI)) * MortalFootArcCm * Size;
+		Lift = FMath::Lerp(Lift, 0.3f, Kneel);
+	}
+}
+
+bool UAedirGaitComponent::GetSwingLanding(FVector& OutLandingWorld) const
+{
+	for (int32 Foot = 0; Foot < 2; ++Foot)
+	{
+		if (bSwinging[Foot])
+		{
+			OutLandingWorld = bSwingFixedTarget[Foot] ? FixedLandingWorld[Foot] : WalkLanding[Foot];
+			return true;
+		}
+	}
+	return false;
+}
+
+FString UAedirGaitComponent::DescribePress() const
+{
+	const USkeletalMeshComponent* Body = CreatureOwner ? CreatureOwner->GetMesh() : nullptr;
+	if (!Body)
+	{
+		return FString();
+	}
+	FString Out;
+	for (int32 Slot = 0; Slot < 2; ++Slot)
+	{
+		const TCHAR* const Suffix = Slot == 0 ? TEXT("_l") : TEXT("_r");
+		const FVector PalmMiddle = (Body->GetBoneLocation(FName(FString(TEXT("hand")) + Suffix)) + Body->GetBoneLocation(FName(FString(TEXT("middle_01")) + Suffix))) * 0.5;
+		Out += FString::Printf(TEXT("%s hand on wound %d, in %.2f, %.0f cm off its place; "), Slot == 0 ? TEXT("left") : TEXT("right"), PressWoundId[Slot], ClutchAlpha[Slot],
+			PressWoundId[Slot] == INDEX_NONE ? -1.f : static_cast<float>(FVector::Dist(PalmMiddle, PressPlace[Slot])));
+	}
+	return Out + FString::Printf(TEXT("kneel %.2f %.2f, bend %.2f"), MortalKneel[0], MortalKneel[1], MortalBend);
+}
+
+float UAedirGaitComponent::GetWoundPressHands(int32 WoundId, const FVector2D& NearCmMinMax) const
+{
+	const USkeletalMeshComponent* Body = CreatureOwner ? CreatureOwner->GetMesh() : nullptr;
+	if (!Body || WoundId == INDEX_NONE)
+	{
+		return 0.f;
+	}
+	const float Scale = static_cast<float>(Body->GetComponentScale().X);
+	float Hands = 0.f;
+	for (int32 Slot = 0; Slot < 2; ++Slot)
+	{
+		if (PressWoundId[Slot] != WoundId)
+		{
+			continue;
+		}
+		const TCHAR* const Suffix = Slot == 0 ? TEXT("_l") : TEXT("_r");
+		const FVector PalmMiddle = (Body->GetBoneLocation(FName(FString(TEXT("hand")) + Suffix)) + Body->GetBoneLocation(FName(FString(TEXT("middle_01")) + Suffix))) * 0.5;
+		const float Off = static_cast<float>(FVector::Dist(PalmMiddle, PressPlace[Slot])) / FMath::Max(Scale, 0.01f);
+		Hands += FMath::Clamp(ClutchAlpha[Slot], 0.f, 1.f) * (1.f - FMath::SmoothStep(static_cast<float>(NearCmMinMax.X), static_cast<float>(NearCmMinMax.Y), Off));
+	}
+	return Hands;
 }
 
 void UAedirGaitComponent::BeginGetUpPose()
@@ -1792,9 +2569,139 @@ FVector UAedirGaitComponent::KeepOffRisers(const FVector& Landing, const FVector
 	return Kept;
 }
 
-bool UAedirGaitComponent::SampleGround(const FVector& WorldXY, float BottomZ, FVector& OutLocation, FVector& OutNormal) const
+float UAedirGaitComponent::TakeCapsuleStep(UAedirCharacterMovementComponent* Movement, float BottomZ, bool bAirborne, float ActorScale)
+{
+	const bool bOn = CVarAedirStepOver.GetValueOnGameThread() != 0;
+	if (CapsuleStepBefore < 0.f)
+	{
+		CapsuleStepBefore = Movement->MaxStepHeight;
+	}
+	Movement->MaxStepHeight = bOn ? FMath::Max(StepOntoCm * ActorScale, CapsuleStepBefore) : CapsuleStepBefore;
+	Movement->LowThingCm = bOn ? StepOntoCm * ActorScale : 0.f;
+	const FVector Now(CreatureOwner->GetActorLocation().X, CreatureOwner->GetActorLocation().Y, BottomZ);
+	const FVector Went = Now - CapsuleWas;
+	const bool bKnown = bCapsuleKnown && !bAirborne && Movement->CurrentFloor.IsWalkableFloor();
+	CapsuleWas = Now;
+	bCapsuleKnown = !bAirborne;
+	// Further than any walk goes in a frame: it was put somewhere else.
+	if (!bKnown || Went.SizeSquared2D() > FMath::Square(150.0))
+	{
+		return 0.f;
+	}
+	const FVector Up = Movement->CurrentFloor.HitResult.ImpactNormal;
+	const double Slope = Up.Z > 0.3 ? -(Up.X * Went.X + Up.Y * Went.Y) / Up.Z : 0.0;
+	const float Step = static_cast<float>(Went.Z - Slope);
+	if (FMath::Abs(Step) < StepJumpCm || FMath::Abs(Step) > (StepOntoCm + 10.f) * ActorScale)
+	{
+		return 0.f;
+	}
+	const int32 StepLog = CVarAedirStepOverLog.GetValueOnGameThread();
+	UE_CLOG(StepLog > 1 || (StepLog == 1 && CreatureOwner->IsPlayerControlled()), LogAedir, Log, TEXT("[StepOver] %s goes %.1f cm %s, at %.0f cm/s"), *GetNameSafe(CreatureOwner), FMath::Abs(Step), Step > 0.f ? TEXT("up") : TEXT("down"), CreatureOwner->GetVelocity().Size2D());
+	return bOn ? Step : 0.f;
+}
+
+bool UAedirGaitComponent::FindWallBefore(const FVector& WorldXY, float BottomZ, FVector& OutSpot) const
 {
 	const UWorld* World = GetWorld();
+	if (!World || !CreatureOwner)
+	{
+		return false;
+	}
+	const float Size = FMath::Max(static_cast<float>(CreatureOwner->GetActorScale3D().Z), 0.1f);
+	const FVector Body = CreatureOwner->GetActorLocation();
+	FVector Way(WorldXY.X - Body.X, WorldXY.Y - Body.Y, 0.0);
+	const double Far = Way.Size();
+	if (Far < 1.0)
+	{
+		return false;
+	}
+	Way /= Far;
+	// Just over the highest thing a foot steps onto: what stands there still is a wall to it.
+	const FVector From(Body.X, Body.Y, BottomZ + (FootMostRiseCm + 4.f) * Size);
+	FHitResult Hit;
+	const FCollisionQueryParams Params(FName(TEXT("AedirFootWall")), false, CreatureOwner);
+	if (!World->LineTraceSingleByChannel(Hit, From, From + Way * (Far + FootWallRoomCm * Size), ECC_Visibility, Params) || Hit.bStartPenetrating
+		|| Hit.ImpactNormal.Z > FMath::Cos(FMath::DegreesToRadians(FootMostSlopeDegrees)))
+	{
+		return false;
+	}
+	const AActor* HitActor = Hit.GetActor();
+	if (Cast<AAedirCreature>(HitActor && HitActor->GetAttachParentActor() ? HitActor->GetAttachParentActor() : HitActor))
+	{
+		return false;
+	}
+	OutSpot = FVector(Body.X, Body.Y, WorldXY.Z) + Way * FMath::Max(static_cast<double>(Hit.Distance) - FootWallRoomCm * Size, 0.0);
+	return true;
+}
+
+bool UAedirGaitComponent::SampleGround(const FVector& WorldXY, float BottomZ, FVector& OutLocation, FVector& OutNormal) const
+{
+	const TCHAR* Fault = nullptr;
+	if (CVarAedirFootOffWalls.GetValueOnGameThread() == 0 || !CreatureOwner)
+	{
+		return LookDown(WorldXY, BottomZ, OutLocation, OutNormal, Fault);
+	}
+	FVector Spot = WorldXY;
+	FindWallBefore(WorldXY, BottomZ, Spot);
+	const bool bFound = LookDown(Spot, BottomZ, OutLocation, OutNormal, Fault);
+	if (!Fault)
+	{
+		return bFound;
+	}
+	// Nearer and nearer the body, down to right under it.
+	const FVector Body = CreatureOwner->GetActorLocation();
+	constexpr int32 Tries = 3;
+	for (int32 Try = 1; Try <= Tries; ++Try)
+	{
+		const FVector Nearer = FMath::Lerp(Spot, FVector(Body.X, Body.Y, Spot.Z), static_cast<double>(Try) / Tries);
+		FVector Location;
+		FVector Normal;
+		const TCHAR* NearerFault = nullptr;
+		if (LookDown(Nearer, BottomZ, Location, Normal, NearerFault) && !NearerFault)
+		{
+			OutLocation = Location;
+			OutNormal = Normal;
+			return true;
+		}
+	}
+	// Nowhere to stand: at the height the body itself stands at.
+	OutLocation = FVector(Spot.X, Spot.Y, BottomZ);
+	OutNormal = FVector::UpVector;
+	return false;
+}
+
+void UAedirGaitComponent::CheckFooting(int32 Foot, float BottomZ) const
+{
+	if (CVarAedirFootCheck.GetValueOnGameThread() == 0 || !CreatureOwner)
+	{
+		return;
+	}
+	const FVector& At = PlantedContact[Foot];
+	FVector Location;
+	FVector Normal;
+	const TCHAR* Fault = nullptr;
+	LookDown(At, BottomZ, Location, Normal, Fault);
+	FVector Short;
+	if (FindWallBefore(At, BottomZ, Short) && FVector::Dist2D(Short, At) > 3.0)
+	{
+		Fault = TEXT("against or past a wall");
+	}
+	// Counted as well as logged, so a run says how many steps there were for each fault.
+	static int32 Steps = 0;
+	static int32 Faults = 0;
+	++Steps;
+	Faults += Fault ? 1 : 0;
+	UE_CLOG(Fault != nullptr, LogAedir, Log, TEXT("[FootCheck] %s sets its %s foot %s: %.0f cm over its ground, slope %.0f deg, %.0f cm from the body (fault %d of %d steps)"), *GetNameSafe(CreatureOwner), Foot == 0 ? TEXT("left") : TEXT("right"), Fault,
+		At.Z - BottomZ, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Normal.Z, -1.0, 1.0))), FVector::Dist2D(At, CreatureOwner->GetActorLocation()), Faults, Steps);
+	UE_CLOG(Steps % 200 == 0, LogAedir, Log, TEXT("[FootCheck] %d faults in %d steps so far"), Faults, Steps);
+}
+
+bool UAedirGaitComponent::LookDown(const FVector& WorldXY, float BottomZ, FVector& OutLocation, FVector& OutNormal, const TCHAR*& OutFault) const
+{
+	OutFault = nullptr;
+	const UWorld* World = GetWorld();
+	const double CostStart = FPlatformTime::Seconds();
+	ON_SCOPE_EXIT { GAedirGaitCost.GroundSeconds += FPlatformTime::Seconds() - CostStart; ++GAedirGaitCost.GroundTraces; };
 	const FVector Start(WorldXY.X, WorldXY.Y, BottomZ + GroundTraceUpCm);
 	const FVector End(WorldXY.X, WorldXY.Y, BottomZ - GroundTraceDownCm);
 
@@ -1817,12 +2724,72 @@ bool UAedirGaitComponent::SampleGround(const FVector& WorldXY, float BottomZ, FV
 		}
 		OutLocation = Hit.ImpactPoint;
 		OutNormal = Hit.ImpactNormal.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+		// Somebody lying there is stepped on as before.
+		if (Standing)
+		{
+			return true;
+		}
+		const float Size = CreatureOwner ? FMath::Max(static_cast<float>(CreatureOwner->GetActorScale3D().Z), 0.1f) : 1.f;
+		const double Rise = OutLocation.Z - BottomZ;
+		if (Hit.bStartPenetrating)
+		{
+			OutFault = TEXT("inside something");
+		}
+		else if (OutNormal.Z < FMath::Cos(FMath::DegreesToRadians(FootMostSlopeDegrees)))
+		{
+			OutFault = TEXT("on something too steep");
+		}
+		else if (Rise > FootMostRiseCm * Size)
+		{
+			OutFault = TEXT("too high");
+		}
+		else if (Rise > FootRoomFromRiseCm * Size && CreatureOwner)
+		{
+			// Raised: the top must carry the foot to one side at least, and nothing hang close over it.
+			const FVector Along = CreatureOwner->GetActorForwardVector().GetSafeNormal2D() * (FootHalfLengthCm * Size);
+			FHitResult Beside;
+			const auto Carries = [&](const FVector& Off)
+			{
+				const FVector Top = OutLocation + Off + FVector(0.0, 0.0, 12.0 * Size);
+				return World->LineTraceSingleByChannel(Beside, Top, Top - FVector(0.0, 0.0, 24.0 * Size), ECC_Visibility, Params) && !Beside.bStartPenetrating;
+			};
+			if (!Carries(Along) && !Carries(-Along))
+			{
+				OutFault = TEXT("on something too narrow");
+			}
+			else if (World->LineTraceSingleByChannel(Beside, OutLocation + FVector(0.0, 0.0, 2.0), OutLocation + FVector(0.0, 0.0, FootHeadroomCm * Size), ECC_Visibility, Params))
+			{
+				OutFault = TEXT("where there is no room over it");
+			}
+		}
 		return true;
 	}
 
 	OutLocation = FVector(WorldXY.X, WorldXY.Y, BottomZ);
 	OutNormal = FVector::UpVector;
 	return false;
+}
+
+bool UAedirGaitComponent::SampleGroundReused(int32 Look, const FVector& WorldXY, float BottomZ, FVector& OutLocation, FVector& OutNormal) const
+{
+	FGroundLook& Kept = GroundLooks[FMath::Clamp(Look, 0, GroundLookCount - 1)];
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	const float Move = GroundReuseMoveCm;
+	if (GroundReuseSeconds > 0.f && Kept.Time >= 0.0 && Now - Kept.Time <= GroundReuseSeconds && FMath::Abs(Kept.BottomZ - BottomZ) <= Move
+		&& FVector::DistSquared2D(Kept.Spot, WorldXY) <= Move * Move)
+	{
+		OutLocation = Kept.Location;
+		OutNormal = Kept.Normal;
+		++GAedirGaitCost.GroundReused;
+		return Kept.bHit;
+	}
+	Kept.bHit = SampleGround(WorldXY, BottomZ, Kept.Location, Kept.Normal);
+	Kept.Spot = WorldXY;
+	Kept.BottomZ = BottomZ;
+	Kept.Time = Now;
+	OutLocation = Kept.Location;
+	OutNormal = Kept.Normal;
+	return Kept.bHit;
 }
 
 void UAedirGaitComponent::ResetForRagdoll()
@@ -1842,6 +2809,14 @@ void UAedirGaitComponent::ResetForRagdoll()
 	PreviousActorYaw = 0.f;
 	PreviousPlanarVelocity = FVector::ZeroVector;
 	SmoothedAcceleration = FVector::ZeroVector;
+	bMotionInitialized = false;
+}
+
+void UAedirGaitComponent::ResetFooting()
+{
+	bFeetInitialized = false;
+	bSwinging[0] = false;
+	bSwinging[1] = false;
 	bMotionInitialized = false;
 }
 
@@ -2060,6 +3035,26 @@ void UAedirGaitComponent::BeginStep(int32 Foot, float Seconds)
 	PhaseError -= FMath::RoundToFloat(PhaseError);
 }
 
+static TAutoConsoleVariable<int32> CVarAedirCatchLead(TEXT("aedir.CatchLead"), 1, TEXT("Hurried catch steps aim where the weight will be falling to when the foot comes down (1), or where it is now (0)."));
+static TAutoConsoleVariable<int32> CVarAedirCatchRedirect(TEXT("aedir.CatchRedirect"), 1, TEXT("A foot already swinging is turned to a hurried catch (1), or the catch waits for it to come down (0)."));
+
+FVector UAedirGaitComponent::LeadCapturePoint(int32 Foot, float Seconds, float Urgency) const
+{
+	// Falling over the standing foot like a pendulum, the point the weight falls to runs away from that foot by e^(wt) - 1
+	// of how far it is from it, w = sqrt(g / height of the centre of mass over it). Calm steps aim where it is now.
+	const FVector Capture = BalanceComponent ? BalanceComponent->GetCapturePointWorld() : FVector::ZeroVector;
+	if (!BalanceComponent || CVarAedirCatchLead.GetValueOnGameThread() == 0 || CatchStepLeadMostShare <= 0.f || Foot < 0 || Foot > 1)
+	{
+		return Capture;
+	}
+	const FVector Stand = PlantedContact[1 - Foot];
+	const float Gravity = GetWorld() ? FMath::Abs(GetWorld()->GetGravityZ()) : 980.f;
+	const float Height = FMath::Max(static_cast<float>(BalanceComponent->GetCenterOfMassWorld().Z - Stand.Z), 30.f);
+	const float Grow = FMath::Min(FMath::Exp(FMath::Sqrt(Gravity / Height) * FMath::Max(Seconds, 0.f)) - 1.f, CatchStepLeadMostShare) * FMath::Clamp(Urgency, 0.f, 1.f);
+	const FVector Run(Capture.X - Stand.X, Capture.Y - Stand.Y, 0.0);
+	return Capture + Run * Grow;
+}
+
 void UAedirGaitComponent::BeginRecoverySwing(int32 Foot, const FVector& CatchWorld, float MaxStepCm, float Urgency, float BottomZ)
 {
 	const FVector Start = PlantedContact[Foot];
@@ -2073,7 +3068,7 @@ void UAedirGaitComponent::BeginRecoverySwing(int32 Foot, const FVector& CatchWor
 	SampleGround(Start + Offset, BottomZ, FixedLandingWorld[Foot], FixedLandingNormal[Foot]);
 
 	// A higher urgency shortens the swing, so the catching foot arrives sooner.
-	BeginStep(Foot, FMath::Max(RecoveryStepSeconds * (1.f - 0.5f * Urgency), KINDA_SMALL_NUMBER));
+	BeginStep(Foot, FMath::Max(FMath::Lerp(static_cast<float>(CatchStepSecondsMinMax.X), static_cast<float>(CatchStepSecondsMinMax.Y), FMath::Clamp(Urgency, 0.f, 1.f)), KINDA_SMALL_NUMBER));
 	bSwingFixedTarget[Foot] = true;
 }
 
@@ -2111,7 +3106,7 @@ FRotator UAedirGaitComponent::ComputeFootTilt(const FVector& GroundNormal, const
 		Tilt = FQuat::Slerp(FQuat::Identity, Tilt, MaxFootTiltDegrees / AngleDegrees);
 	}
 
-	return FMath::RInterpTo(CurrentTilt, Tilt.Rotator(), DeltaTime, FootAlignInterpSpeed);
+	return AedirDtInterpR(CurrentTilt, Tilt.Rotator(), DeltaTime, FootAlignInterpSpeed);
 }
 
 void UAedirGaitComponent::LogWrists() const
@@ -2157,6 +3152,153 @@ namespace
 	constexpr float AedirLegLogTouchCm = 2.3f;
 	// The very start and end of a step, when the foot is still at or already on the ground, are left out of how low it comes.
 	constexpr float AedirLegLogSwingSkipSeconds = 0.06f;
+}
+
+void UAedirGaitComponent::UpdateFreeLook(float DeltaTime, float LookYaw, float LookPitch)
+{
+	const AAedirPlayerCharacter* Player = Cast<AAedirPlayerCharacter>(CreatureOwner);
+	const FRotator Orbit = Player ? Player->GetOrbitOffset() : FRotator::ZeroRotator;
+	// Held, or let go with the camera still coming back round: the head comes back with it.
+	bFreeLook = Player && (Player->IsOrbitHeld() || !Orbit.IsNearlyZero(0.5));
+	float WantYaw = LookYaw;
+	float WantPitch = LookPitch;
+	float Back = 0.f;
+	float Strain = 0.f;
+	const float Limit = FMath::Max(FreeLookHeadYawMaxDegrees, 1.f);
+	if (bFreeLook)
+	{
+		// The camera's way about the body.
+		const float Camera = FRotator::NormalizeAxis(LookYaw + static_cast<float>(Orbit.Yaw));
+		const float CameraPitch = FMath::Clamp(LookPitch + static_cast<float>(Orbit.Pitch), -89.f, 89.f);
+		FreeLookCamera = FVector2D(Camera, CameraPitch);
+		if (FMath::Abs(Camera) <= Limit)
+		{
+			FreeLookBeyondSeconds = 0.f;
+			FreeLookSide = Camera < 0.f ? -1.f : 1.f;
+			WantYaw = Camera;
+		}
+		else
+		{
+			// Gone round past the back to the other side: the head goes to that side and holds there again.
+			const float Side = Camera < 0.f ? -1.f : 1.f;
+			if (Side != FreeLookSide)
+			{
+				FreeLookBeyondSeconds = 0.f;
+				FreeLookSide = Side;
+			}
+			FreeLookBeyondSeconds += DeltaTime;
+			Strain = FMath::SmoothStep(0.f, 1.f, FreeLookBeyondSeconds / FMath::Max(FreeLookHoldSeconds, 0.05f));
+			Back = FMath::SmoothStep(0.f, 1.f, (FreeLookBeyondSeconds - FreeLookHoldSeconds) / FMath::Max(FreeLookEaseSeconds, 0.05f));
+			WantYaw = Side * Limit * (1.f - Back);
+		}
+		WantPitch = FMath::Clamp(CameraPitch, -FreeLookPitchMaxDegrees, FreeLookPitchMaxDegrees) * (1.f - Back);
+	}
+	else
+	{
+		FreeLookBeyondSeconds = 0.f;
+	}
+	// The head and neck take what the view's look does not.
+	// Eased, and never quicker than a head is turned: gone round to the other side it turns across, not in a frame.
+	const float MostStep = FMath::Max(FreeLookMaxDegreesPerSecond, 1.f) * DeltaTime;
+	const auto Follow = [&](float Now, float Want)
+	{
+		return Now + FMath::Clamp(AedirDtInterp(Now, Want, DeltaTime, FreeLookTurnSpeed) - Now, -MostStep, MostStep);
+	};
+	FreeLookYaw = Follow(FreeLookYaw, bFreeLook ? WantYaw - LookYaw : 0.f);
+	FreeLookPitch = Follow(FreeLookPitch, bFreeLook ? WantPitch - LookPitch : 0.f);
+	// The eyes go on from the head towards the camera, a little further than usual while the head strains at its limit,
+	// and come back to the front with the head.
+	FreeLookEyeReach = FreeLookEyeOvershootDegrees * Strain * (1.f - Back);
+	const float HeadYaw = LookYaw + FreeLookYaw;
+	const float HeadPitch = LookPitch + FreeLookPitch;
+	const float EyeSide = FMath::Clamp(FRotator::NormalizeAxis(FreeLookCamera.X - HeadYaw), -(EyeMaxSideDegrees + FreeLookEyeReach), EyeMaxSideDegrees + FreeLookEyeReach) * (1.f - Back);
+	const float EyeRise = FMath::Clamp(FreeLookCamera.Y - HeadPitch, -EyeMaxDownDegrees, EyeMaxUpDegrees) * (1.f - Back);
+	FreeLookEyes = FVector2D(HeadYaw + EyeSide, HeadPitch + EyeRise);
+}
+
+void UAedirGaitComponent::LogMotion() const
+{
+	static IConsoleVariable* MotionLog = IConsoleManager::Get().RegisterConsoleVariable(TEXT("aedir.MotionLog"), 0, TEXT("Log the feet apart, the turn of the hips, chest and head, the hips' height, the lean and the hands every frame (1 the player, 2 everybody)."));
+	const int32 Who = MotionLog ? MotionLog->GetInt() : 0;
+	const USkeletalMesh* Model = BodyMesh ? BodyMesh->GetSkeletalMeshAsset() : nullptr;
+	if (Who == 0 || !CreatureOwner || !Model || (Who == 1 && !CreatureOwner->IsPlayerControlled()))
+	{
+		return;
+	}
+	const FTransform Body = CreatureOwner->GetActorTransform();
+	const FReferenceSkeleton& Ref = Model->GetRefSkeleton();
+	const FQuat MeshRest = BodyMesh->GetRelativeRotation().Quaternion();
+	// How far a bone is turned about the body's up from where it stands in the rest pose.
+	const auto Turn = [&](const TCHAR* Name)
+	{
+		const int32 Index = Ref.FindBoneIndex(Name);
+		if (Index == INDEX_NONE)
+		{
+			return 0.f;
+		}
+		const FQuat Rest = MeshRest * FAnimationRuntime::GetComponentSpaceTransformRefPose(Ref, Index).GetRotation();
+		const FQuat Now = Body.GetRotation().Inverse() * BodyMesh->GetBoneQuaternion(Name);
+		const FVector Ahead = (Now * Rest.Inverse()).RotateVector(FVector::ForwardVector);
+		return FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(Ahead.Y), static_cast<float>(Ahead.X)));
+	};
+	const auto Local = [&](const TCHAR* Name) { return Body.InverseTransformPositionNoScale(BodyMesh->GetBoneLocation(Name)); };
+	const FVector FootL = Local(TEXT("foot_l"));
+	const FVector FootR = Local(TEXT("foot_r"));
+	const FVector Hips = Local(TEXT("pelvis"));
+	const FVector Neck = Local(TEXT("neck_01"));
+	const FVector HandL = Local(TEXT("hand_l"));
+	const FVector HandR = Local(TEXT("hand_r"));
+	const float Lean = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(Neck.X - Hips.X), static_cast<float>(Neck.Z - Hips.Z)));
+	// Where the face really looks about the body (yaw, pitch), and the eyes as the face's rig turns them in it.
+	FVector2D Face = FVector2D::ZeroVector;
+	FVector2D EyeWay = FVector2D::ZeroVector;
+	FVector FaceAhead;
+	FVector FaceUp;
+	FVector FaceLeft;
+	if (HeadFaceAxes(FaceAhead, FaceUp, FaceLeft))
+	{
+		const FVector In = Body.InverseTransformVectorNoScale(FaceAhead);
+		Face = FVector2D(FMath::RadiansToDegrees(FMath::Atan2(In.Z, In.Size2D())), FMath::RadiansToDegrees(FMath::Atan2(In.Y, In.X)));
+		const FVector EyeLine = (GaitState.EyeTargetWorld - BodyMesh->GetBoneLocation(TEXT("head"))).GetSafeNormal();
+		const float Side = FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(EyeLine, FaceLeft), FVector::DotProduct(EyeLine, FaceAhead)));
+		const float Rise = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(EyeLine, FaceUp), -1.0, 1.0)));
+		const bool bBeyond = FMath::Abs(Side) > GaitState.EyeMaxSideDegrees * 1.5f || Rise > GaitState.EyeMaxUpDegrees * 1.5f || -Rise > GaitState.EyeMaxDownDegrees * 1.5f;
+		const float Shown = bBeyond ? 0.f : GaitState.EyeTargetAlpha;
+		EyeWay = FVector2D(Face.X + FMath::Clamp(Rise, -GaitState.EyeMaxDownDegrees, GaitState.EyeMaxUpDegrees) * Shown, Face.Y - FMath::Clamp(Side, -GaitState.EyeMaxSideDegrees, GaitState.EyeMaxSideDegrees) * Shown);
+	}
+	const UWorld* World = GetWorld();
+	UE_LOG(LogAedir, Log, TEXT("[Motion] %s t %.3f speed %.0f run %.2f phase %.3f | feet along %.1f across %.1f L %.1f %.1f R %.1f %.1f | yaw hips %.1f chest %.1f head %.1f | hipsZ %.1f lean %.1f | hands ahead L %.1f R %.1f | stance %.2f fists %.2f | body yaw %.1f look off %.1f | free %d camera %.1f %.1f head faces %.1f %.1f eyes %.1f %.1f beyond %.2f | from hips L %.1f R %.1f | planned L %.1f R %.1f"),
+		*GetNameSafe(CreatureOwner), World ? World->GetTimeSeconds() : 0.0, CreatureOwner->GetVelocity().Size2D(), RunBlend, Phase,
+		FootL.X - FootR.X, FMath::Abs(FootL.Y - FootR.Y), FootL.X, FootL.Y, FootR.X, FootR.Y,
+		Turn(TEXT("pelvis")), Turn(TEXT("spine_05")), Turn(TEXT("head")), Hips.Z, Lean, HandL.X - Hips.X, HandR.X - Hips.X, GaitState.StanceAlpha, FistStanceAlpha, Body.Rotator().Yaw, MovementComponent ? MovementComponent->GetYawDeltaToControl() : 0.f,
+		bFreeLook ? 1 : 0, FreeLookCamera.X, FreeLookCamera.Y, Face.Y, Face.X, EyeWay.Y, EyeWay.X, FreeLookBeyondSeconds, FootL.X - Hips.X, FootR.X - Hips.X, Body.InverseTransformPositionNoScale(GaitState.LeftFootWorld).X, Body.InverseTransformPositionNoScale(GaitState.RightFootWorld).X);
+}
+
+void UAedirGaitComponent::CheckTrailingFeet(float DeltaTime, bool bMoving, const FVector& MoveDirection)
+{
+	// The feet as the body has them, against its hips: one left past TrailCheckBehindCm for longer than TrailCheckSeconds while
+	// moving is a fault, counted once each time.
+	static IConsoleVariable* TrailCheck = IConsoleManager::Get().RegisterConsoleVariable(TEXT("aedir.TrailCheck"), 0, TEXT("Log each trailing-foot fault: a foot left far behind the hips for too long while moving (1)."));
+	const USkeletalMeshComponent* Skin = CreatureOwner ? CreatureOwner->GetMesh() : nullptr;
+	if (!Skin || Skin->GetBoneIndex(LeftFootBoneName) == INDEX_NONE || Skin->GetBoneIndex(RightFootBoneName) == INDEX_NONE)
+	{
+		return;
+	}
+	const FVector Hips = Skin->GetBoneLocation(PelvisBoneName);
+	const float Limit = TrailCheckBehindCm * static_cast<float>(CreatureOwner->GetActorScale3D().X);
+	for (int32 Foot = 0; Foot < 2; ++Foot)
+	{
+		const float Behind = static_cast<float>(FVector::DotProduct(Hips - Skin->GetBoneLocation(Foot == 0 ? LeftFootBoneName : RightFootBoneName), MoveDirection));
+		const bool bCounts = bMoving && Behind > Limit && !(BalanceComponent && (BalanceComponent->IsRagdoll() || BalanceComponent->IsGettingUp()));
+		const float Was = TrailSeconds[Foot];
+		TrailSeconds[Foot] = bCounts ? TrailSeconds[Foot] + DeltaTime : 0.f;
+		if (Was < TrailCheckSeconds && TrailSeconds[Foot] >= TrailCheckSeconds)
+		{
+			++TrailFaults;
+			UE_CLOG(TrailCheck && TrailCheck->GetInt() != 0, LogAedir, Log, TEXT("[TrailCheck] %s: the %s foot has been %.0f cm behind the hips for %.2f s at %.0f cm/s (fault %d)."),
+				*GetNameSafe(CreatureOwner), Foot == 0 ? TEXT("left") : TEXT("right"), Behind, TrailSeconds[Foot], CreatureOwner->GetVelocity().Size2D(), TrailFaults);
+		}
+	}
 }
 
 void UAedirGaitComponent::LogLegs()
@@ -2380,6 +3522,7 @@ void UAedirGaitComponent::ResolveArmReach(EAedirHand Hand, const UAedirCombatCom
 	{
 		Blend.Apply(ClutchOnArc, Way);
 	}
+	HandJobNow[ClutchSlot] = FMath::Clamp(FMath::Max3(FMath::Max(Way, ReachAlpha), FMath::Max(SwingAlpha, PullAlpha), ProtectiveAlpha), 0.f, 1.f);
 
 	// Tipping over past the feet while still on them, an arm that is free swings out against the way the body goes, the
 	// further over the more, to help the steps catch it; once falling the protective reflex below takes the arm instead.
@@ -2575,7 +3718,7 @@ void UAedirGaitComponent::UpdateFace(float DeltaTime, bool bHoisted)
 	const float Want[4] = { bOut ? 0.f : Pain, bOut ? 0.f : Effort, bOut ? 0.f : Fight, bOut ? 1.f : 0.f };
 	for (int32 Part = 0; Part < 4; ++Part)
 	{
-		FaceLevels[Part] = FMath::FInterpTo(FaceLevels[Part], Want[Part], DeltaTime, FaceInterpSpeed);
+		FaceLevels[Part] = AedirDtInterp(FaceLevels[Part], Want[Part], DeltaTime, FaceInterpSpeed);
 	}
 	GaitState.FacePain = FaceLevels[0];
 	GaitState.FaceEffort = FaceLevels[1];
@@ -2587,7 +3730,7 @@ void UAedirGaitComponent::UpdateFace(float DeltaTime, bool bHoisted)
 	if (NextBlinkIn <= 0.f && !bOut)
 	{
 		BlinkLeft = BlinkSeconds;
-		NextBlinkIn = FMath::FRandRange(BlinkIntervalMinSeconds, FMath::Max(BlinkIntervalMinSeconds, BlinkIntervalMaxSeconds));
+		NextBlinkIn = LookChance.FRandRange(BlinkIntervalMinSeconds, FMath::Max(BlinkIntervalMinSeconds, BlinkIntervalMaxSeconds));
 	}
 	BlinkLeft = FMath::Max(0.f, BlinkLeft - DeltaTime);
 	GaitState.FaceBlink = BlinkSeconds > KINDA_SMALL_NUMBER ? FMath::Sin(UE_PI * FMath::Clamp(1.f - BlinkLeft / BlinkSeconds, 0.f, 1.f)) * (BlinkLeft > 0.f ? 1.f : 0.f) : 0.f;
@@ -2616,24 +3759,29 @@ void UAedirGaitComponent::UpdateFace(float DeltaTime, bool bHoisted)
 	}
 	else if (World->GetTimeSeconds() >= NextEyeSearch)
 	{
-		NextEyeSearch = World->GetTimeSeconds() + EyeSearchSeconds;
+		// A little off the beat each time, so a crowd does not all look about on the same frame.
+		NextEyeSearch = World->GetTimeSeconds() + EyeSearchSeconds * LookChance.FRandRange(0.8f, 1.2f);
 		EyeActor = nullptr;
 		if (!bOut)
 		{
-			TArray<FOverlapResult> Hits;
-			FCollisionObjectQueryParams Types;
-			Types.AddObjectTypesToQuery(ECC_Pawn);
-			Types.AddObjectTypesToQuery(ECC_PhysicsBody);
-			Types.AddObjectTypesToQuery(ECC_WorldDynamic);
-			FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirEyes), false, CreatureOwner);
-			World->OverlapMultiByObjectType(Hits, Eyes, FQuat::Identity, Types, FCollisionShape::MakeSphere(EyeSearchRadiusCm), Params);
-			float Best = Cone;
-			for (const FOverlapResult& Hit : Hits)
+			const double CostStart = FPlatformTime::Seconds();
+			ON_SCOPE_EXIT
 			{
-				const AActor* Other = Hit.GetActor();
-				if (!Other || Other == CreatureOwner || Other->IsAttachedTo(CreatureOwner) || Other->GetOwner() == CreatureOwner)
+				const double Spent = FPlatformTime::Seconds() - CostStart;
+				GAedirGaitCost.EyeSeconds += Spent;
+				GAedirGaitCost.WorstEyeSeconds = FMath::Max(GAedirGaitCost.WorstEyeSeconds, Spent);
+				++GAedirGaitCost.EyeSearches;
+			};
+			// Creatures and items come from their lists, not a physics overlap: an overlap went through every limb body of
+			// every creature near (about 1 ms in a crowd). Other moving things are still found by an overlap of their own kind.
+			float Best = Cone;
+			const float RadiusSquared = FMath::Square(EyeSearchRadiusCm);
+			const auto Consider = [&](const AActor* Other)
+			{
+				if (!Other || Other == CreatureOwner || Other->IsAttachedTo(CreatureOwner) || Other->GetOwner() == CreatureOwner
+					|| FVector::DistSquared(Other->GetActorLocation(), Eyes) > RadiusSquared)
 				{
-					continue;
+					return;
 				}
 				const float Dot = static_cast<float>(FVector::DotProduct((PlaceOf(Other) - Eyes).GetSafeNormal(), Aim));
 				if (Dot > Best)
@@ -2641,22 +3789,56 @@ void UAedirGaitComponent::UpdateFace(float DeltaTime, bool bHoisted)
 					Best = Dot;
 					EyeActor = const_cast<AActor*>(Other);
 				}
+			};
+			// Dev A/B (aedir.EyesByOverlap 1): the old search, one overlap over creatures' bodies and items as well.
+			static const IConsoleVariable* ByOverlap = IConsoleManager::Get().RegisterConsoleVariable(TEXT("aedir.EyesByOverlap"), 0, TEXT("Dev: the eyes find what to look at with one physics overlap of everything near, as before (1)."));
+			const bool bOldSearch = ByOverlap && ByOverlap->GetInt() != 0;
+			if (!bOldSearch)
+			{
+				for (TActorIterator<AAedirCreature> It(World); It; ++It)
+				{
+					Consider(*It);
+				}
+				for (TActorIterator<AAedirItemActor> It(World); It; ++It)
+				{
+					Consider(*It);
+				}
+			}
+			TArray<FOverlapResult> Hits;
+			FCollisionObjectQueryParams Types;
+			Types.AddObjectTypesToQuery(ECC_WorldDynamic);
+			if (bOldSearch)
+			{
+				Types.AddObjectTypesToQuery(ECC_Pawn);
+				Types.AddObjectTypesToQuery(ECC_PhysicsBody);
+			}
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirEyes), false, CreatureOwner);
+			World->OverlapMultiByObjectType(Hits, Eyes, FQuat::Identity, Types, FCollisionShape::MakeSphere(EyeSearchRadiusCm), Params);
+			for (const FOverlapResult& Hit : Hits)
+			{
+				const AActor* Other = Hit.GetActor();
+				if (Other && (bOldSearch || (!Other->IsA<AAedirCreature>() && !Other->IsA<AAedirItemActor>())))
+				{
+					Consider(Other);
+				}
 			}
 		}
 	}
 	const AActor* Seen = EyeActor.Get();
 	// The player's eyes settle on the item they target or reach for.
 	const bool bOnItem = bItemGlanceOn && ItemGlanceAlpha > 0.05f;
-	const FVector Point = bAttentionOn ? AttentionPoint : bOnItem ? ItemGlancePoint : Seen ? PlaceOf(Seen) : Eyes + Aim * 1000.f;
-	EyePoint = EyeAlphaNow <= KINDA_SMALL_NUMBER ? Point : FMath::VInterpTo(EyePoint, Point, DeltaTime, 18.f);
-	EyeAlphaNow = FMath::FInterpTo(EyeAlphaNow, bOut ? 0.f : 1.f, DeltaTime, 8.f);
+	// Looking about freely, the eyes go the way the free look has them.
+	const FVector FreeAim = FRotator(FreeLookEyes.Y, CreatureOwner->GetActorRotation().Yaw + FreeLookEyes.X, 0.f).Vector();
+	const FVector Point = bFreeLook ? Eyes + FreeAim * 1000.f : bAttentionOn ? AttentionPoint : bOnItem ? ItemGlancePoint : Seen ? PlaceOf(Seen) : Eyes + Aim * 1000.f;
+	EyePoint = EyeAlphaNow <= KINDA_SMALL_NUMBER ? Point : AedirDtInterpV(EyePoint, Point, DeltaTime, 18.f);
+	EyeAlphaNow = AedirDtInterp(EyeAlphaNow, bOut ? 0.f : 1.f, DeltaTime, 8.f);
 	GaitState.EyeTargetWorld = EyePoint;
 	GaitState.EyeDirInHead = Body->GetBoneQuaternion(TEXT("head")).UnrotateVector((EyePoint - Eyes).GetSafeNormal());
 	GaitState.EyeTargetAlpha = EyeAlphaNow;
-	GaitState.EyeMaxSideDegrees = EyeMaxSideDegrees;
+	GaitState.EyeMaxSideDegrees = EyeMaxSideDegrees + FreeLookEyeReach;
 	GaitState.EyeMaxUpDegrees = EyeMaxUpDegrees;
 	GaitState.EyeMaxDownDegrees = EyeMaxDownDegrees;
-	GaitState.EyeFullDegrees = EyeFullDegrees;
+	GaitState.EyeFullDegrees = FMath::Max(EyeFullDegrees, EyeMaxSideDegrees + FreeLookEyeReach);
 }
 
 FTransform UAedirGaitComponent::ChestFrame() const
@@ -2687,6 +3869,17 @@ FVector UAedirGaitComponent::ClutchLineFrom(const FVector& Shoulder, const FVect
 	return FVector::VectorPlaneProject(Line, OutwardWorld).GetSafeNormal();
 }
 
+float UAedirGaitComponent::ClutchFarShareOf(int32 Slot, const FVector& OutwardWorld, const FTransform& ActorTransform) const
+{
+	const FVector Level = FVector::VectorPlaneProject(OutwardWorld, ActorTransform.GetUnitAxis(EAxis::Z)).GetSafeNormal();
+	return FMath::Clamp(static_cast<float>(FVector::DotProduct(Level, ActorTransform.GetUnitAxis(EAxis::Y))) * (Slot == 0 ? 1.f : -1.f), 0.f, 1.f);
+}
+
+bool UAedirGaitComponent::TakesBothHands(FName Bone, float HipCm, const TArray<FName>& Bones, float GroinCm)
+{
+	return Bones.Contains(Bone) && (Bone.ToString().StartsWith(TEXT("neck")) || HipCm > GroinCm);
+}
+
 void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatComponent* Combat, const UAedirInteractionComponent* Interaction, const FTransform& ActorTransform)
 {
 	// Everything here is in the chest's frame, whether the body stands, bends or lies.
@@ -2700,9 +3893,42 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 	FVector PlaceNow[2] = { ClutchPlace[0], ClutchPlace[1] };
 	FVector OutNow[2] = { ClutchOutward[0], ClutchOutward[1] };
 	bool bFlinchHand[2] = { false, false };
+	// The hands pressed to a mortal wound: a surrender does not raise them off it.
+	bool bMortalHand[2] = { false, false };
+	// Holding a mortal wound lying, a hand goes in between the body and the ground to it further round.
+	bool bMortalHold = false;
+	PressWoundId[0] = PressWoundId[1] = INDEX_NONE;
 	const UAedirStatsComponent* SenseStats = CreatureOwner ? CreatureOwner->Stats.Get() : nullptr;
 	const bool bDown = !Body || !World || (SenseStats && (SenseStats->IsDead() || SenseStats->IsDying() || SenseStats->IsKnockedOut()));
 	const bool bLying = BalanceComponent && BalanceComponent->IsRagdoll();
+	// Only a grave wound is held: the same ones the body bends over.
+	const auto Grave = [&](const FAedirWound& Wound)
+	{
+		return WoundComponent && WoundComponent->IsGraveWound(Wound);
+	};
+	// And only once the shock of it has passed.
+	const auto Felt = [&](const FAedirWound& Wound)
+	{
+		const double* At = WoundFeltAt.Find(Wound.Id);
+		return !World || (At && World->GetTimeSeconds() >= *At);
+	};
+	if (WoundComponent && World)
+	{
+		for (const FAedirWound& Wound : WoundComponent->ActiveWounds)
+		{
+			if (!WoundFeltAt.Contains(Wound.Id))
+			{
+				WoundFeltAt.Add(Wound.Id, World->GetTimeSeconds() + FMath::FRandRange(FMath::Min(ClutchAfterSecondsMinMax.X, ClutchAfterSecondsMinMax.Y), ClutchAfterSecondsMinMax.Y));
+			}
+		}
+		for (auto It = WoundFeltAt.CreateIterator(); It; ++It)
+		{
+			if (!WoundComponent->ActiveWounds.ContainsByPredicate([Id = It.Key()](const FAedirWound& Wound) { return Wound.Id == Id; }))
+			{
+				It.RemoveCurrent();
+			}
+		}
+	}
 
 	const auto Free = [&](int32 Slot)
 	{
@@ -2719,12 +3945,18 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 	};
 	// Whether a wrist can go there at all: in reach of its arm, not behind the shoulders, not far past the other one. One
 	// just out of reach is brought in to what the arm can do.
-	const auto Reach = [&](int32 Slot, FVector& InOutWrist)
+	const auto Reach = [&](int32 Slot, FVector& InOutWrist, float FarShare)
 	{
 		const float Scale = static_cast<float>(ActorTransform.GetScale3D().X);
 		const TCHAR* Suffix = Slot == 0 ? TEXT("_l") : TEXT("_r");
-		const FVector Shoulder = Body->GetBoneLocation(FName(FString(TEXT("upperarm")) + Suffix));
+		// Reaching across, the shoulder comes forward with the shoulder blade drawn round and the chest turned: as far as it
+		// has still to come.
+		const FVector ShoulderNow = Body->GetBoneLocation(FName(FString(TEXT("upperarm")) + Suffix));
 		const FVector OtherShoulder = Body->GetBoneLocation(Slot == 0 ? TEXT("upperarm_r") : TEXT("upperarm_l"));
+		const double CollarCm = FVector::Dist(Body->GetBoneLocation(FName(FString(TEXT("clavicle")) + Suffix)), ShoulderNow);
+		const double ShoulderForwardCm = CollarCm * FMath::Sin(FMath::DegreesToRadians(ClutchShoulderForwardDegrees))
+			+ FVector::Dist(ShoulderNow, OtherShoulder) * 0.5 * FMath::Sin(FMath::DegreesToRadians(ClutchTrunkTurnDegrees));
+		const FVector Shoulder = ShoulderNow + ActorTransform.GetUnitAxis(EAxis::X) * (ShoulderForwardCm * FMath::Max(FarShare - ClutchFarShare[Slot], 0.f));
 		const FVector Elbow = Body->GetBoneLocation(FName(FString(TEXT("lowerarm")) + Suffix));
 		const float Arm = static_cast<float>(FVector::Dist(Shoulder, Elbow) + FVector::Dist(Elbow, Body->GetBoneLocation(FName(FString(TEXT("hand")) + Suffix)))) * ClutchReachShare;
 		const FVector To = InOutWrist - Shoulder;
@@ -2767,7 +3999,7 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			const FVector SideOut = ActorTransform.TransformVectorNoScale(FVector(0.f, Slot == 0 ? -1.f : 1.f, 0.f));
 			OutOutward = ((At - BoneAt).GetSafeNormal() + SideOut).GetSafeNormal();
 			OutWrist = WristAt(Slot, OutPlace, OutOutward);
-			return Reach(Slot, OutWrist);
+			return Reach(Slot, OutWrist, 0.f);
 		}
 		// The line the part runs along, and the place's way out from it.
 		FVector From = Body->GetBoneLocation(TEXT("pelvis"));
@@ -2806,19 +4038,72 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			return false;
 		}
 		Angle = FMath::Clamp(Angle, -ClutchRoundHoldDegrees, ClutchRoundHoldDegrees);
+		// Round the other side of the trunk from this hand (the right side is that of a positive angle).
+		if (!bArm && Part == EAedirClutchPart::Trunk && Angle * (Slot == 0 ? 1.f : -1.f) > ClutchFarRoundHoldDegrees)
+		{
+			Angle = ClutchFarRoundHoldDegrees * (Slot == 0 ? 1.f : -1.f);
+		}
 		OutOutward = (Front * FMath::Cos(FMath::DegreesToRadians(Angle)) + Beside * FMath::Sin(FMath::DegreesToRadians(Angle))).GetSafeNormal();
 		// Lying on the place, no hand gets in under the body to it.
-		if (bLying && OutOutward.Z < -ClutchUnderShare)
+		if (bLying && OutOutward.Z < -(bMortalHold ? MortalUnderShare : ClutchUnderShare))
 		{
+			static const IConsoleVariable* UnderLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+			UE_CLOG(UnderLog && UnderLog->GetInt() > 1, LogAedir, Log, TEXT("[ClutchPick] %s lies on the place on %s: no hand gets under it"), *GetNameSafe(CreatureOwner), *Bone.ToString());
 			return false;
 		}
 		OutPlace = On + OutOutward * Radial.Size();
 		OutWrist = WristAt(Slot, OutPlace, OutOutward);
-		return Reach(Slot, OutWrist);
+		const FVector Meant = OutWrist;
+		if (!Reach(Slot, OutWrist, ClutchFarShareOf(Slot, OutOutward, ActorTransform)))
+		{
+			static const IConsoleVariable* ReachLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+			UE_CLOG(ReachLog && ReachLog->GetInt() > 1, LogAedir, Log, TEXT("[ClutchPick] %s the %s hand cannot reach %s: the wrist would be %s from the shoulders' middle in the chest's frame"), *GetNameSafe(CreatureOwner), Slot == 0 ? TEXT("left") : TEXT("right"), *Bone.ToString(),
+				*ActorTransform.InverseTransformVectorNoScale(Meant - (Body->GetBoneLocation(TEXT("upperarm_l")) + Body->GetBoneLocation(TEXT("upperarm_r"))) * 0.5).ToCompactString());
+			return false;
+		}
+		if (Part != EAedirClutchPart::Trunk && Part != EAedirClutchPart::Thigh)
+		{
+			return true;
+		}
+		// The trunk and the thighs: only where the hand lands on the place, and without folding the elbow up tight to get
+		// there (as a hand on its own side does far up the flank, its elbow thrown back and out).
+		const TCHAR* ArmSide = Slot == 0 ? TEXT("_l") : TEXT("_r");
+		const FVector Shoulder = Body->GetBoneLocation(FName(FString(TEXT("upperarm")) + ArmSide));
+		const FVector ElbowNow = Body->GetBoneLocation(FName(FString(TEXT("lowerarm")) + ArmSide));
+		const double UpperCm = FVector::Dist(Shoulder, ElbowNow);
+		const double ForeCm = FVector::Dist(ElbowNow, Body->GetBoneLocation(FName(FString(TEXT("hand")) + ArmSide)));
+		const double ToWrist = FVector::Dist(Shoulder, OutWrist);
+		const double Inner = FMath::Acos(FMath::Clamp((UpperCm * UpperCm + ForeCm * ForeCm - ToWrist * ToWrist) / FMath::Max(2.0 * UpperCm * ForeCm, 1.0), -1.0, 1.0));
+		const float Fold = 180.f - FMath::RadiansToDegrees(static_cast<float>(Inner));
+		const float Moved = static_cast<float>(FVector::Dist(Meant, OutWrist)) / Scale;
+		const FVector Level = FVector::VectorPlaneProject(OutOutward, Up).GetSafeNormal();
+		const float Facing = static_cast<float>(FVector::DotProduct(Level, ActorTransform.GetUnitAxis(EAxis::Y))) * (Slot == 0 ? 1.f : -1.f);
+		const float OffCut = static_cast<float>(FVector::Dist(OutPlace, At)) / Scale;
+		const bool bStraightAcross = Facing >= 0.5f && Fold < ClutchFarElbowFoldMinDegrees;
+		const bool bComfortable = Moved <= ClutchLandMaxCm && Fold <= ClutchElbowFoldMaxDegrees && Facing <= ClutchFarSideMost && OffCut <= ClutchHeldOffCutMaxCm && !bStraightAcross;
+		static const IConsoleVariable* PickLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.HitLog"));
+		UE_CLOG(PickLog && PickLog->GetInt() > 1, LogAedir, Log, TEXT("[ClutchPick] %s the %s hand to %s: the wrist brought in %.0f cm, the elbow folded %.0f deg, the place turned to the far side %.2f, held %.0f cm off the cut: %s"), *GetNameSafe(CreatureOwner), Slot == 0 ? TEXT("left") : TEXT("right"),
+			*Bone.ToString(), Moved, Fold, Facing, OffCut, bComfortable ? TEXT("it can") : TEXT("it cannot"));
+		return bComfortable;
 	};
 	// The hand for a place on a bone: the head by its own side, the neck, a shoulder and the middle of the trunk by the other
 	// side, a side of the trunk and a thigh by their own side. When that one is busy the other one may go, except to a
 	// shoulder, which the hand on its own side cannot reach.
+	// A hand never holds its own arm: the shoulder, the upper arm and the armpit, the forearm and the hand are that arm's own,
+	// and so is any place within ClutchOwnShoulderCm of its shoulder. Sent there it could not get onto the place, and the arm
+	// fought the pose to and fro without end.
+	const auto OwnLimbOf = [&](int32 Slot, FName Bone, const FVector& PointWorld)
+	{
+		int32 LimbSide = 0;
+		const EAedirClutchPart LimbPart = AedirClutchPartOf(Bone, LimbSide);
+		const int32 HandSide = Slot == 0 ? -1 : 1;
+		if ((LimbPart == EAedirClutchPart::Shoulder || LimbPart == EAedirClutchPart::Arm) && LimbSide == HandSide)
+		{
+			return true;
+		}
+		const float Scale = static_cast<float>(ActorTransform.GetScale3D().X);
+		return FVector::Dist(Body->GetBoneLocation(Slot == 0 ? TEXT("upperarm_l") : TEXT("upperarm_r")), PointWorld) < ClutchOwnShoulderCm * Scale;
+	};
 	const auto PickHand = [&](FName Bone, const FVector& PointWorld, TFunctionRef<bool(int32)> Idle, TFunctionRef<bool(int32)> Takeable) -> int32
 	{
 		int32 PartSide = 0;
@@ -2844,15 +4129,14 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			bOwnSide = FMath::RadiansToDegrees(FMath::Atan2(FMath::Abs(Round.Y), Round.X)) > ClutchFlankDegrees;
 		}
 		const int32 First = bOwnSide ? (Side < 0 ? 0 : 1) : (Side < 0 ? 1 : 0);
-		// A shoulder or an arm is never held by its own hand.
-		const bool bOwnLimb = Part == EAedirClutchPart::Shoulder || Part == EAedirClutchPart::Arm;
+		// A shoulder or an arm is never held by its own hand, nor a place by the hand's own shoulder.
 		const auto Can = [&](int32 Slot)
 		{
 			FVector Place, Way, Wrist;
-			return Free(Slot) && HoldOf(Slot, Bone, PointWorld, Place, Way, Wrist);
+			return !OwnLimbOf(Slot, Bone, PointWorld) && Free(Slot) && HoldOf(Slot, Bone, PointWorld, Place, Way, Wrist);
 		};
 		const bool bFirstMay = Can(First);
-		const bool bOtherMay = !bOwnLimb && Can(1 - First);
+		const bool bOtherMay = Can(1 - First);
 		// A hand with nothing to do first, the right one before the other; only then one taken from a place less bad.
 		if (bFirstMay && Idle(First))
 		{
@@ -2869,6 +4153,24 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 		return bOtherMay && Takeable(1 - First) ? 1 - First : INDEX_NONE;
 	};
 	const auto Always = [](int32) { return true; };
+	// How far a place is from the nearer hip joint, and which leg it is on (-1 the left, 1 the right, 0 neither): the thigh, or
+	// the groin above it. One hand holds a leg, however many places on it hurt.
+	const auto HipCmOf = [&](const FVector& PointWorld)
+	{
+		return static_cast<float>(FMath::Min(FVector::Dist(PointWorld, Body->GetBoneLocation(TEXT("thigh_l"))), FVector::Dist(PointWorld, Body->GetBoneLocation(TEXT("thigh_r"))))
+			/ FMath::Max(ActorTransform.GetScale3D().X, 0.01));
+	};
+	const auto LegOf = [&](FName Bone, const FVector& PointWorld)
+	{
+		int32 PartSide = 0;
+		const EAedirClutchPart Part = AedirClutchPartOf(Bone, PartSide);
+		if (Part == EAedirClutchPart::Thigh)
+		{
+			return PartSide;
+		}
+		const bool bGroin = Part == EAedirClutchPart::Trunk && BothHandsBones.Contains(Bone) && !TakesBothHands(Bone, HipCmOf(PointWorld), BothHandsBones, BothHandsGroinCm);
+		return !bGroin ? 0 : FVector::DistSquared(PointWorld, Body->GetBoneLocation(TEXT("thigh_l"))) < FVector::DistSquared(PointWorld, Body->GetBoneLocation(TEXT("thigh_r"))) ? -1 : 1;
+	};
 	// A hand's flinch set, or ended (0), in the fight and the fists alike: the hand is out of them exactly while it holds.
 	const auto SetFlinch = [&](int32 Slot, float Seconds)
 	{
@@ -2945,8 +4247,9 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				}
 				else if (Blow.Push >= ClutchBlowMinPush && Struck != EAedirClutchPart::None && Struck != EAedirClutchPart::Arm && Body->GetBoneIndex(Blow.Bone) != INDEX_NONE)
 				{
-					NewHurts.Add({ Blow.Bone, Blow.Local, FMath::Clamp((Blow.Push - ClutchBlowMinPush) / FMath::Max(ClutchBlowFullPush - ClutchBlowMinPush, 1.f), 0.f, 1.f) });
-					FacePainFlash = FMath::Max(FacePainFlash, FMath::Lerp(FacePainHurtMin, 1.f, NewHurts.Last().Severity));
+					// It shows on the face; no hand goes to it unless it opened a wound that bleeds (below).
+					const float Hard = FMath::Clamp((Blow.Push - ClutchBlowMinPush) / FMath::Max(ClutchBlowFullPush - ClutchBlowMinPush, 1.f), 0.f, 1.f);
+					FacePainFlash = FMath::Max(FacePainFlash, FMath::Lerp(FacePainHurtMin, 1.f, Hard));
 				}
 				static const IConsoleVariable* PainLeanLog = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.PainLeanLog"));
 				if (PainLeanLog && PainLeanLog->GetInt() != 0)
@@ -2961,10 +4264,15 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 		{
 			for (const FAedirWound& Wound : WoundComponent->ActiveWounds)
 			{
+				// A new grave one is taken up once it is felt.
+				if (bFlinchWoundsKnown && Grave(Wound) && !Felt(Wound))
+				{
+					continue;
+				}
 				bool bAlreadySeen = false;
 				FlinchWoundsSeen.Add(Wound.Id, &bAlreadySeen);
 				int32 PartSide = 0;
-				if (bAlreadySeen || !bFlinchWoundsKnown || Wound.Type == EAedirWoundType::Bruise || Wound.GetSeverity() < ClutchFlinchWoundSeverity
+				if (bAlreadySeen || !bFlinchWoundsKnown || !Grave(Wound) || Wound.GetSeverity() < ClutchFlinchWoundSeverity
 					|| AedirClutchPartOf(Wound.Bone, PartSide) == EAedirClutchPart::None || Body->GetBoneIndex(Wound.Bone) == INDEX_NONE)
 				{
 					continue;
@@ -3034,10 +4342,25 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				SetFlinch(Slot, Held.Left);
 				continue;
 			}
+			// A leg one hand holds already stays that hand's: it goes over to the new place if that is the worse one.
+			const int32 HurtLeg = LegOf(Hurt.Bone, At);
+			int32 LegHand = INDEX_NONE;
+			for (int32 Hand = 0; Hand < 2 && HurtLeg != 0; ++Hand)
+			{
+				if (HandFlinch[Hand].Left > 0.f && Body->GetBoneIndex(HandFlinch[Hand].Bone) != INDEX_NONE
+					&& LegOf(HandFlinch[Hand].Bone, Body->GetBoneTransform(HandFlinch[Hand].Bone).TransformPosition(HandFlinch[Hand].Local)) == HurtLeg)
+				{
+					LegHand = Hand;
+				}
+			}
+			if (LegHand != INDEX_NONE && Hurt.Severity < HandFlinch[LegHand].Severity)
+			{
+				continue;
+			}
 			// Otherwise a hand with nothing to hold goes there; failing one, it takes over from a place less bad, or half over.
 			const auto Idle = [&](int32 Hand) { return HandFlinch[Hand].Left <= 0.f; };
 			const auto Takeable = [&](int32 Hand) { return HandFlinch[Hand].Left <= 0.f || Hurt.Severity >= HandFlinch[Hand].Severity || HandFlinch[Hand].Left < NewSeconds * 0.5f; };
-			Slot = PickHand(Hurt.Bone, At, Idle, Takeable);
+			Slot = LegHand != INDEX_NONE ? LegHand : PickHand(Hurt.Bone, At, Idle, Takeable);
 			if (Slot == INDEX_NONE)
 			{
 				continue;
@@ -3118,6 +4441,7 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			int32 WoundId = INDEX_NONE;
 			bool bKeptByFlinch = false;
 			FVector Point = FVector::ZeroVector;
+			FVector WoundAt = FVector::ZeroVector;
 			FVector Outward = FVector::ZeroVector;
 			FVector Wrist = FVector::ZeroVector;
 			// A wound on the skin is held where the hand can lie on it (Bone); a stump or a break from in front.
@@ -3130,19 +4454,18 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				FVector HoldPlace = At;
 				FVector HoldOut = Out;
 				FVector HoldWrist = Bone.IsNone() ? WristAt(Hand, At, Out) : FVector::ZeroVector;
-				if (Bone.IsNone() ? !Reach(Hand, HoldWrist) : !HoldOf(Hand, Bone, At, HoldPlace, HoldOut, HoldWrist))
+				if (Bone.IsNone() ? !Reach(Hand, HoldWrist, 0.f) : !HoldOf(Hand, Bone, At, HoldPlace, HoldOut, HoldWrist))
 				{
 					return;
 				}
 				Worst = Score;
 				Slot = Hand;
 				Point = HoldPlace;
+				WoundAt = At;
 				Outward = HoldOut;
 				Wrist = HoldWrist;
 				WoundId = Id;
 			};
-			const AGameStateBase* GameState = World->GetGameState();
-			const double Now = GameState ? GameState->GetServerWorldTimeSeconds() : World->GetTimeSeconds();
 			for (const FAedirWound& Wound : WoundComponent->ActiveWounds)
 			{
 				int32 PartSide = 0;
@@ -3154,7 +4477,7 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				// Nor one on an arm whose hand is in use.
 				if (Severity < ClutchWoundMinSeverity || (bOnHand && Severity < ClutchCradleLeastSeverity) || AedirClutchPartOf(Wound.Bone, PartSide) == EAedirClutchPart::None || Body->GetBoneIndex(Wound.Bone) == INDEX_NONE
 					|| IsUsedArmPart(Wound.Bone)
-					|| UAedirWoundComponent::ComputeBleedRate(Wound.Type, Severity, static_cast<float>(Now - Wound.StartServerTime)) <= 0.f)
+					|| !Grave(Wound) || !Felt(Wound))
 				{
 					continue;
 				}
@@ -3182,6 +4505,18 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 					bKeptByFlinch = true;
 					continue;
 				}
+				// Nor does it come to another place on a leg the first hand holds.
+				const int32 WoundLeg = LegOf(Wound.Bone, At);
+				bool bLegHeld = false;
+				for (int32 Hand = 0; Hand < 2 && WoundLeg != 0; ++Hand)
+				{
+					bLegHeld |= HandFlinch[Hand].Left > 0.f && Body->GetBoneIndex(HandFlinch[Hand].Bone) != INDEX_NONE
+						&& LegOf(HandFlinch[Hand].Bone, Body->GetBoneTransform(HandFlinch[Hand].Bone).TransformPosition(HandFlinch[Hand].Local)) == WoundLeg;
+				}
+				if (bLegHeld)
+				{
+					continue;
+				}
 				// The wound held already is held on by the same hand: in the middle of the belly or the chest the side it is on
 				// changes with every sway of a step, and the hands would take turns at it, letting go and holding again.
 				const bool bHeldOn = Wound.Id == HeldWoundId && HeldWoundSlot != INDEX_NONE && Free(HeldWoundSlot) && ClutchAlpha[HeldWoundSlot] > KINDA_SMALL_NUMBER;
@@ -3200,26 +4535,42 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 					const FName Part(FString::Printf(TEXT("%s%s"), Stump, bLeft ? TEXT("_l") : TEXT("_r")));
 					if (WoundComponent->IsSevered(Part) && Body->GetBoneIndex(Part) != INDEX_NONE)
 					{
-						Consider(1.2f, Other, Body->GetBoneLocation(Part), Ahead);
+						FVector StumpAt, StumpWay;
+						if (WoundComponent->GetStumpEnd(Part, StumpAt, StumpWay))
+						{
+							Consider(1.2f, Other, StumpAt, Ahead);
+						}
 					}
 				}
 				const FName Thigh = bLeft ? TEXT("thigh_l") : TEXT("thigh_r");
 				const FName Calf = bLeft ? TEXT("calf_l") : TEXT("calf_r");
 				if (WoundComponent->IsSevered(Calf) || WoundComponent->IsSevered(Thigh))
 				{
-					Consider(1.2f, Own, Body->GetBoneLocation(WoundComponent->IsSevered(Thigh) ? Thigh : Calf), Ahead);
+					FVector StumpAt, StumpWay;
+					if (WoundComponent->GetStumpEnd(WoundComponent->IsSevered(Thigh) ? Thigh : Calf, StumpAt, StumpWay))
+					{
+						Consider(1.2f, Own, StumpAt, Ahead);
+					}
 				}
 				// A broken bone is held where it broke: the middle of the upper arm, of the forearm, or the wrist; of the thigh, of the
-				// shin, or the ankle.
+				// shin, or the ankle. Only one with the skin open over it: a closed break does not bleed.
+				const auto OpenOn = [&](const TCHAR* const (&Parts)[3])
+				{
+					return WoundComponent->ActiveWounds.ContainsByPredicate([&](const FAedirWound& Wound)
+					{
+						const FString On = Wound.Bone.ToString();
+						return On.EndsWith(bLeft ? TEXT("_l") : TEXT("_r")) && (On.StartsWith(Parts[0]) || On.StartsWith(Parts[1]) || On.StartsWith(Parts[2])) && Grave(Wound) && Felt(Wound);
+					});
+				};
 				const int32 ArmBreak = WoundComponent->GetBreakLevel(bLeft ? EAedirLimb::LeftArm : EAedirLimb::RightArm);
-				if (ArmBreak > 0 && !WoundComponent->HasLostArm(bLeft) && !IsUsedArmPart(bLeft ? FName(TEXT("lowerarm_l")) : FName(TEXT("lowerarm_r"))))
+				if (ArmBreak > 0 && OpenOn({ TEXT("upperarm"), TEXT("lowerarm"), TEXT("hand") }) && !WoundComponent->HasLostArm(bLeft) && !IsUsedArmPart(bLeft ? FName(TEXT("lowerarm_l")) : FName(TEXT("lowerarm_r"))))
 				{
 					const FName From = ArmBreak == 3 ? FName(bLeft ? TEXT("upperarm_l") : TEXT("upperarm_r")) : ArmBreak == 2 ? FName(bLeft ? TEXT("lowerarm_l") : TEXT("lowerarm_r")) : FName(bLeft ? TEXT("hand_l") : TEXT("hand_r"));
 					const FName To = ArmBreak == 3 ? FName(bLeft ? TEXT("lowerarm_l") : TEXT("lowerarm_r")) : ArmBreak == 2 ? FName(bLeft ? TEXT("hand_l") : TEXT("hand_r")) : FName(bLeft ? TEXT("middle_01_l") : TEXT("middle_01_r"));
 					Consider(1.f, Other, FMath::Lerp(Body->GetBoneLocation(From), Body->GetBoneLocation(To), ArmBreak == 1 ? 0.3f : 0.5f), Ahead);
 				}
 				const int32 LegBreak = WoundComponent->GetBreakLevel(bLeft ? EAedirLimb::LeftLeg : EAedirLimb::RightLeg);
-				if (LegBreak >= 2)
+				if (LegBreak >= 2 && OpenOn({ TEXT("thigh"), TEXT("calf"), TEXT("foot") }))
 				{
 					Consider(1.f, Own, LegBreak == 3 ? FMath::Lerp(Body->GetBoneLocation(Thigh), Body->GetBoneLocation(Calf), 0.55f)
 						: FMath::Lerp(Body->GetBoneLocation(Calf), Body->GetBoneLocation(bLeft ? TEXT("foot_l") : TEXT("foot_r")), 0.4f), Ahead);
@@ -3266,10 +4617,13 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 					const FVector WantLine = ClutchLineFrom(Body->GetBoneLocation(Slot == 0 ? TEXT("upperarm_l") : TEXT("upperarm_r")), Point, Outward, Up);
 					const float FingersOff = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(FingersNow, WantLine), -1.f, 1.f)));
 					const float PalmFacing = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FMath::Abs(FVector::DotProduct(FVector::CrossProduct(FingersNow, AcrossNow), Outward)), 0.f, 1.f)));
-					UE_LOG(LogAedir, Log, TEXT("[Clutch] %s holds a wound with the %s hand: the wrist %.0f cm from where it should be, the wound %.0f cm from the wrist, alpha %.2f, the fingers %.0f deg off their way, the palm %.0f deg off the skin, the fingers' up %.2f | from the hips in the capsule's frame: wound %s, goal %s, wrist %s, pose target %s"),
-						*GetNameSafe(CreatureOwner), Slot == 0 ? TEXT("left") : TEXT("right"), FVector::Dist(Palm, Goal[Slot]), FVector::Dist(Palm, Point), ClutchAlpha[Slot], FingersOff, PalmFacing, FingersNow.Z,
+					UE_LOG(LogAedir, Log, TEXT("[Clutch] %s holds a wound with the %s hand: the wrist %.0f cm from where it should be, the wound %.0f cm from the wrist (the cut itself %.0f cm, %.0f cm from the palm's middle), alpha %.2f, the fingers %.0f deg off their way, the palm %.0f deg off the skin, the fingers' up %.2f | from the hips in the capsule's frame: wound %s, goal %s, wrist %s, pose target %s, posed wrist %s, elbow %s, posed elbow %s"),
+						*GetNameSafe(CreatureOwner), Slot == 0 ? TEXT("left") : TEXT("right"), FVector::Dist(Palm, Goal[Slot]), FVector::Dist(Palm, Point), FVector::Dist(Palm, WoundAt), FVector::Dist((Palm + Body->GetBoneLocation(FName(FString(TEXT("middle_01")) + HandSide))) * 0.5, WoundAt), ClutchAlpha[Slot], FingersOff, PalmFacing, FingersNow.Z,
 						*ActorTransform.InverseTransformVectorNoScale(Point - Hips).ToCompactString(), *ActorTransform.InverseTransformVectorNoScale(Goal[Slot] - Hips).ToCompactString(),
-						*ActorTransform.InverseTransformVectorNoScale(Palm - Hips).ToCompactString(), *ActorTransform.InverseTransformVectorNoScale(ClutchTarget[Slot] - Hips).ToCompactString());
+						*ActorTransform.InverseTransformVectorNoScale(Palm - Hips).ToCompactString(), *ActorTransform.InverseTransformVectorNoScale(ClutchTarget[Slot] - Hips).ToCompactString(),
+						*ActorTransform.InverseTransformVectorNoScale((CreatureOwner->FindComponentByClass<UAedirBodyControlComponent>() ? CreatureOwner->FindComponentByClass<UAedirBodyControlComponent>()->GetPoseLocation(Slot == 0 ? TEXT("hand_l") : TEXT("hand_r")) : Palm) - Hips).ToCompactString(),
+						*ActorTransform.InverseTransformVectorNoScale(Body->GetBoneLocation(Slot == 0 ? TEXT("lowerarm_l") : TEXT("lowerarm_r")) - Hips).ToCompactString(),
+						*ActorTransform.InverseTransformVectorNoScale((CreatureOwner->FindComponentByClass<UAedirBodyControlComponent>() ? CreatureOwner->FindComponentByClass<UAedirBodyControlComponent>()->GetPoseLocation(Slot == 0 ? TEXT("lowerarm_l") : TEXT("lowerarm_r")) : Palm) - Hips).ToCompactString());
 				}
 			}
 			if (!bKeptByFlinch || Slot != INDEX_NONE)
@@ -3277,55 +4631,125 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 				HeldWoundId = Slot != INDEX_NONE ? WoundId : INDEX_NONE;
 				HeldWoundSlot = Slot != INDEX_NONE && WoundId != INDEX_NONE ? Slot : INDEX_NONE;
 			}
+			// The hand on a wound presses it.
+			if (HeldWoundSlot != INDEX_NONE && HeldWoundId != INDEX_NONE && Wanted[HeldWoundSlot] > 0.f)
+			{
+				PressWoundId[HeldWoundSlot] = HeldWoundId;
+				PressPlace[HeldWoundSlot] = PlaceNow[HeldWoundSlot];
+			}
 		}
 	}
-	// A deep cut in the throat: whatever is held is let go and both hands are pressed to it, fighting or not.
+	// A deep cut in the throat, or any mortal wound the balance knows of: whatever is held is let go and both hands are
+	// pressed to it, fighting or not. In the groin one hand presses it, an empty one before one holding something, and the
+	// other one keeps what it holds (see BothHandsBones).
 	if (WoundComponent && !bDown)
 	{
 		const AGameStateBase* GameState = World->GetGameState();
 		const double Now = GameState ? GameState->GetServerWorldTimeSeconds() : World->GetTimeSeconds();
 		const FAedirWound* Throat = nullptr;
+		if (BalanceComponent && BalanceComponent->IsMortallyWounded())
+		{
+			const int32 MortalId = BalanceComponent->GetMortalWoundId();
+			Throat = WoundComponent->ActiveWounds.FindByPredicate([MortalId](const FAedirWound& Wound) { return Wound.Id == MortalId; });
+		}
 		for (const FAedirWound& Wound : WoundComponent->ActiveWounds)
 		{
+			if (Throat && BalanceComponent && BalanceComponent->IsMortallyWounded())
+			{
+				break;
+			}
 			int32 PartSide = 0;
 			const float Severity = Wound.GetSeverity();
-			if (Wound.Type != EAedirWoundType::Bruise && Severity >= ThroatBothHandsSeverity && AedirClutchPartOf(Wound.Bone, PartSide) == EAedirClutchPart::Neck
+			if (Grave(Wound) && Severity >= ThroatBothHandsSeverity && AedirClutchPartOf(Wound.Bone, PartSide) == EAedirClutchPart::Neck
 				&& Body->GetBoneIndex(Wound.Bone) != INDEX_NONE && UAedirWoundComponent::ComputeBleedRate(Wound.Type, Severity, static_cast<float>(Now - Wound.StartServerTime)) > 0.f
 				&& (!Throat || Severity > Throat->GetSeverity()))
 			{
 				Throat = &Wound;
 			}
 		}
-		if (Throat)
+		if (Throat && Felt(*Throat))
 		{
 			AAedirCreature* Owner = CreatureOwner.Get();
-			if (ThroatDroppedFor != Throat->Id && Owner && Owner->HasAuthority() && Owner->Interaction)
-			{
-				ThroatDroppedFor = Throat->Id;
-				UE_LOG(LogAedir, Log, TEXT("[Clutch] %s is cut deep in the throat (%.2f on %s): it lets go of what it holds and presses both hands to it"), *GetNameSafe(Owner), Throat->GetSeverity(), *Throat->Bone.ToString());
-				Owner->Interaction->DropHeld(EAedirHand::Right);
-				Owner->Interaction->DropHeld(EAedirHand::Left);
-			}
 			const FTransform Frame = Body->GetBoneTransform(Throat->Bone);
 			const FVector At = Frame.TransformPosition(Throat->Offset);
 			const FVector Out = Frame.TransformVectorNoScale(Throat->Normal).GetSafeNormal();
-			const int32 First = PickHand(Throat->Bone, At, Always, Always);
+			int32 PartSide = 0;
+			const bool bNeck = AedirClutchPartOf(Throat->Bone, PartSide) == EAedirClutchPart::Neck;
+			bMortalHold = BalanceComponent && BalanceComponent->IsMortallyWounded();
+			const float HipCm = HipCmOf(At);
+			const bool bBothHands = TakesBothHands(Throat->Bone, HipCm, BothHandsBones, BothHandsGroinCm);
+			int32 First = INDEX_NONE;
+			// The one hand on it already stays; both, and the second one would come over it.
+			for (int32 Hand = 0; Hand < 2 && !bBothHands; ++Hand)
+			{
+				if (PressWoundId[Hand] == Throat->Id || (HandFlinch[Hand].Left > 0.f && Body->GetBoneIndex(HandFlinch[Hand].Bone) != INDEX_NONE
+					&& LegOf(HandFlinch[Hand].Bone, Body->GetBoneTransform(HandFlinch[Hand].Bone).TransformPosition(HandFlinch[Hand].Local)) == LegOf(Throat->Bone, At) && LegOf(Throat->Bone, At) != 0))
+				{
+					First = Hand;
+				}
+			}
+			if (First == INDEX_NONE)
+			{
+				const auto Empty = [&](int32 Hand) { return bBothHands || !Interaction || !Interaction->GetHeldItem(Hand == 0 ? EAedirHand::Left : EAedirHand::Right); };
+				First = PickHand(Throat->Bone, At, Empty, Always);
+			}
+			if (ThroatDroppedFor != Throat->Id && Owner && Owner->HasAuthority() && Owner->Interaction && (bBothHands || First != INDEX_NONE))
+			{
+				ThroatDroppedFor = Throat->Id;
+				UE_LOG(LogAedir, Log, TEXT("[Clutch] %s is cut deep (%.2f on %s, %.0f cm from the hip joint): it presses %s to it and lets go of what that holds"), *GetNameSafe(Owner), Throat->GetSeverity(), *Throat->Bone.ToString(), HipCm,
+					bBothHands ? TEXT("both hands") : First == 0 ? TEXT("the left hand alone") : TEXT("the right hand alone"));
+				for (int32 Hand = 1; Hand >= 0; --Hand)
+				{
+					if (bBothHands || Hand == First)
+					{
+						Owner->Interaction->DropHeld(Hand == 0 ? EAedirHand::Left : EAedirHand::Right);
+					}
+				}
+			}
 			const float Scale = static_cast<float>(ActorTransform.GetScale3D().X);
-			for (int32 Order = 0; Order < 2 && First != INDEX_NONE; ++Order)
+			FVector FirstWrist = FVector::ZeroVector;
+			FVector FirstPlace = FVector::ZeroVector;
+			bool bFirstOn = false;
+			for (int32 Order = 0; Order < (bBothHands ? 2 : 1) && First != INDEX_NONE; ++Order)
 			{
 				const int32 Hand = Order == 0 ? First : 1 - First;
 				const FVector Side = ActorTransform.TransformVectorNoScale(FVector(0.f, Hand == 0 ? -1.f : 1.f, 0.f));
-				const FVector Place = Order == 0 ? At : At + (Out + Side * 0.5f).GetSafeNormal() * (ThroatSecondHandCm * Scale);
+				const FVector Place = Order == 0 ? At : bNeck ? At + (Out + Side * 0.5f).GetSafeNormal() * (ThroatSecondHandCm * Scale)
+					: At + FVector::VectorPlaneProject(Side, Out).GetSafeNormal() * (MortalSecondHandCm * Scale);
 				FVector HoldAt, Outward, Wrist;
-				if (!Free(Hand) || !HoldOf(Hand, Throat->Bone, Place, HoldAt, Outward, Wrist))
+				if (!Free(Hand) || OwnLimbOf(Hand, Throat->Bone, At))
 				{
 					continue;
+				}
+				if (!HoldOf(Hand, Throat->Bone, Place, HoldAt, Outward, Wrist))
+				{
+					// The second hand that cannot lie beside the first lies over it.
+					if (Order == 0 || !bFirstOn)
+					{
+						continue;
+					}
+					Outward = Out;
+					HoldAt = FirstPlace + Out * (MortalHandStackCm * Scale);
+					Wrist = FirstWrist + Out * (MortalHandStackCm * Scale);
+					if (!Reach(Hand, Wrist, ClutchFarShareOf(Hand, Out, ActorTransform)))
+					{
+						continue;
+					}
+				}
+				if (Order == 0)
+				{
+					FirstWrist = Wrist;
+					FirstPlace = HoldAt;
+					bFirstOn = true;
 				}
 				Wanted[Hand] = 1.f;
 				Goal[Hand] = Wrist;
 				PlaceNow[Hand] = HoldAt;
 				OutNow[Hand] = Outward;
 				bFlinchHand[Hand] = true;
+				bMortalHand[Hand] = true;
+				PressWoundId[Hand] = Throat->Id;
+				PressPlace[Hand] = HoldAt;
 				// The hand is out of the fight while it presses there.
 				SetFlinch(Hand, 0.25f);
 			}
@@ -3333,7 +4757,7 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			if (ThroatLog && ThroatLog->GetInt() != 0 && World->GetTimeSeconds() >= NextClutchLogTime)
 			{
 				NextClutchLogTime = World->GetTimeSeconds() + 0.5;
-				UE_LOG(LogAedir, Log, TEXT("[Clutch] %s holds its throat: the left hand %.0f cm from the wound (alpha %.2f), the right %.0f cm (alpha %.2f); holding %s and %s"), *GetNameSafe(CreatureOwner),
+				UE_LOG(LogAedir, Log, TEXT("[Clutch] %s presses the wound with its hands: the left hand %.0f cm from the wound (alpha %.2f), the right %.0f cm (alpha %.2f); holding %s and %s"), *GetNameSafe(CreatureOwner),
 					FVector::Dist(Body->GetBoneLocation(TEXT("hand_l")), At), ClutchAlpha[0], FVector::Dist(Body->GetBoneLocation(TEXT("hand_r")), At), ClutchAlpha[1],
 					Interaction && Interaction->GetHeldItem(EAedirHand::Left) ? *GetNameSafe(Interaction->GetHeldItem(EAedirHand::Left)) : TEXT("nothing"),
 					Interaction && Interaction->GetHeldItem(EAedirHand::Right) ? *GetNameSafe(Interaction->GetHeldItem(EAedirHand::Right)) : TEXT("nothing"));
@@ -3356,9 +4780,14 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			}
 			const float Scale = static_cast<float>(ActorTransform.GetScale3D().X);
 			const FVector Between = FMath::Lerp(Body->GetBoneLocation(TEXT("spine_03")), Body->GetBoneLocation(TEXT("spine_05")), SeveredWristHoldUpShare);
-			const FVector Ahead = ActorTransform.GetUnitAxis(EAxis::X);
-			const FVector Out = ActorTransform.GetUnitAxis(EAxis::Y) * (Side == 0 ? -1.f : 1.f);
-			const FVector Held = Between + (Ahead * SeveredWristHold.X + Out * SeveredWristHold.Y + FVector::UpVector * SeveredWristHold.Z) * Scale;
+			// Before the chest as it is bent now: bent over, its front looks down. As it stands it leans a little of its own, which
+			// does not count.
+			const FVector Trunk = (Body->GetBoneLocation(TEXT("spine_05")) - Body->GetBoneLocation(TEXT("spine_03"))).GetSafeNormal();
+			const float BentDegrees = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(Trunk, Up)), -1.f, 1.f)));
+			const FQuat Bent = FQuat::Slerp(FQuat::Identity, FQuat::FindBetweenNormals(Up, Trunk), FMath::SmoothStep(15.f, 40.f, BentDegrees));
+			const FVector Ahead = Bent.RotateVector(ActorTransform.GetUnitAxis(EAxis::X));
+			const FVector Out = Bent.RotateVector(ActorTransform.GetUnitAxis(EAxis::Y)) * (Side == 0 ? -1.f : 1.f);
+			const FVector Held = Between + (Ahead * SeveredWristHold.X + Out * SeveredWristHold.Y + Bent.RotateVector(FVector::UpVector) * SeveredWristHold.Z) * Scale;
 			Wanted[Side] = ClutchWoundShare;
 			Goal[Side] = Held;
 			PlaceNow[Side] = Held;
@@ -3401,7 +4830,7 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			bGestureHand[Slot] = false;
 		}
 		// A hand held up in surrender stays there, hurt or not; a pointing one goes to where it hurts.
-		bGestureHand[Slot] = bGestureHand[Slot] && (!bGestureFollows[Slot] || !bFlinchHand[Slot]);
+		bGestureHand[Slot] = bGestureHand[Slot] && (!bGestureFollows[Slot] || !bFlinchHand[Slot]) && !bMortalHand[Slot];
 		if (bGestureHand[Slot])
 		{
 			Wanted[Slot] = GestureWanted[Slot];
@@ -3413,8 +4842,8 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			{
 				// It follows where it points at once, not at the pace of a hand going over from one place to another.
 				const float Speed = CreatureOwner->Gesture->PointFollowSpeed;
-				ClutchTargetIn[Slot] = FMath::VInterpTo(ClutchTargetIn[Slot], ActorTransform.InverseTransformPositionNoScale(Goal[Slot]), DeltaTime, Speed);
-				ClutchOutwardIn[Slot] = FMath::VInterpTo(ClutchOutwardIn[Slot], ActorTransform.InverseTransformVectorNoScale(OutNow[Slot]), DeltaTime, Speed).GetSafeNormal();
+				ClutchTargetIn[Slot] = AedirDtInterpV(ClutchTargetIn[Slot], ActorTransform.InverseTransformPositionNoScale(Goal[Slot]), DeltaTime, Speed);
+				ClutchOutwardIn[Slot] = AedirDtInterpV(ClutchOutwardIn[Slot], ActorTransform.InverseTransformVectorNoScale(OutNow[Slot]), DeltaTime, Speed).GetSafeNormal();
 			}
 		}
 		GestureHold[Slot] = bGestureHand[Slot] ? FMath::Max(ClutchAlpha[Slot], GestureHold[Slot] - DeltaTime * ClutchOutSpeed) : FMath::Max(GestureHold[Slot] - DeltaTime * ClutchOutSpeed, 0.f);
@@ -3447,7 +4876,7 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			// Moving, the place is followed slowly, so the hand rests over a swinging limb rather than swinging with it.
 			const float Moving = CreatureOwner ? FMath::Clamp(static_cast<float>(CreatureOwner->GetVelocity().Size2D()) / FMath::Max(ClutchMovingFullSpeedCm, 1.f), 0.f, 1.f) : 0.f;
 			const FVector RawGoalIn = ActorTransform.InverseTransformPositionNoScale(Goal[Slot]);
-			ClutchGoalEasedIn[Slot] = ClutchAlpha[Slot] <= KINDA_SMALL_NUMBER ? RawGoalIn : FMath::VInterpTo(ClutchGoalEasedIn[Slot], RawGoalIn, DeltaTime, FMath::Lerp(ClutchStillFollowHz, ClutchMovingFollowHz, Moving));
+			ClutchGoalEasedIn[Slot] = ClutchAlpha[Slot] <= KINDA_SMALL_NUMBER ? RawGoalIn : AedirDtInterpV(ClutchGoalEasedIn[Slot], RawGoalIn, DeltaTime, FMath::Lerp(ClutchStillFollowHz, ClutchMovingFollowHz, Moving));
 			const FVector GoalIn = ClutchGoalEasedIn[Slot];
 			const FVector PlaceIn = ActorTransform.InverseTransformPositionNoScale(PlaceNow[Slot]);
 			const FVector OutIn = ActorTransform.InverseTransformVectorNoScale(OutNow[Slot]).GetSafeNormal();
@@ -3501,8 +4930,16 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			ClutchAlpha[Slot] = FMath::FInterpConstantTo(ClutchAlpha[Slot], FMath::Max(Wanted[Slot], bGestureFollows[Slot] || !CreatureOwner->Gesture->IsSurrendering() ? 0.f : FMath::Min(ClutchAlpha[Slot], 1.f)), DeltaTime, ClutchOutSpeed * 2.f);
 		}
 		else
-		ClutchAlpha[Slot] = FMath::FInterpConstantTo(ClutchAlpha[Slot], Wanted[Slot], DeltaTime, Wanted[Slot] <= ClutchAlpha[Slot] ? ClutchOutSpeed
-			: bFlinchHand[Slot] && !bLying ? ClutchInSpeed : ClutchWoundInSpeed);
+		{
+			const float ClutchWas = ClutchAlpha[Slot];
+			ClutchAlpha[Slot] = FMath::FInterpConstantTo(ClutchAlpha[Slot], Wanted[Slot], DeltaTime, Wanted[Slot] <= ClutchAlpha[Slot] ? ClutchOutSpeed
+				: bFlinchHand[Slot] && !bLying ? ClutchInSpeed : ClutchWoundInSpeed);
+			// Getting up, a hand on a wound comes off it as slowly as the balance has it leave, not at once.
+			if (BalanceComponent && BalanceComponent->IsHoisting())
+			{
+				ClutchAlpha[Slot] = FMath::Max(ClutchAlpha[Slot], FMath::Min(ClutchWas, BalanceComponent->GetHoistHandStay(Slot)));
+			}
+		}
 		// Still over the rest while it lets go, so the arm does not snap back to the guard.
 		bClutchFlinch[Slot] = bFlinchHand[Slot] || (bClutchFlinch[Slot] && Wanted[Slot] <= 0.f && ClutchAlpha[Slot] > KINDA_SMALL_NUMBER);
 		// The hand lies flat on the place: the palm onto it, the fingers on along the way the arm comes, over the skin.
@@ -3518,12 +4955,18 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 			GaitState.ClutchPalmWorld[Slot] = -Out;
 			GaitState.ClutchFingersWorld[Slot] = GestureFingers[Slot];
 		}
+		// Reaching across, the shoulder blade drawn forward and the chest turned its shoulder forward; not lying, nor in a gesture.
+		const float FarWanted = bLying || bGestureHand[Slot] || bDown ? 0.f : ClutchFarShareOf(Slot, Out, ActorTransform) * FMath::Clamp(ClutchAlpha[Slot], 0.f, 1.f);
+		ClutchFarShare[Slot] = FMath::FInterpConstantTo(ClutchFarShare[Slot], FarWanted, DeltaTime, ClutchFarReachSpeed);
+		GaitState.ClavicleForwardDegrees[Slot] = ClutchShoulderForwardDegrees * ClutchFarShare[Slot];
 		GaitState.ClutchWristSideShare = ClutchWristSideShare;
 		GaitState.ClutchWristBendDegrees = ClutchWristBendDegrees;
 		GaitState.ClutchWristTwistDegrees = ClutchWristTwistDegrees;
 		GaitState.ClutchWristTwistSpeed = ClutchWristTwistSpeed;
 		GaitState.ElbowPoleTurnSpeed = ElbowPoleTurnSpeed;
 	}
+	// The left hand across turns the chest's left shoulder forward (a positive turn), the right one its right shoulder.
+	ClutchTrunkTurnNow = ClutchTrunkTurnDegrees * (ClutchFarShare[0] - ClutchFarShare[1]);
 	if (CreatureOwner)
 	{
 		const bool bHolding = (ClutchAlpha[0] > ClutchArmPassAlpha && !bGestureHand[0]) || (ClutchAlpha[1] > ClutchArmPassAlpha && !bGestureHand[1]);
@@ -3645,7 +5088,12 @@ void UAedirGaitComponent::UpdateGesture(float DeltaTime, const FTransform& Chest
 	{
 		PointSlot = INDEX_NONE;
 	}
-	IConsoleVariable* Watch = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.ClutchWatch"));
+	// Looked up until found, then kept: the console variable lives as long as the program once it is made.
+	static IConsoleVariable* Watch = nullptr;
+	if (!Watch)
+	{
+		Watch = IConsoleManager::Get().FindConsoleVariable(TEXT("aedir.ClutchWatch"));
+	}
 	if (Share > 0.f && Watch && Watch->GetInt() >= 1 && GFrameCounter % 20 == 0)
 	{
 		const FVector Middle = (Shoulders[0] + Shoulders[1]) * 0.5;
@@ -3669,7 +5117,7 @@ void UAedirGaitComponent::UpdateGesture(float DeltaTime, const FTransform& Chest
 			Posed ? FMath::RadiansToDegrees(Posed->GetPoseArmWorld(PointSlot, 2).GetRotation().AngularDistance(Body->GetBoneQuaternion(FName(FString(TEXT("hand")) + Suffix)))) : 0.0,
 			FMath::RadiansToDegrees(FMath::Atan2(In.Y, In.X)), FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(In.Z, -1.0, 1.0))), CreatureOwner->GetBaseAimRotation().Yaw, CreatureOwner->GetActorRotation().Yaw);
 	}
-	GestureSad = FMath::FInterpTo(GestureSad, Sad, DeltaTime, 8.f);
+	GestureSad = AedirDtInterp(GestureSad, Sad, DeltaTime, 8.f);
 	for (int32 Slot = 0; Slot < 2; ++Slot)
 	{
 		GesturePoint[Slot] = FMath::FInterpConstantTo(GesturePoint[Slot], bGestureFollows[Slot] ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(Gesture->PointRaiseSeconds, 0.05f));
@@ -3946,8 +5394,8 @@ void UAedirGaitComponent::UpdateAttention(float DeltaTime)
 	{
 		AttentionActor = nullptr;
 		NextAttentionAt = 0.0;
-		AttentionYaw = FMath::FInterpTo(AttentionYaw, 0.f, DeltaTime, AttentionTurnInterpSpeed);
-		AttentionPitch = FMath::FInterpTo(AttentionPitch, 0.f, DeltaTime, AttentionTurnInterpSpeed);
+		AttentionYaw = AedirDtInterp(AttentionYaw, 0.f, DeltaTime, AttentionTurnInterpSpeed);
+		AttentionPitch = AedirDtInterp(AttentionPitch, 0.f, DeltaTime, AttentionTurnInterpSpeed);
 		return;
 	}
 	const double Now = World->GetTimeSeconds();
@@ -3987,6 +5435,8 @@ void UAedirGaitComponent::UpdateAttention(float DeltaTime)
 		UE_CLOG(HitLog && HitLog->GetInt() != 0, LogAedir, Log, TEXT("[Attention] %s looks at %s (%s) for %.1f s, head and waist turned %.0f deg, body yaw %.0f"), *CreatureOwner->GetName(), Actor ? *Actor->GetName() : TEXT("the land"), Why, Seconds, AttentionYaw, CreatureOwner->GetActorRotation().Yaw);
 	};
 	AAedirCreature* Foe = CreatureOwner->Combat ? CreatureOwner->Combat->GetAITarget() : nullptr;
+	// A fight watched holds the eyes as a foe does.
+	Foe = !Foe && Npc ? Npc->GetWatchedFighter() : Foe;
 	if (Foe)
 	{
 		AttentionActor = Foe;
@@ -4013,7 +5463,7 @@ void UAedirGaitComponent::UpdateAttention(float DeltaTime)
 			if (Mover)
 			{
 				LastAttentionMover = Now;
-				Attend(Mover, PlaceOf(Mover), FMath::FRandRange(AttentionMinSeconds, AttentionMaxSeconds), TEXT("going by"));
+				Attend(Mover, PlaceOf(Mover), LookChance.FRandRange(AttentionMinSeconds, AttentionMaxSeconds), TEXT("going by"));
 			}
 		}
 		const AActor* Kept = AttentionActor.Get();
@@ -4064,7 +5514,7 @@ void UAedirGaitComponent::UpdateAttention(float DeltaTime)
 			}
 			for (int32 Try = 0; Try < 3; ++Try)
 			{
-				const FRotator Way(FMath::FRandRange(-14.f, 8.f), Facing.Rotation().Yaw + FMath::FRandRange(-65.f, 65.f), 0.f);
+				const FRotator Way(LookChance.FRandRange(-14.f, 8.f), Facing.Rotation().Yaw + LookChance.FRandRange(-65.f, 65.f), 0.f);
 				const FVector End = Eyes + Way.Vector() * 2500.f;
 				FHitResult Land;
 				FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirAttentionLand), false, CreatureOwner);
@@ -4075,13 +5525,13 @@ void UAedirGaitComponent::UpdateAttention(float DeltaTime)
 			{
 				Total += Sight.Weight;
 			}
-			float Draw = FMath::FRand() * Total;
+			float Draw = LookChance.FRand() * Total;
 			for (const FAedirSight& Sight : Sights)
 			{
 				Draw -= Sight.Weight;
 				if (Draw <= 0.f || &Sight == &Sights.Last())
 				{
-					Attend(Sight.Actor, Sight.Point, FMath::FRandRange(AttentionMinSeconds, FMath::Max(AttentionMinSeconds, AttentionMaxSeconds)), TEXT("looking about"));
+					Attend(Sight.Actor, Sight.Point, LookChance.FRandRange(AttentionMinSeconds, FMath::Max(AttentionMinSeconds, AttentionMaxSeconds)), TEXT("looking about"));
 					break;
 				}
 			}
@@ -4095,8 +5545,8 @@ void UAedirGaitComponent::UpdateAttention(float DeltaTime)
 	const FVector Way = CreatureOwner->GetActorTransform().InverseTransformVectorNoScale(AttentionPoint - Eyes);
 	const float WantYaw = FMath::Clamp(FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(Way.Y), static_cast<float>(Way.X))), -AttentionTurnMaxDegrees, AttentionTurnMaxDegrees);
 	const float WantPitch = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(Way.Z), static_cast<float>(Way.Size2D())));
-	AttentionYaw = FMath::FInterpTo(AttentionYaw, WantYaw, DeltaTime, AttentionTurnInterpSpeed);
-	AttentionPitch = FMath::FInterpTo(AttentionPitch, WantPitch, DeltaTime, AttentionTurnInterpSpeed);
+	AttentionYaw = AedirDtInterp(AttentionYaw, WantYaw, DeltaTime, AttentionTurnInterpSpeed);
+	AttentionPitch = AedirDtInterp(AttentionPitch, WantPitch, DeltaTime, AttentionTurnInterpSpeed);
 }
 
 void UAedirGaitComponent::UpdateItemGlance(float DeltaTime)
@@ -4164,8 +5614,8 @@ void UAedirGaitComponent::UpdateItemGlance(float DeltaTime)
 				FMath::Clamp(OffYaw * Share, -YawMax, YawMax));
 		}
 	}
-	ItemGlanceTurn = FMath::Vector2DInterpTo(ItemGlanceTurn, Want, DeltaTime, ItemGlanceInterpSpeed);
-	ItemGlanceAlpha = FMath::FInterpTo(ItemGlanceAlpha, bHas ? 1.f : 0.f, DeltaTime, ItemGlanceInterpSpeed);
+	ItemGlanceTurn = AedirDtInterp2D(ItemGlanceTurn, Want, DeltaTime, ItemGlanceInterpSpeed);
+	ItemGlanceAlpha = AedirDtInterp(ItemGlanceAlpha, bHas ? 1.f : 0.f, DeltaTime, ItemGlanceInterpSpeed);
 	bItemGlanceOn = bCan && ItemGlanceAlpha > 0.05f;
 	LogItemGlance(DeltaTime);
 }
@@ -4262,7 +5712,7 @@ void UAedirGaitComponent::UpdateTrunkInertia(float DeltaTime, const FTransform& 
 	}
 	PreviousVelocity = Velocity;
 	bHasPreviousVelocity = true;
-	SmoothedAccel = FMath::Vector2DInterpTo(SmoothedAccel, Accel, DeltaTime, AedirInertiaAccelSmoothing);
+	SmoothedAccel = AedirDtInterp2D(SmoothedAccel, Accel, DeltaTime, AedirInertiaAccelSmoothing);
 
 	// Speeding up leaves the chest behind (a lean back, positive), slowing down carries it on (forward, negative); a turn
 	// throws it to the outside. The spring then pulls it back over the hips.
@@ -4271,7 +5721,7 @@ void UAedirGaitComponent::UpdateTrunkInertia(float DeltaTime, const FTransform& 
 		FMath::Clamp(-SmoothedAccel.Y * AedirInertiaDegreesPerAccel * AedirInertiaSideShare, -AedirInertiaMaxRoll, AedirInertiaMaxRoll));
 	const float Omega = AedirInertiaFrequency;
 	// Small steps so a long frame cannot blow the spring up.
-	const int32 Steps = FMath::Clamp(FMath::CeilToInt(DeltaTime / 0.008f), 1, 8);
+	const int32 Steps = FMath::Clamp(FMath::CeilToInt(DeltaTime / 0.008f), 1, 16);
 	const float Step = DeltaTime / Steps;
 	for (int32 Index = 0; Index < Steps; ++Index)
 	{

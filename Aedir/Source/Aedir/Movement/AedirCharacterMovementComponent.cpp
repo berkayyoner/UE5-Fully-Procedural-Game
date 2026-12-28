@@ -5,6 +5,7 @@
 #include "Combat/AedirCombatComponent.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirStatsComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "GameFramework/Character.h"
 #include "Items/AedirInteractionComponent.h"
 #include "Physics/AedirBalanceComponent.h"
@@ -19,7 +20,7 @@ namespace
 	constexpr float AedirDazeSpeedPenalty = 0.3f;
 	// Reeling from a blow, the feet are busy catching the body: it barely makes way where it wanted to go.
 	constexpr float AedirStaggerSpeedMultiplier = 0.25f;
-	constexpr float AedirForwardArcDegrees = 45.f;
+	constexpr float AedirDiagonalDegrees = 45.f;
 	constexpr float AedirSideArcDegrees = 90.f;
 	constexpr float AedirBackArcDegrees = 135.f;
 	constexpr double AedirRunMinSpeedSquared = 100.0;
@@ -150,12 +151,25 @@ void UAedirCharacterMovementComponent::TickComponent(float DeltaTime, ELevelTick
 
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	if (JumpWindupRemaining > 0.f)
+	if (JumpWindupRemaining > 0.f && JumpWindupEaseBack > 0.f)
+	{
+		JumpWindupRemaining += JumpWindupEaseBack * DeltaTime;
+		if (JumpWindupRemaining >= JumpWindupSeconds)
+		{
+			JumpWindupRemaining = 0.f;
+			JumpWindupEaseBack = 0.f;
+		}
+	}
+	else if (JumpWindupRemaining > 0.f)
 	{
 		JumpWindupRemaining -= DeltaTime;
+		if (bJumpWindupHeld)
+		{
+			JumpWindupRemaining = FMath::Max(JumpWindupRemaining, JumpWindupSeconds * AedirJumpFireRemainingShare + KINDA_SMALL_NUMBER);
+		}
 
 		// The push-off fires late in the wind-up, while the legs are already extending again.
-		if (!bJumpWindupFired && JumpWindupRemaining <= JumpWindupSeconds * AedirJumpFireRemainingShare && GetCharacterOwner())
+		if (!bJumpWindupFired && !bJumpWindupHeld && JumpWindupRemaining <= JumpWindupSeconds * AedirJumpFireRemainingShare && GetCharacterOwner())
 		{
 			bJumpWindupFired = true;
 			GetCharacterOwner()->Jump();
@@ -209,16 +223,38 @@ void UAedirCharacterMovementComponent::TickComponent(float DeltaTime, ELevelTick
 	}
 }
 
-bool UAedirCharacterMovementComponent::BeginJumpWindup()
+bool UAedirCharacterMovementComponent::BeginJumpWindup(bool bKeyHeld)
 {
 	const UAedirStatsComponent* Stats = GetOwnerStats();
-	if (JumpWindupRemaining > 0.f || !IsMovingOnGround() || (Stats && Stats->GetStamina() < MinStaminaToJump))
+	const bool bEasingBack = JumpWindupRemaining > 0.f && JumpWindupEaseBack > 0.f;
+	if ((JumpWindupRemaining > 0.f && !bEasingBack) || !IsMovingOnGround() || (Stats && Stats->GetStamina() < MinStaminaToJump))
 	{
 		return false;
 	}
 
-	JumpWindupRemaining = FMath::Max(JumpWindupSeconds, KINDA_SMALL_NUMBER);
+	// Out of a dip just given up it goes down again from where the body is.
+	JumpWindupRemaining = bEasingBack ? JumpWindupRemaining : FMath::Max(JumpWindupSeconds, KINDA_SMALL_NUMBER);
+	JumpWindupEaseBack = 0.f;
+	bJumpWindupFired = false;
+	bJumpWindupHeld = bKeyHeld;
 	return true;
+}
+
+bool UAedirCharacterMovementComponent::ReleaseJumpWindup()
+{
+	const bool bWaiting = bJumpWindupHeld;
+	bJumpWindupHeld = false;
+	return bWaiting;
+}
+
+void UAedirCharacterMovementComponent::CancelJumpWindup()
+{
+	if (!bJumpWindupHeld)
+	{
+		return;
+	}
+	bJumpWindupHeld = false;
+	JumpWindupEaseBack = FMath::Max(JumpWindupSeconds - JumpWindupRemaining, KINDA_SMALL_NUMBER) / FMath::Max(JumpWindupEaseBackSeconds, 0.05f);
 }
 
 float UAedirCharacterMovementComponent::GetJumpWindupAlpha() const
@@ -248,7 +284,6 @@ void UAedirCharacterMovementComponent::PhysicsRotation(float DeltaTime)
 	if (bMovingBody)
 	{
 		bTurningInPlace = false;
-		StandingTurnHeldSeconds = 0.f;
 
 		const float Sign = YawDelta < 0.f ? -1.f : 1.f;
 		float Step = 0.f;
@@ -272,30 +307,33 @@ void UAedirCharacterMovementComponent::PhysicsRotation(float DeltaTime)
 		return;
 	}
 
-	BodyYawRate = 0.f;
-
-	// The head and trunk take the look alone up to the lower bound; past it the feet step round once the look has stayed
-	// there a while, and past the upper bound at once.
-	const float TwistOnlyYaw = FMath::Max(StandingTurnYawMinMax.X, 0.f);
-	const float StepAtOnceYaw = FMath::Max(StandingTurnYawMinMax.Y, TwistOnlyYaw);
-	const float LookOff = FMath::Abs(YawDelta);
-	StandingTurnHeldSeconds = LookOff > TwistOnlyYaw ? StandingTurnHeldSeconds + DeltaTime : 0.f;
-	if (!bTurningInPlace && (LookOff > StepAtOnceYaw || StandingTurnHeldSeconds >= StandingTurnHoldSeconds))
+	// The head and trunk take the look alone up to StandingTurnYaw, however long it stays there; past it the feet step round.
+	if (!bTurningInPlace && FMath::Abs(YawDelta) > FMath::Max(StandingTurnYaw, 0.f))
 	{
 		bTurningInPlace = true;
+		// The turn starts from still: a rate left from turning on the move could swing it the wrong way at first.
+		BodyYawRate = 0.f;
 	}
 
 	if (!bTurningInPlace)
 	{
+		BodyYawRate = 0.f;
 		return;
 	}
 
-	const float Step = FMath::Clamp(YawDelta, -TurnInPlaceRate * DeltaTime, TurnInPlaceRate * DeltaTime);
+	// Turning in place the body gathers its turn and slows it again as the feet step round: started at full rate at once,
+	// the capsule wrenched the hips round ahead of the feet.
+	const float Accel = FMath::Max(TurnInPlaceAcceleration, 1.f);
+	const float Slowing = FMath::Sqrt(2.f * Accel * FMath::Abs(YawDelta));
+	const float WantRate = FMath::Sign(YawDelta) * FMath::Min(TurnInPlaceRate, Slowing);
+	BodyYawRate = FMath::FInterpConstantTo(BodyYawRate, WantRate, DeltaTime, Accel);
+	const float Step = FMath::Abs(BodyYawRate * DeltaTime) > FMath::Abs(YawDelta) ? YawDelta : BodyYawRate * DeltaTime;
 	SetBodyYaw(CurrentYaw + Step);
 
 	if (FMath::Abs(FMath::FindDeltaAngleDegrees(CurrentYaw + Step, DesiredYaw)) < StandingTurnFinishYaw)
 	{
 		bTurningInPlace = false;
+		BodyYawRate = 0.f;
 	}
 }
 
@@ -545,28 +583,82 @@ float UAedirCharacterMovementComponent::GetDirectionalSpeedMultiplier() const
 		return 1.f;
 	}
 
+	return GetDirectionalMultiplierFor(MoveDirection);
+}
+
+float UAedirCharacterMovementComponent::GetDirectionalSpeedShare(const FVector& Direction) const
+{
+	FVector Flat(Direction.X, Direction.Y, 0.0);
+	if (!GetCharacterOwner() || !Flat.Normalize())
+	{
+		return 1.f;
+	}
+	return GetDirectionalMultiplierFor(Flat) / FMath::Max(ForwardSpeedMultiplier, 0.01f);
+}
+
+float UAedirCharacterMovementComponent::GetDirectionalMultiplierFor(const FVector& MoveDirection) const
+{
+	const ACharacter* Character = GetCharacterOwner();
+	if (!Character)
+	{
+		return 1.f;
+	}
 	const FVector Forward = Character->GetActorForwardVector().GetSafeNormal2D();
 	const double CosAngle = FMath::Clamp(FVector::DotProduct(MoveDirection, Forward), -1.0, 1.0);
 	const float AngleDegrees = static_cast<float>(FMath::RadiansToDegrees(FMath::Acos(CosAngle)));
 
-	if (AngleDegrees <= AedirForwardArcDegrees)
+	const float FullArc = FMath::Clamp(ForwardFullArcDegrees, 0.f, AedirDiagonalDegrees - 1.f);
+	if (AngleDegrees <= FullArc)
 	{
 		return ForwardSpeedMultiplier;
 	}
-
+	if (AngleDegrees <= AedirDiagonalDegrees)
+	{
+		return FMath::Lerp(ForwardSpeedMultiplier, DiagonalSpeedMultiplier, SmoothStep01((AngleDegrees - FullArc) / (AedirDiagonalDegrees - FullArc)));
+	}
 	if (AngleDegrees <= AedirSideArcDegrees)
 	{
-		const float Alpha = SmoothStep01((AngleDegrees - AedirForwardArcDegrees) / (AedirSideArcDegrees - AedirForwardArcDegrees));
-		return FMath::Lerp(ForwardSpeedMultiplier, SideSpeedMultiplier, Alpha);
+		return FMath::Lerp(DiagonalSpeedMultiplier, SideSpeedMultiplier, SmoothStep01((AngleDegrees - AedirDiagonalDegrees) / (AedirSideArcDegrees - AedirDiagonalDegrees)));
 	}
-
 	if (AngleDegrees <= AedirBackArcDegrees)
 	{
-		const float Alpha = SmoothStep01((AngleDegrees - AedirSideArcDegrees) / (AedirBackArcDegrees - AedirSideArcDegrees));
-		return FMath::Lerp(SideSpeedMultiplier, BackSpeedMultiplier, Alpha);
+		return FMath::Lerp(SideSpeedMultiplier, BackSpeedMultiplier, SmoothStep01((AngleDegrees - AedirSideArcDegrees) / (AedirBackArcDegrees - AedirSideArcDegrees)));
 	}
-
 	return BackSpeedMultiplier;
+}
+
+float UAedirCharacterMovementComponent::GetMaxAcceleration() const
+{
+	// Getting up to speed any way but ahead is slower by the same share as the speed is.
+	const float Base = Super::GetMaxAcceleration();
+	if (MovementMode != MOVE_Walking && MovementMode != MOVE_NavWalking)
+	{
+		return Base;
+	}
+	return Base * FMath::Lerp(1.f, GetDirectionalSpeedMultiplier() / FMath::Max(ForwardSpeedMultiplier, 0.01f), FMath::Clamp(DirectionalAccelerationShare, 0.f, 1.f));
+}
+
+bool UAedirCharacterMovementComponent::IsWalkable(const FHitResult& Hit) const
+{
+	if (Super::IsWalkable(Hit))
+	{
+		return true;
+	}
+	const UStaticMeshComponent* Stone = LowThingCm > 0.f && IsMovingOnGround() && Hit.IsValidBlockingHit() ? Cast<UStaticMeshComponent>(Hit.GetComponent()) : nullptr;
+	const UWorld* World = GetWorld();
+	if (!Stone || !World || Hit.ImpactNormal.Z < FMath::Cos(FMath::DegreesToRadians(LowThingMostSlopeDegrees)))
+	{
+		return false;
+	}
+	// Seen from above, a little further in than where it was touched: is it still no higher than a knee there?
+	const double Feet = GetActorFeetLocation().Z;
+	const FVector In = -FVector(Hit.ImpactNormal.X, Hit.ImpactNormal.Y, 0.0).GetSafeNormal();
+	const FVector Over = Hit.ImpactPoint + In * LowThingLookCm;
+	FHitResult Top;
+	const FCollisionQueryParams Params(FName(TEXT("AedirLowThing")), false, GetOwner());
+	const FVector From(Over.X, Over.Y, Feet + LowThingCm * 3.0);
+	return !World->LineTraceSingleByChannel(Top, From, FVector(Over.X, Over.Y, Feet - LowThingCm), ECC_Visibility, Params)
+		|| (!Top.bStartPenetrating && Top.ImpactPoint.Z - Feet <= LowThingCm);
 }
 
 void UAedirCharacterMovementComponent::HandleImpact(const FHitResult& Hit, float TimeSlice, const FVector& MoveDelta)

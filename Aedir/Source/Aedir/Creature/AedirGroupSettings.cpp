@@ -28,7 +28,9 @@ UAedirGroupSettings::UAedirGroupSettings()
 			GroupSettingsMakeRelation(TEXT("Heroes"), TEXT("Wildlife"), EAedirRelation::Neutral),
 			// The village folk are on the side of the player and the guards: a blow among them pushes but does no harm.
 			GroupSettingsMakeRelation(TEXT("Heroes"), TEXT("Villagers"), EAedirRelation::Ally),
-			GroupSettingsMakeRelation(TEXT("Guards"), TEXT("Villagers"), EAedirRelation::Ally)
+			GroupSettingsMakeRelation(TEXT("Guards"), TEXT("Villagers"), EAedirRelation::Ally),
+			// Bandits raid the villages: they fall on the village folk, and the folk fight back.
+			GroupSettingsMakeRelation(TEXT("Bandits"), TEXT("Villagers"), EAedirRelation::Enemy)
 		};
 	}
 }

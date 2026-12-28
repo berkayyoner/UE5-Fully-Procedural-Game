@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Animation/AedirGaitComponent.h"
 #include "Wounds/AedirWoundComponent.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAedirWoundClassifyTest, "Aedir.Wounds.Classify", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
@@ -109,6 +110,61 @@ bool FAedirWoundAge01Test::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Age01 grows with age"), Young < Older);
 	TestTrue(TEXT("Age01 stays within 0..1"), Young >= 0.f && Older <= 1.f);
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAedirWoundBothHandsTest, "Aedir.Wounds.BothHands", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAedirWoundBothHandsTest::RunTest(const FString& Parameters)
+{
+	const UAedirGaitComponent* Gait = GetDefault<UAedirGaitComponent>();
+	const auto Both = [Gait](const TCHAR* Bone, float HipCm) { return UAedirGaitComponent::TakesBothHands(Bone, HipCm, Gait->BothHandsBones, Gait->BothHandsGroinCm); };
+	TestTrue(TEXT("Both hands press the neck"), Both(TEXT("neck_01"), 60.f) && Both(TEXT("neck_02"), 65.f));
+	TestTrue(TEXT("Both hands press the belly"), Both(TEXT("spine_01"), 22.f) && Both(TEXT("spine_02"), 28.f) && Both(TEXT("spine_03"), 34.f) && Both(TEXT("pelvis"), 20.f));
+	TestFalse(TEXT("One hand presses the groin"), Both(TEXT("pelvis"), 10.f) || Both(TEXT("spine_01"), 11.f));
+	for (const TCHAR* Bone : { TEXT("thigh_l"), TEXT("thigh_r"), TEXT("calf_l"), TEXT("calf_r"), TEXT("upperarm_l"), TEXT("lowerarm_r"), TEXT("hand_l"), TEXT("clavicle_r"), TEXT("spine_05"), TEXT("head") })
+	{
+		TestFalse(FString::Printf(TEXT("One hand at most presses %s"), Bone), Both(Bone, 30.f));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAedirWoundHeldWhenBleedingTest, "Aedir.Wounds.HeldWhenBleeding", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAedirWoundHeldWhenBleedingTest::RunTest(const FString& Parameters)
+{
+	const UAedirWoundComponent* Wounds = GetDefault<UAedirWoundComponent>();
+	const FName Arm(TEXT("lowerarm_l"));
+	const FName Belly(TEXT("spine_02"));
+	const auto Held = [Wounds](EAedirWoundType Type, FName Bone, float Severity, float Deep, float Age) { return Wounds->IsGrave(Type, Bone, Severity, Deep, false, Age); };
+	TestFalse(TEXT("No hand goes to a bruise, however bad"), Held(EAedirWoundType::Bruise, Belly, 1.f, 1.f, 0.f));
+	TestTrue(TEXT("A shallow cut bleeds"), UAedirWoundComponent::ComputeBleedRate(EAedirWoundType::Cut, 0.9f, 0.f) > 0.f);
+	TestFalse(TEXT("A shallow cut on the arm that bleeds draws no hand"), Held(EAedirWoundType::Cut, Arm, 0.9f, 0.f, 0.f));
+	TestFalse(TEXT("A shallow cut on the belly that bleeds draws no hand"), Held(EAedirWoundType::Cut, Belly, 0.9f, 0.f, 0.f));
+	TestFalse(TEXT("A split that bleeds draws no hand"), Held(EAedirWoundType::Split, Arm, 1.f, 0.f, 0.f));
+	TestFalse(TEXT("A slight stab draws no hand"), Held(EAedirWoundType::Puncture, Arm, 0.2f, 0.f, 0.f));
+	TestTrue(TEXT("A cut deep into the arm's muscle is held"), Held(EAedirWoundType::Cut, Arm, 0.6f, 0.6f, 0.f));
+	TestTrue(TEXT("An open belly is held"), Held(EAedirWoundType::Cut, Belly, 0.6f, 0.3f, 0.f));
+	TestTrue(TEXT("A cut to the bone is held"), Wounds->IsGrave(EAedirWoundType::Cut, Arm, 0.5f, 0.f, true, 0.f));
+	TestTrue(TEXT("A bad stab is held"), Held(EAedirWoundType::Puncture, Arm, 0.8f, 0.f, 0.f));
+	TestFalse(TEXT("A deep cut that has closed is held no more"), Held(EAedirWoundType::Cut, Arm, 0.6f, 0.6f, 100000.f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAedirWoundHeartBeatTest, "Aedir.Wounds.HeartBeat", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAedirWoundHeartBeatTest::RunTest(const FString& Parameters)
+{
+	const UAedirWoundComponent* Wounds = GetDefault<UAedirWoundComponent>();
+	const auto Pressure = [Wounds](float Phase) { return UAedirWoundComponent::GetBeatPressure(Phase, Wounds->ArteryRiseShare, Wounds->ArteryFallPower); };
+	TestTrue(TEXT("A beat begins with no pressure"), Pressure(0.f) < 0.01f);
+	TestTrue(TEXT("It is at its top once risen"), FMath::IsNearlyEqual(Pressure(Wounds->ArteryRiseShare), 1.f, 0.01f));
+	TestTrue(TEXT("It falls away after"), Pressure(0.3f) > Pressure(0.6f) && Pressure(0.6f) > Pressure(0.9f) && Pressure(0.95f) < 0.05f);
+	TestTrue(TEXT("The heart beats faster at its worst than at rest"), Wounds->HeartBpmMinMax.Y > Wounds->HeartBpmMinMax.X && Wounds->HeartBpmMinMax.X >= 20.0);
+	for (const TCHAR* Name : { TEXT("carotid"), TEXT("brachial"), TEXT("wrist"), TEXT("groin"), TEXT("femoral"), TEXT("popliteal") })
+	{
+		TestTrue(FString::Printf(TEXT("There is a %s artery"), Name), Wounds->Arteries.ContainsByPredicate([Name](const FAedirArtery& Artery) { return Artery.Name == Name && Artery.Flow > 0.f && Artery.ReachCm > 0.f; }));
+	}
 	return true;
 }
 

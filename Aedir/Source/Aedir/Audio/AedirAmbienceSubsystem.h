@@ -21,6 +21,7 @@ public:
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 	virtual void Deinitialize() override;
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 	// How loud the lasting sound of the day, the night and the hours between is at its fullest.
 	UPROPERTY(EditAnywhere, Category="Aedir|Ambience")
@@ -52,6 +53,10 @@ public:
 	// Full rain or snow takes this share of the animals' sound away.
 	UPROPERTY(EditAnywhere, Category="Aedir|Ambience", meta=(ClampMin="0", ClampMax="1"))
 	float WeatherHushShare = 0.75f;
+
+	// The darkest of the noon eclipse takes this share of the animals' sound away: the land goes quiet as the light goes thin.
+	UPROPERTY(EditAnywhere, Category="Aedir|Ambience", meta=(ClampMin="0", ClampMax="1"))
+	float EclipseHushShare = 0.8f;
 
 	// A single sound somewhere about every SpotMinSeconds to SpotMaxSeconds, SpotNearCm to SpotFarCm away, as loud as
 	// SpotVolume at most.
@@ -89,6 +94,9 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<USoundBase>> Loaded;
+	// Every bed and single sound, loaded in the background as the world begins, so the first of each heard does not stop
+	// the game to read it from disk; held for as long as the world is.
+	TSharedPtr<struct FStreamableHandle> SoundsPreload;
 	TArray<TObjectPtr<USoundBase>> Spots[static_cast<int32>(ESpot::Count)];
 	bool bSpotsLoaded[static_cast<int32>(ESpot::Count)] = {};
 

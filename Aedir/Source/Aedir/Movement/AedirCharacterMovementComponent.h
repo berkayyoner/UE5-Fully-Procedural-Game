@@ -32,8 +32,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
 	float ForwardSpeedMultiplier = 1.f;
 
+	// Going any way but straight ahead of where the body faces is slower: full speed up to ForwardFullArcDegrees off the
+	// facing, the diagonal share at 45 degrees, the side share at 90 and the back share straight behind, eased between.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", ClampMax="45"))
+	float ForwardFullArcDegrees = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", ClampMax="1"))
+	float DiagonalSpeedMultiplier = 0.8f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
-	float SideSpeedMultiplier = 0.72f;
+	float SideSpeedMultiplier = 0.65f;
+
+	// How much of that slowing the speeding up takes too (1: getting up to speed sideways is as much slower).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", ClampMax="1"))
+	float DirectionalAccelerationShare = 1.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
 	float BackSpeedMultiplier = 0.55f;
@@ -104,15 +116,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
 	float MaxBodyHeadYawWhileMoving = 60.f;
 
-	// Standing still, how far the look may go round from the body before the feet step round after it (degrees).
-	// Up to X the head and trunk alone take the look and the body never turns; between X and Y the feet step round only
-	// once the look has stayed there for StandingTurnHoldSeconds; past Y they step round at once.
+	// Standing still, how far the look may go round from the body before the feet step round after it (degrees): up to
+	// this the head and trunk alone take the look however long it stays there, past it they cannot follow and the feet
+	// step round at once.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", ClampMax="180", Units="Degrees"))
-	FVector2D StandingTurnYawMinMax = FVector2D(60.f, 90.f);
-
-	// Seconds the look must stay past StandingTurnYawMinMax.X (but within Y) before the feet step round to it.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", Units="s"))
-	float StandingTurnHoldSeconds = 1.f;
+	float StandingTurnYaw = 90.f;
 
 	// A turn in place ends once the body is within this many degrees of the look.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0", Units="Degrees"))
@@ -120,6 +128,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
 	float TurnInPlaceRate = 130.f;
+
+	// Turning in place, how fast the turn rate may grow and fall (degrees per second squared), so the body gathers the
+	// turn as the feet step round rather than wrenching the hips at once.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="1"))
+	float TurnInPlaceAcceleration = 360.f;
 
 	// Largest change of the body turn rate in degrees per second squared while moving.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
@@ -130,8 +143,6 @@ public:
 
 	float BodyYawRate = 0.f;
 
-	// Seconds the standing look has stayed past StandingTurnYawMinMax.X.
-	float StandingTurnHeldSeconds = 0.f;
 
 	// Speed left on the steepest walkable slope, going up and going down.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement")
@@ -148,14 +159,36 @@ public:
 	float JumpWindupSeconds = 0.5f;
 
 	// Starts the crouch before a jump; the jump itself fires when the wind-up ends. Returns false when a jump cannot start now.
-	bool BeginJumpWindup();
+	// With the key still held it goes down but does not push off until ReleaseJumpWindup.
+	bool BeginJumpWindup(bool bKeyHeld = false);
+
+	// The key came up: the jump goes on, as if it had not been waited for. Returns false when none was waiting.
+	bool ReleaseJumpWindup();
+
+	// A jump waiting for its key is given up: the body eases back out of the dip, over this long (s).
+	void CancelJumpWindup();
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="0.05", Units="s"))
+	float JumpWindupEaseBackSeconds = 1.f;
 
 	// 0 when no jump is winding up, rising to 1 at the push-off.
 	float GetJumpWindupAlpha() const;
 
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	// The steep side of a low stone is walked on too, while LowThingCm is set: one no higher than that over the feet, looked
+	// at LowThingLookCm further in, on a side no steeper than LowThingMostSlopeDegrees.
+	virtual bool IsWalkable(const FHitResult& Hit) const override;
+	// Set by the gait (aedir.StepOver); 0: only ordinary slopes are walked on.
+	float LowThingCm = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="5", Units="cm"))
+	float LowThingLookCm = 45.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="45", ClampMax="88", Units="deg"))
+	float LowThingMostSlopeDegrees = 80.f;
+
 	virtual void PhysicsRotation(float DeltaTime) override;
 	virtual float GetMaxSpeed() const override;
+	virtual float GetMaxAcceleration() const override;
 	virtual bool DoJump(bool bReplayingMoves, float DeltaTime) override;
 	virtual void UpdateFromCompressedFlags(uint8 Flags) override;
 	virtual FNetworkPredictionData_Client* GetPredictionData_Client() const override;
@@ -194,17 +227,24 @@ public:
 	UFUNCTION(BlueprintPure, Category="Aedir|Movement")
 	float GetYawDeltaToControl() const;
 
+	// The top speed's share for going this way on the ground (world direction), against going straight ahead: 1 ahead, less to the side and back.
+	float GetDirectionalSpeedShare(const FVector& Direction) const;
+
 private:
 	UAedirStatsComponent* GetOwnerStats() const;
 	UAedirFootstepComponent* GetOwnerFootsteps() const;
 	float GetCarryRatio() const;
 	float GetDirectionalSpeedMultiplier() const;
+	float GetDirectionalMultiplierFor(const FVector& MoveDirection) const;
 	void SetBodyYaw(float NewYaw);
 	void UpdateSurfaceFriction();
 
 	float StairSpeedScale = 1.f;
 	float JumpWindupRemaining = 0.f;
 	bool bJumpWindupFired = false;
+	bool bJumpWindupHeld = false;
+	// How fast a given-up wind-up eases back (its seconds per second); 0 when none does.
+	float JumpWindupEaseBack = 0.f;
 	float BaseGroundFriction = 8.f;
 	float BaseBrakingDecelerationWalking = 1400.f;
 	float BaseMaxAcceleration = 1400.f;

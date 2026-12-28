@@ -95,7 +95,8 @@ namespace
 	{
 		FString XText;
 		FString YText;
-		if (!FSlateApplication::IsInitialized() || !Arguments.Split(TEXT(","), &XText, &YText))
+		// "x:y" works as "x,y", for -ExecCmds, which splits its commands at commas.
+		if (!FSlateApplication::IsInitialized() || !Arguments.Replace(TEXT(":"), TEXT(",")).Split(TEXT(","), &XText, &YText))
 		{
 			return;
 		}
@@ -122,7 +123,8 @@ namespace
 	{
 		FString XText;
 		FString YText;
-		if (!FSlateApplication::IsInitialized() || !Arguments.Split(TEXT(","), &XText, &YText))
+		// "x:y" works as "x,y", for -ExecCmds, which splits its commands at commas.
+		if (!FSlateApplication::IsInitialized() || !Arguments.Replace(TEXT(":"), TEXT(",")).Split(TEXT(","), &XText, &YText))
 		{
 			return;
 		}
@@ -149,6 +151,20 @@ namespace
 			const FPointerEvent Up(0, Position, Position, Pressed, EKeys::LeftMouseButton, 0.f, FModifierKeysState());
 			FSlateApplication::Get().ProcessMouseButtonUpEvent(Up);
 		}
+	}
+
+	// The mouse wheel turned by Delta notches over a window pixel, given as "x:y:delta".
+	void UiScriptWheel(const FString& Arguments)
+	{
+		TArray<FString> Parts;
+		Arguments.Replace(TEXT(":"), TEXT(",")).ParseIntoArray(Parts, TEXT(","));
+		if (!FSlateApplication::IsInitialized() || Parts.Num() < 3)
+		{
+			return;
+		}
+		const FVector2D Position(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]));
+		const FPointerEvent Wheel(0, Position, Position, TSet<FKey>(), EKeys::MouseWheelAxis, FCString::Atof(*Parts[2]), FModifierKeysState());
+		FSlateApplication::Get().ProcessMouseWheelOrGestureEvent(Wheel, nullptr);
 	}
 
 	// Each character as the keyboard sends it while a text box has the focus.
@@ -226,6 +242,10 @@ namespace
 			{
 				UiScriptPress(Argument, 2);
 			}
+			else if (Name == TEXT("wheel"))
+			{
+				UiScriptWheel(Argument);
+			}
 			else if (Name == TEXT("type"))
 			{
 				UiScriptType(Argument);
@@ -278,8 +298,8 @@ namespace
 	};
 
 	// Drives the menus through real Slate input, with the world paused or not. The steps are separated by "+", console commands already use "|" for themselves:
-	// open=<radial|inventory|magic|skills|map|journal|pause>, key=<key name>, move=x,y, click=x,y, rclick=x,y,
-	// down=x,y / drag=x,y / up=x,y (the left button held, moved and let go), type=<characters into the focused box>, wait=seconds,
+	// open=<radial|inventory|magic|skills|map|journal|pause>, key=<key name>, move=x,y, click=x,y, rclick=x,y (or x:y),
+	// down=x,y / drag=x,y / up=x,y (the left button held, moved and let go), wheel=x:y:notches, type=<characters into the focused box>, wait=seconds,
 	// shot=<file name>, note=<text>, exec=<console command>, close, quit. Underscores in note and exec stand for spaces.
 	FAutoConsoleCommand UiScriptCommand(
 		TEXT("aedir.UiScript"),
