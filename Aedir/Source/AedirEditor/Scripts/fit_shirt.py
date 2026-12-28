@@ -1,4 +1,4 @@
-﻿# blender -b --python fit_shirt.py -- shirt.fbx body.json out.fbx preview_prefix [skeleton.json [face.json ...]]
+﻿# blender -b --python fit_shirt.py -- shirt.fbx body.json out.fbx preview_prefix [skeleton.json [face.json ...] [braies=braies.json]]
 # Fits the A-posed linen shirt onto the bind pose of the body the creatures wear (exported with AedirImportModels
 # -ExportBody=) and skins it, keeping the garment's own cut. With skeleton.json (a body exported on the skeleton the shirt
 # is imported onto) only that skeleton's bones are used, the body's extra ones (correctives, twists) given to the nearest
@@ -10,6 +10,9 @@
 #   spread over its neighbours, never dented point by point: out of the body to a little room everywhere, and in onto the
 #   skin over the arms, shoulders, back of the neck and upper back, where a shirt sits close; the chest and belly in
 #   front keep their own fall;
+# - below the waist the skirt is drawn in to HIP_GAP outside the braies worn under it (braies=, the braies exported in
+#   their bind pose with AedirImportModels -ExportBody=), or HEM_BODY_GAP off the skin where none lie under it, so the hem
+#   falls close over the hips instead of standing out round them like a skirt;
 # - weights come from the skin right under it (trunk skin for the trunk, arm skin for the sleeves, both over the
 #   shoulders and behind the armpits);
 # - the cloth is simulated on a sparser copy (the ClothProxy section) that the garment drawn follows.
@@ -19,7 +22,8 @@ from mathutils.bvhtree import BVHTree
 argv = sys.argv[sys.argv.index("--") + 1:]
 SRC, BODY, OUT, PREVIEW = argv[0], argv[1], argv[2], argv[3]
 SKELETON = argv[4] if len(argv) > 4 else None
-EXTRA = argv[5:]
+EXTRA = [a for a in argv[5:] if not a.startswith("braies=")]
+BRAIES = next((a[len("braies="):] for a in argv[5:] if a.startswith("braies=")), None)
 
 CLEARANCE = 0.6          # cm the body keeps inside the shirt
 FIT_SHARE = 0.7          # share of the chest's bands the widening fits as it is
@@ -43,6 +47,15 @@ CURTAIN_TOP = 136.0       # height (cm) of the chest the front hangs straight fr
 CURTAIN_HALF_WIDTH = 15.0 # how far across the front hangs so, fading to the body's own shape at the sides
 SEAT_TOP = 100.0          # and the height behind it hangs straight from, off the buttocks
 SEAT_HALF_WIDTH = 15.0
+# Below the waist the skirt is drawn in, never out: to this much (cm) outside the braies, or off the skin where no braies
+# lie under it, from DRAW_FROM_Z down, fully from DRAW_FULL_Z, the sleeves left alone.
+HIP_GAP = 1.0
+HEM_BODY_GAP = 1.6
+HEM_NEAR = 9.0           # cm within which a point counts as hanging over the braies
+DRAW_FROM_Z = 108.0
+DRAW_FULL_Z = 100.0
+DRAW_ROUNDS = 4          # times it is drawn in and spread again, so the spread does not leave it short
+DRAW_SPREAD = 6          # rounds each move is spread over the neighbours
 CONFORM_SPREAD = 4       # how many neighbours over the pull is spread each round
 SMOOTH_STEPS = 24        # the cloth is smoothed this much once laid on, so the body's own shapes (the muscles, the
 SMOOTH_FLOOR = 0.8       # joints of the mannequin) do not show in it: fully where it was drawn in, this much elsewhere
@@ -307,6 +320,40 @@ def hang(side, top, half_width, label):
 hang(-1, CURTAIN_TOP, CURTAIN_HALF_WIDTH, "front")
 hang(1, SEAT_TOP, SEAT_HALF_WIDTH, "back")
 lay_on(CONFORM_ROUNDS // 2)
+# Below the waist the skirt is drawn in over the hips, to a little outside the braies under it (or the skin where there are
+# none): hung straight from the chest and the seat it stood out round them like a skirt. Only inward, spread over the
+# neighbours so the folds keep their shape, and never into the room the body keeps.
+if BRAIES:
+    b = json.load(open(BRAIES))
+    braies_pts = [FLIP(v[:3]) for v in b["verts"]]
+    braies_bvh = BVHTree.FromPolygons(braies_pts, [tuple(b["tris"][i:i + 3]) for i in range(0, len(b["tris"]), 3)], all_triangles=True)
+else:
+    braies_bvh = None
+def hem_gap(v):
+    # How far a point stands outside what it hangs over, the way out there, and the gap it should keep.
+    if braies_bvh is not None:
+        hit = braies_bvh.find_nearest(v, HEM_NEAR)
+        if hit[0] is not None:
+            nrm = hit[1] if hit[1].dot(v - hit[0]) >= 0.0 else -hit[1]
+            return (v - hit[0]).dot(nrm), nrm, HIP_GAP
+    hit = bvh.find_nearest(v, 40.0)
+    if hit[0] is None:
+        return None, None, None
+    nrm = hit[1] * NSIGN
+    return (v - hit[0]).dot(nrm), nrm, HEM_BODY_GAP
+draw_w = [(1.0 - smooth(v.z, DRAW_FULL_Z, DRAW_FROM_Z)) * (1.0 - sleeve_share[i]) for i, v in enumerate(out)]
+for _ in range(DRAW_ROUNDS):
+    move = [Vector() for _ in out]
+    for i, v in enumerate(out):
+        if draw_w[i] <= 0.0:
+            continue
+        gap, nrm, keep = hem_gap(v)
+        if gap is not None and gap > keep:
+            move[i] = -nrm * (gap - keep) * draw_w[i]
+    for _ in range(DRAW_SPREAD):
+        move = [move[i] * 0.5 + (sum((move[j] for j in nbrs[i]), Vector()) / max(len(nbrs[i]), 1)) * 0.5 for i in range(len(out))]
+    out[:] = [out[i] + move[i] for i in range(len(out))]
+print("[fit] skirt drawn in over the hips, %s" % ("outside the braies" if braies_bvh is not None else "off the skin"))
 # The last few still in are set out exactly.
 for _ in range(3):
     n = 0

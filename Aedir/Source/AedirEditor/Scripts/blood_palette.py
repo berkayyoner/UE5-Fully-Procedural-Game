@@ -10,3 +10,8 @@ DRIED_ROUGHNESS = 0.6
 SPECULAR = 0.3
 # The finest mist is the only blood that lets light through: this opaque.
 MIST_OPACITY = 0.55
+# A drop in flight: the same fresh blood, a little lighter and sharper in its sheen than blood lying on skin, because a
+# drop a few millimetres across is seen by the light through it and the glint on it; so it reads against sky and grass.
+DROP = unreal.LinearColor(0.17, 0.006, 0.0045, 1.0)
+DROP_ROUGHNESS = 0.12
+DROP_SPECULAR = 0.5

@@ -43,17 +43,15 @@ R.z = BloodSum > 0.0 ? DrySum / BloodSum : 1.0;
     float L = abs(C.w);
     float a = dot(Q, D.xyz);
     float w = dot(Q, cross(E.xyz, D.xyz));
+    // Off: how far outside the opening's clean line (below 0 inside it); u: the way along its edge, in cm.
     float Off;
-    float Strand;
-    float Loose;
+    float u;
     if (C.w < 0.0)
     {
-        // A point's hole: round, its rim torn at a few places.
+        // A point's hole: round, torn further at a few places.
         float Turn = atan2(w, a);
-        float Id = floor((Turn + 3.1416) * StrandsPerCm * L);
-        Strand = frac(sin(Id * 12.9898 + E.w * 7.13) * 43758.5453);
-        Loose = 1.0;
-        Off = length(float2(a, w)) - L * (0.85 + 0.3 * frac(sin(floor(Turn * 1.3 + E.w) * 78.233) * 43758.5453));
+        u = Turn * L;
+        Off = length(float2(a, w)) - L * (0.85 + 0.3 * (0.5 + 0.5 * sin(Turn * 3.0 + E.w * 5.1) * sin(Turn * 2.0 + E.w)));
     }
     else
     {
@@ -62,18 +60,31 @@ R.z = BloodSum > 0.0 ? DrySum / BloodSum : 1.0;
         float t = a / max(L, 0.1);
         w += D.w * 0.3 * sin(a * 0.8 + E.w);
         Off = max(abs(w) - D.w * sqrt(saturate(1.0 - t * t)), abs(a) - L);
-        float Id = floor(a * StrandsPerCm);
-        Strand = frac(sin(Id * 12.9898 + E.w * 7.13) * 43758.5453);
-        Loose = frac(sin(Id * 78.233 + E.w * 3.71) * 43758.5453);
+        u = a;
     }
     if (Off > RimCm + FrayCm) continue;
-    // The torn edge: each strand of fibre stands out into the opening its own way.
-    bool Open = Off + FrayCm * (Strand - 0.5) < 0.0;
-    // Loose threads left across a slit here and there.
-    if (Open && C.w > 0.0 && Loose < ThreadShare && abs(a) < L * 0.8) Open = false;
+    // The torn edge, worked out for each point of the cloth from the cut itself, so it stays sharp however near it is
+    // seen: the line where the weave broke wavers smoothly, and out of it into the opening stand the torn yarns (each
+    // its own length, slanting a little, tapering to a point) with finer loose fibres between them.
+    float Waver = EdgeWaverCm * (0.5 * sin(u * 2.1 + E.w) + 0.3 * sin(u * 5.3 + E.w * 2.0) + 0.2 * sin(u * 11.7 + E.w * 3.0));
+    float In = -(Off - FrayCm * 0.5 + Waver);
+    float Yu = (u + StrandSlant * In) * StrandsPerCm;
+    float YId = floor(Yu);
+    float YLen = FrayCm * frac(sin(YId * 12.9898 + E.w * 7.13) * 43758.5453);
+    float Yarn = YLen * pow(saturate(1.0 - abs(2.0 * frac(Yu) - 1.0)), TipSharp);
+    float Fu = (u - StrandSlant * In) * FineStrandsPerCm;
+    float FId = floor(Fu);
+    float FLen = FineFrayCm * frac(sin(FId * 39.3468 + E.w * 1.77) * 43758.5453);
+    float Fibre = FLen * pow(saturate(1.0 - abs(2.0 * frac(Fu) - 1.0)), TipSharp * 2.0);
+    float Strand = saturate(YLen / max(FrayCm, 0.01));
+    bool Open = In > max(Yarn, Fibre);
+    // A loose thread left straight across a slit here and there, as thin as a fine fibre.
+    float Tu = a * StrandsPerCm;
+    float Loose = frac(sin(floor(Tu) * 78.233 + E.w * 3.71) * 43758.5453);
+    if (Open && C.w > 0.0 && Loose < ThreadShare && abs(frac(Tu) - 0.5) < 0.5 * StrandsPerCm / FineStrandsPerCm * 0.4 && abs(a) < L * 0.8) Open = false;
     if (Open) R.x = 1.0;
-    // The loose strands and threads left in the opening: torn fibre, lighter than the woven cloth (told by x of 0.25).
-    else if (Off <= 0.0) R.x = max(R.x, 0.25);
+    // The torn yarns and fibres standing in the opening: lighter than the woven cloth (told by x of 0.25).
+    else if (In > 0.0) R.x = max(R.x, 0.25);
     // The rim: soaked and darkened in a soft band round the opening, less on the strands.
     float Rim = Off > 0.0 ? saturate(1.0 - Off / max(RimCm, 0.05)) : 0.35;
     R.w = max(R.w, Open ? 0.0 : Rim * (0.7 + 0.3 * Strand));
@@ -108,13 +119,14 @@ def add_marks(mat, node, custom, link, scalar, colour, col, rough, x=-150, y=900
     data = node(unreal.MaterialExpressionTextureObjectParameter, x - 700, y + 200, parameter_name="Marks",
                 texture=unreal.load_asset("/Engine/EngineResources/Black"), group="Marks")
     pins = ["Pos", "Nrm", "Marks", "StainCount", "CutCount", "StainEdgeCm", "StainWobble", "OutCm", "OutBackCm", "FacingMin",
-            "FrayCm", "RimCm", "StrandsPerCm", "ThreadShare"]
+            "FrayCm", "RimCm", "StrandsPerCm", "ThreadShare", "EdgeWaverCm", "StrandSlant", "TipSharp", "FineStrandsPerCm", "FineFrayCm"]
     marks = custom(x - 400, y, unreal.CustomMaterialOutputType.CMOT_FLOAT4, MARKS, pins)
     link(carry, marks, "Pos")
     link(carry_n, marks, "Nrm")
     link(data, marks, "Marks")
     for name, value in (("StainCount", 0.0), ("CutCount", 0.0), ("StainEdgeCm", 2.5), ("StainWobble", 0.3), ("OutCm", 12.0),
-                        ("OutBackCm", 3.0), ("FacingMin", -0.2), ("FrayCm", 0.35), ("RimCm", 0.8), ("StrandsPerCm", 6.0), ("ThreadShare", 0.07)):
+                        ("OutBackCm", 3.0), ("FacingMin", -0.2), ("FrayCm", 0.35), ("RimCm", 0.8), ("StrandsPerCm", 6.0), ("ThreadShare", 0.07),
+                        ("EdgeWaverCm", 0.12), ("StrandSlant", 0.5), ("TipSharp", 1.5), ("FineStrandsPerCm", 22.0), ("FineFrayCm", 0.18)):
         link(scalar(name, value), marks, name)
     col_out = custom(x, y - 150, unreal.CustomMaterialOutputType.CMOT_FLOAT3, COLOUR,
                      ["Base", "M", "BloodWet", "BloodDry", "BloodCover", "CutRimBlood", "CutRimDark", "FibreLift"])

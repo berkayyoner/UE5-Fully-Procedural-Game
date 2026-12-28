@@ -650,7 +650,34 @@ int32 UAedirImportModelsCommandlet::Main(const FString& Params)
 		{
 			Out += FString::Printf(TEXT("%s%u"), Index ? TEXT(",") : TEXT(""), Lod.IndexBuffer[Index]);
 		}
-		Out += TEXT("]}");
+		Out += TEXT("]");
+		// -Full: all a garment is made of besides, to make it again outside: each point's way out, its two UV sets and
+		// colour, the section it is in, and each section's material slot name and first triangle.
+		if (FParse::Param(*Params, TEXT("Full")))
+		{
+			Out += TEXT(",\"full\":[");
+			bool bFirstFull = true;
+			for (int32 Section = 0; Section < Lod.Sections.Num(); ++Section)
+			{
+				for (const FSoftSkinVertex& Vertex : Lod.Sections[Section].SoftVertices)
+				{
+					Out += FString::Printf(TEXT("%s[%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,%d,%d,%d,%d,%d]"), bFirstFull ? TEXT("") : TEXT(","),
+						Vertex.TangentZ.X, Vertex.TangentZ.Y, Vertex.TangentZ.Z, Vertex.UVs[0].X, Vertex.UVs[0].Y, Vertex.UVs[1].X, Vertex.UVs[1].Y,
+						Vertex.Color.R, Vertex.Color.G, Vertex.Color.B, Vertex.Color.A, Section);
+					bFirstFull = false;
+				}
+			}
+			Out += TEXT("],\"sections\":[");
+			const TArray<FSkeletalMaterial>& Slots = Body->GetMaterials();
+			for (int32 Section = 0; Section < Lod.Sections.Num(); ++Section)
+			{
+				const FSkelMeshSection& Of = Lod.Sections[Section];
+				Out += FString::Printf(TEXT("%s{\"slot\":\"%s\",\"base_index\":%u,\"tris\":%u,\"disabled\":%d}"), Section ? TEXT(",") : TEXT(""),
+					Slots.IsValidIndex(Of.MaterialIndex) ? *Slots[Of.MaterialIndex].MaterialSlotName.ToString() : TEXT(""), Of.BaseIndex, Of.NumTriangles, Of.bDisabled ? 1 : 0);
+			}
+			Out += TEXT("]");
+		}
+		Out += TEXT("}");
 		const bool bDone = FFileHelper::SaveStringToFile(Out, *BodyFile);
 		UE_LOG(LogAedirEditor, Display, TEXT("Exported the body to %s: %d, %d bones"), *BodyFile, bDone ? 1 : 0, Bones.GetNum());
 		return bDone ? 0 : 1;

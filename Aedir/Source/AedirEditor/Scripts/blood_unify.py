@@ -82,9 +82,9 @@ def save(asset):
 # ---- a drop in the air
 drop = fresh_material("M_BloodDrop")
 drop.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
-lib.connect_material_property(colour(drop, -400, 0, palette.FRESH), "", unreal.MaterialProperty.MP_BASE_COLOR)
-lib.connect_material_property(number(drop, -400, 150, palette.FRESH_ROUGHNESS), "", unreal.MaterialProperty.MP_ROUGHNESS)
-lib.connect_material_property(number(drop, -400, 250, palette.SPECULAR), "", unreal.MaterialProperty.MP_SPECULAR)
+lib.connect_material_property(colour(drop, -400, 0, palette.DROP), "", unreal.MaterialProperty.MP_BASE_COLOR)
+lib.connect_material_property(number(drop, -400, 150, palette.DROP_ROUGHNESS), "", unreal.MaterialProperty.MP_ROUGHNESS)
+lib.connect_material_property(number(drop, -400, 250, palette.DROP_SPECULAR), "", unreal.MaterialProperty.MP_SPECULAR)
 lib.recompile_material(drop)
 save(drop)
 
@@ -98,71 +98,8 @@ lib.connect_material_property(number(mist, -400, 250, palette.MIST_OPACITY), "",
 lib.recompile_material(mist)
 save(mist)
 
-# ---- a stain where a drop landed
-STAIN_CODE = """
-// UV.x runs along the decal's length (the way the drop went, its tail at the far end), UV.y across it.
-float L = (UV.x * 2.0 - 1.0) * Way;
-float A = UV.y * 2.0 - 1.0;
-float Seed = DC.g * 61.0;
-float Body = clamp(DC.b, 0.05, 1.0);
-float Aspect = clamp(DC.a, 0.05, 1.0);
-// The body: as wide as the drop spread, drawn out along its length, its edge scalloped where the blood was thrown on.
-float C = -1.0 + Body;
-float2 Q = float2((L - C) / Body, A);
-float R = length(Q);
-float Turn = atan2(Q.y, Q.x);
-float Edge = 0.9 + 0.045 * sin(Turn * 7.0 + Seed) + 0.03 * sin(Turn * 13.0 + Seed * 2.1) + 0.02 * sin(Turn * 23.0 + Seed * 3.7);
-float Spot = saturate((Edge - R) * 14.0);
-// The tail past it, narrowing to a point, with a bead of blood at its end: only on a stain drawn out.
-float Drawn = step(Body, 0.97);
-float From = C + Body * 0.55;
-float T = saturate((L - From) / max(1.0 - From, 0.001));
-float Thin = 0.34 * pow(1.0 - T, 1.3) * step(From, L);
-float Tail = saturate((Thin - abs(A + 0.05 * sin(L * 7.0 + Seed))) * 22.0) * Drawn;
-float Bead = saturate((0.16 - length(float2((L - (1.0 - 0.2 * Aspect)) / Aspect, A))) * 22.0) * Drawn;
-float Shape = max(Spot, max(Tail, Bead));
-// Dried from the edge in, fast at first and then slowly.
-float Rim = 1.0 - saturate((Edge - R) * 3.0);
-float Dry = saturate(pow(saturate((Time - DC.r) / max(DrySeconds, 1.0)), 0.6) * (1.0 + 0.6 * Rim));
-return float2(Shape, Dry);
-"""
-splat = unreal.load_asset(FOLDER + "/M_Blood_Splat")
-lib.delete_all_material_expressions(splat)
-splat.set_editor_property("material_domain", unreal.MaterialDomain.MD_DEFERRED_DECAL)
-splat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
-uv = node(splat, unreal.MaterialExpressionTextureCoordinate, -1200, 0)
-told = node(splat, unreal.MaterialExpressionDecalColor, -1200, 150)
-clock = node(splat, unreal.MaterialExpressionTime, -1200, 300)
-dries = node(splat, unreal.MaterialExpressionScalarParameter, -1200, 400, parameter_name="DrySeconds", default_value=270.0)
-way = node(splat, unreal.MaterialExpressionScalarParameter, -1200, 500, parameter_name="TailWay", default_value=1.0)
-stain = shape(splat, -900, 200, STAIN_CODE, unreal.CustomMaterialOutputType.CMOT_FLOAT2, UV=uv, Time=clock, DrySeconds=dries, Way=way)
-pins = list(stain.get_editor_property("inputs"))
-told_pin = unreal.CustomInput()
-told_pin.set_editor_property("input_name", "DC")
-pins.append(told_pin)
-stain.set_editor_property("inputs", pins)
-link(told, stain, "DC", "RGBA")
-shaped = node(splat, unreal.MaterialExpressionComponentMask, -650, 100, r=True, g=False, b=False, a=False)
-dried = node(splat, unreal.MaterialExpressionComponentMask, -650, 300, r=False, g=True, b=False, a=False)
-link(stain, shaped, "")
-link(stain, dried, "")
-tone = node(splat, unreal.MaterialExpressionLinearInterpolate, -400, 0)
-link(colour(splat, -650, -100, palette.FRESH), tone, "A")
-link(colour(splat, -650, 0, palette.DRIED), tone, "B")
-link(dried, tone, "Alpha")
-dull = node(splat, unreal.MaterialExpressionLinearInterpolate, -400, 200)
-link(number(splat, -650, 400, palette.FRESH_ROUGHNESS), dull, "A")
-link(number(splat, -650, 500, palette.DRIED_ROUGHNESS), dull, "B")
-link(dried, dull, "Alpha")
-fade = node(splat, unreal.MaterialExpressionScalarParameter, -650, 600, parameter_name="Fade", default_value=1.0)
-lifetime = node(splat, unreal.MaterialExpressionDecalLifetimeOpacity, -650, 700)
-seen = shape(splat, -400, 500, "return saturate(S * F * Life);", S=shaped, F=fade, Life=lifetime)
-lib.connect_material_property(tone, "", unreal.MaterialProperty.MP_BASE_COLOR)
-lib.connect_material_property(dull, "", unreal.MaterialProperty.MP_ROUGHNESS)
-lib.connect_material_property(number(splat, -400, 350, palette.SPECULAR), "", unreal.MaterialProperty.MP_SPECULAR)
-lib.connect_material_property(seen, "", unreal.MaterialProperty.MP_OPACITY)
-lib.recompile_material(splat)
-save(splat)
+# ---- a stain where a drop landed, and a pool where drops ran together (blood_splat.py, which can also be run alone)
+import blood_splat
 
 # ---- bruises on the skin: the skin itself tinted, nothing of their own over it
 blood = unreal.load_asset(FOLDER + "/M_AedirBloodSkin")

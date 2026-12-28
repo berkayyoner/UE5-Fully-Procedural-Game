@@ -5,9 +5,12 @@
 # elastic waistband tied with a drawstring at the front, the legs ending a hand's breadth down the thigh in a turned hem.
 # Nothing is fitted from another model, so there is nothing to stretch out of shape: the cloth is lofted round the body.
 # - The body (exported with AedirImportModels -ExportBody=) is cut across at every height; the cloth goes round the outer
-#   hull of each cut (the buttocks bridged as cloth bridges them, never pulled into the cleft), ROOM off it: the seat
-#   above the crotch, each leg below it, the two legs meeting under the crotch along a gusset seam.
-# - The waistband is gathered into GATHERS folds that die out below it; the legs widen to the hem and hang in soft folds.
+#   hull of each cut, ROOM off it: the seat above the crotch, each leg below it, the two legs meeting under the crotch
+#   along a gusset seam.
+# - The waistband is gathered into GATHERS folds that die out below it; the legs narrow to a hem drawn in round the thigh.
+# - The braies as cut are let fall onto the body in a cloth simulation, held by the band and the hems: the linen settles
+#   into the cleft and under the seat, sags and folds where it is slack, and lies on the body instead of standing round
+#   it as a shell. The stitching and the wear are laid on the cut, so they stay where they were sewn.
 # - The top and the hems are turned over inside, so the openings show the cloth's thickness, not a paper edge.
 # - Weights come from the skin under each point, smoothed over the cloth; the drawstring follows the pelvis.
 # - The linen's colour, normal and masks are drawn here as a tiling weave (T_MedievalBraies_A/N/RMF.png).
@@ -29,30 +32,57 @@ os.makedirs(OUTDIR, exist_ok=True)
 
 WAIST_ABOVE_PELVIS = 12.0  # cm the top of the waistband stands over the pelvis bone: on the waist, not low on the hips
 BAND_CM = 3.2              # how tall the waistband is
-HEM_INNER_CM = 9.0         # the hem lies this far under the crotch on the inside of the leg
-HEM_OUTER_CM = 5.0         # and this far on the outside, the leg opening rising to the side
+HEM_INNER_CM = 11.0        # the hem lies this far under the crotch on the inside of the leg (a third of the way to the knee)
+HEM_OUTER_CM = 9.0         # and this far on the outside, the leg opening rising to the side
 WAIST_ROOM = 1.0           # cm the elastic stands off the skin
-SEAT_ROOM = 1.3            # round the hips and the seat: close, or it stands off them like a woman's
-LEG_ROOM_TOP, LEG_ROOM_HEM = 2.8, 3.9   # the legs widen to the hem
-INNER_ROOM = 1.6           # the inside of a leg keeps closer, where the thighs meet
-CROTCH_SAG = 2.2           # cm the gusset hangs under the body
+SEAT_ROOM = 2.5            # round the hips and the seat as cut: the drape below lays the slack onto the body
+SEAT_ROOM_FRONT = 1.4      # and over the belly and the groin, closer: slack there hangs as a tent over the crotch
+SEAT_FOLLOW = 0.6          # how far the seat follows the body's hollows (the cleft, the small of the back) rather than
+                           # bridging them like a drum: 0 bridged, 1 drawn into them
+SEAT_FOLLOW_DEG = 7.0      # the skin within this angle either side of a point's way out holds the cloth up there
+LEG_ROOM_TOP, LEG_ROOM_HEM = 2.4, 0.5   # the legs roomy at the top, narrowing to the hem more than the thigh does: the
+                                        # hem drawn in round the thigh, never flared out like a swimmer's shorts
+INNER_ROOM, INNER_ROOM_HEM = 1.1, 0.6   # the inside of a leg keeps closer, where the thighs meet, and closer still at the hem
+CROTCH_SAG = 1.2           # cm the gusset hangs under the body
+EVEN_COLUMNS = 1.0         # how far down the leg the columns are spread evenly round it (0 each keeps its top point's way)
+GUSSET_QUICK = 0.6         # how much sooner the inside of a leg leaves the gusset for the thigh (0 as soon as the outside)
 GATHERS = 26               # folds the waistband draws the cloth into
-GATHER_CM = 0.55           # how deep they are just under the band
+GATHER_CM = 1.0            # how deep they are just under the band
 GATHER_FADE_CM = 7.0       # and how far down they die out
 LEG_FOLD_CM = 0.45         # soft folds down the legs, deepest at the hem
 K = 26                     # points round each half of the seat
 M = 9                      # spans along the gusset between front and back
 ROW_CM = 1.2               # rows of the seat this far apart
-LEG_ROWS = 9
+LEG_ROWS = 14
 TILE_CM = 44.0             # the weave repeats every this many centimetres: further than any one view of the cloth
 LINING_CM = 0.14           # the cloth's thickness: its inside is a second face this far in, the weave on it too
-WEIGHT_ROUNDS = 10
+WEIGHT_ROUNDS = 2          # rounds the skin's weights are smoothed over the cloth: few, so the cloth over the groin moves
+                           # as the skin under it does when the thigh swings up, not dragged back by the pelvis round it
+INFLUENCES = 8             # bones each point follows, as many as the skin under it: fewer and the leg runs ahead of it
+LEG_SKIN_FROM_CM, LEG_SKIN_CM = 2.0, 4.0   # from this far under the crotch the legs take the skin's own weights, fully
+                                          # this much lower: the hem goes with the thigh as the hip bends, never into it
 FRAY_CM, FRAY_OUT_CM = 0.7, 0.12   # the frayed strip under the hem's fold, and how far it leans out
 HEM_STITCH_CM = 1.0        # the turned hem is sewn down this far over its fold
+HEM_LIP_IN_CM = 0.2        # the turned-up lip inside the hem lies this far in from it: the hem sits close round the thigh
 BAND_STITCH_CM = 0.3       # the casing the elastic runs in is sewn this far under the band
 CORD_PROXY_CM = 1.2         # how wide the strip the bow's cord is simulated on is
 END_KNOT_CM = 0.5           # how thick the knot tied at each end of the bow's cord is
 SEAM_REACH_CM = 4.0        # the seam distance written for the material is held at this, further off
+# The cloth as cut is then let fall onto the body as linen does: held by the band, it settles under its own weight against
+# the skin for DRAPE_FRAMES frames of a cloth simulation, drawn in a little as worn linen is (DRAPE_SHRINK of its size),
+# so it lies into the cleft and under the seat, sags where it is slack and folds where it is gathered, rather than
+# standing round the body as a shell. The stitching and the wear stay where they were cut.
+DRAPE_FRAMES = 90
+DRAPE_SHRINK = 0.02        # how much the linen draws in on the body (0 none)
+DRAPE_MASS = 0.15          # kg each point of the cloth weighs in the simulation
+DRAPE_STRETCH = 20.0       # how stiffly the linen resists stretching and squashing
+DRAPE_SHEAR = 8.0
+DRAPE_BEND = 0.5           # how stiffly it bends: low, so it folds rather than holding a curve
+DRAPE_SKIN_CM = 0.35       # how near the skin it may settle
+DRAPE_CLEAR_CM = 0.3       # and after it no point is left nearer than this, so no skin shows through the folds
+DRAPE_FRICTION = 8.0       # how much the skin holds it where it lies
+DRAPE_SOFTEN = 1           # rounds the settled folds are softened in, so they are broad and rounded as linen's are, not
+                           # the simulation's small ripples
 TROUSERS = len(argv) > 4 and argv[4] == "trousers"
 WOOL = (74, 63, 52)       # the trousers' wool; the braies are undyed linen
 LINEN = (201, 189, 163)
@@ -61,8 +91,11 @@ if TROUSERS:
     WAIST_ABOVE_PELVIS, BAND_CM = 14.0, 4.0
     GATHERS, GATHER_CM = 16, 0.4
     SEAT_ROOM, LEG_ROOM_TOP = 1.7, 3.2
+    SEAT_FOLLOW, INNER_ROOM, CROTCH_SAG = 0.0, 1.6, 2.2
+    DRAPE_FRAMES = 0   # the trousers keep the shape they are cut to, over the bands
     LEG_ROWS = 34
     LEG_FOLD_CM = 0.5
+    WEIGHT_ROUNDS, INFLUENCES = 10, 4   # the trousers as they were weighted: roomy, they stand clear of the leg
 ANKLE_ABOVE_CM = 6.0      # the trousers end this far over the ankle joint, into the bands
 BAND_FROM_KNEE_CM = 9.0   # the shin bands wind up to this far under the knee
 BAND_WIDTH_CM, BAND_PITCH_CM = 4.2, 3.0
@@ -200,12 +233,47 @@ def seat_room(z):
     s = min(max((waist_z - BAND_CM - z) / 6.0, 0.0), 1.0)
     return WAIST_ROOM + (SEAT_ROOM - WAIST_ROOM) * (s * s * (3 - 2 * s))
 
+section_cache = {}
+def seat_skin(z):
+    key = round(z, 2)
+    if key not in section_cache:
+        section_cache[key] = np.array([(p.x, p.y) for p in section(z)]).reshape(-1, 2)
+    return section_cache[key]
+
+def follow_reach(z, c, way, r_hull):
+    """How far out the skin itself reaches near the way (the hull bridges the hollows; this goes into them)."""
+    skin = seat_skin(z) - np.array((c.x, c.y))
+    if len(skin) == 0:
+        return r_hull
+    dist = np.linalg.norm(skin, axis=1)
+    along = skin @ np.array((way.x, way.y))
+    near = along > dist * math.cos(math.radians(SEAT_FOLLOW_DEG))
+    if not near.any():
+        return r_hull
+    return min(float(along[near].max()), r_hull)
+
+def front_share(z, way):
+    # How much of the closer front room a point of the seat takes: none on the band, all of it at the front middle under
+    # it, easing round to none at the sides.
+    if TROUSERS or z > waist_z - BAND_CM:
+        return 0.0
+    under = min(max((waist_z - BAND_CM - z) / 6.0, 0.0), 1.0)
+    ahead = min(max(-way.y / 0.8, 0.0), 1.0)
+    return under * ahead * ahead
+
 def seat_point(z, k, half):
     h, c = seat_hull(z)
     way = seat_way(k, half)
     r = ray_hull(h, c, way)
+    # Under the band the cloth goes some way into the hollows it would otherwise bridge.
+    below = min(max((waist_z - BAND_CM - z) / 4.0, 0.0), 1.0)
+    # Only behind, into the cleft of the seat: at the front the cloth bridges the groin flat, where following the skin
+    # notched the front of the crotch seam.
+    behind = min(max((way.y + 0.2) / 0.5, 0.0), 1.0)
+    if SEAT_FOLLOW > 0 and below > 0 and behind > 0:
+        r += (follow_reach(z, c, way, r) - r) * SEAT_FOLLOW * below * behind
     arc = (k / K) * 0.5 + (0.5 if half > 0 else 0.0)
-    out = c + way * (r + seat_room(z) + gather(z, arc))
+    out = c + way * (r + seat_room(z) - (SEAT_ROOM - SEAT_ROOM_FRONT) * front_share(z, way) + gather(z, arc))
     return Vector((out.x, out.y, z))
 
 # ---- rows: the turned-over top, the band and the seat down to the crotch, then the two legs.
@@ -263,15 +331,19 @@ back_p, front_p = pts[back_id], pts[front_id]
 # The gusset runs under the crotch from the front middle to the back middle, hanging CROTCH_SAG under the skin there.
 def body_bottom(y):
     best = crotch_z
-    for v in verts:
-        if abs(v.x - MID_X) < 1.5 and abs(v.y - y) < 1.5 and knee_z < v.z < pelvis.z and v.z < best + 3:
+    for i_, v in enumerate(verts):
+        # The trunk's own skin only: where the thighs touch lower down their skin meets in the middle too, and the gusset
+        # followed it down between them, a pouch hanging 8 cm under the crotch that read as something in the braies.
+        if top[i_] in PELVIS_BONES and abs(v.x - MID_X) < 1.5 and abs(v.y - y) < 1.5 and knee_z < v.z < pelvis.z and v.z < best + 3:
             best = min(best, v.z) if v.z > crotch_z - 6 else best
     return best
 gusset = []
 for m in range(1, M):
     s = m / M
     y = front_p.y + (back_p.y - front_p.y) * s
-    z = min(front_p.z + (back_p.z - front_p.z) * s, body_bottom(y)) - CROTCH_SAG * math.sin(math.pi * s) ** 0.5
+    # The sag eases in from the front and the back seams (a plain sine, not its root, which dropped it at once and
+    # pinched a knot where the gusset meets the front seam).
+    z = min(front_p.z + (back_p.z - front_p.z) * s, body_bottom(y)) - CROTCH_SAG * math.sin(math.pi * s)
     gusset.append(len(pts))
     pts.append(Vector((MID_X, y, z)))
 
@@ -302,6 +374,7 @@ def trouser_fold(z, arc, half):
 
 legs = {}
 hem_rows = {}
+hem_extra = {}   # the hem's turned-over fold, its lip inside and the frayed strip: each by the hem point it hangs from
 fray_ends = set()
 for half in (1, -1):
     # The top ring: back middle, the outside of this half to the front middle, then the gusset back.
@@ -313,6 +386,25 @@ for half in (1, -1):
     inner_dir = Vector((-LEFT_SIGN * half, 0))
     prev = top_ring
     leg_rings = [top_ring]
+    # The columns' ways round the leg. Seen from the leg's middle the top ring's points crowd together where the leg meets
+    # the gusset at the front, and a column per point down the leg drew them into one hard crease from the crotch to the
+    # hem, a tube between the legs; lower down they are spread evenly round the leg by their share of the top ring's length.
+    c0 = leg_hull(min(tp.z for tp in tops), half)[1]
+    angles = []
+    for tp in tops:
+        ang = math.atan2(tp.y - c0.y, tp.x - c0.x)
+        if angles:
+            while ang - angles[-1] > math.pi:
+                ang -= 2 * math.pi
+            while ang - angles[-1] < -math.pi:
+                ang += 2 * math.pi
+        angles.append(ang)
+    sweep = 2 * math.pi if angles[-1] > angles[0] else -2 * math.pi
+    lengths = [0.0]
+    for j in range(1, L + 1):
+        ta, tb = tops[j - 1], tops[j % L]
+        lengths.append(lengths[-1] + math.hypot(tb.x - ta.x, tb.y - ta.y))
+    even_angles = [angles[0] + sweep * lengths[j] / lengths[-1] for j in range(L)]
     for r in range(1, LEG_ROWS + 1):
         t = r / LEG_ROWS
         ids = []
@@ -331,6 +423,12 @@ for half in (1, -1):
             if way.length < 1e-6:
                 way = inner_dir.copy()
             way.normalize()
+            even = 0.0 if TROUSERS else EVEN_COLUMNS * min(t / 0.35, 1.0)
+            if even > 0.0:
+                ang = math.atan2(way.y, way.x)
+                turn = (even_angles[j] - ang + math.pi) % (2 * math.pi) - math.pi
+                ang += turn * even
+                way = Vector((math.cos(ang), math.sin(ang)))
             rr = ray_hull(h, c, way)
             inward = max(way.dot(inner_dir), 0.0)
             arc = j / L
@@ -338,11 +436,12 @@ for half in (1, -1):
                 room = trouser_room(zt, inward)
                 fold = trouser_fold(zt, arc, half)
             else:
-                room = (LEG_ROOM_TOP + (LEG_ROOM_HEM - LEG_ROOM_TOP) * t) * (1 - inward) + (INNER_ROOM + 0.8 * t) * inward
+                room = (LEG_ROOM_TOP + (LEG_ROOM_HEM - LEG_ROOM_TOP) * t) * (1 - inward) + (INNER_ROOM + (INNER_ROOM_HEM - INNER_ROOM) * t) * inward
                 fold = LEG_FOLD_CM * t * (0.6 * math.sin(2 * math.pi * 7 * arc + half) + 0.4 * math.sin(2 * math.pi * 3 * arc + 2.1 * half))
             target = c + way * (rr + room + fold)
-            # Down from the gusset and the seat it comes round onto the leg over the first rows.
-            w = min(t / (0.12 if TROUSERS else 0.45), 1.0)
+            # Down from the gusset and the seat it comes round onto the leg over the first rows; on the inside of the leg
+            # sooner, so the gusset does not hang on down between the thighs as a fin.
+            w = min(t / (0.12 if TROUSERS else 0.45 * (1.0 - GUSSET_QUICK * inward)), 1.0)
             w = w * w * (3 - 2 * w)
             flat = Vector((tops[j].x, tops[j].y)) * (1 - w) + target * w
             p = Vector((flat.x, flat.y, zt))
@@ -363,7 +462,7 @@ for half in (1, -1):
         fold_ids.append(len(pts))
         pts.append(Vector((p.x + way.x * 0.25, p.y + way.y * 0.25, p.z - 0.45)))
         lip_ids.append(len(pts))
-        pts.append(Vector((p.x - way.x * 0.35, p.y - way.y * 0.35, p.z + 1.3)))
+        pts.append(Vector((p.x - way.x * HEM_LIP_IN_CM, p.y - way.y * HEM_LIP_IN_CM, p.z + 1.3)))
     leg_rings += [fold_ids, lip_ids]
     for a, b in zip(leg_rings, leg_rings[1:]):
         for j in range(L):
@@ -374,6 +473,9 @@ for half in (1, -1):
                 faces.append((a[jj], a[j], b[j], b[jj]))
     legs[half] = leg_rings
     hem_rows[half] = [pts[i].copy() for i in last]
+    for j, i in enumerate(last):
+        hem_extra[fold_ids[j]] = i
+        hem_extra[lip_ids[j]] = i
     # The braies' hem frays: a narrow strip hangs on from the fold, the material showing only loose threads of it.
     if not TROUSERS:
         fringe_ids = []
@@ -383,6 +485,7 @@ for half in (1, -1):
             way = Vector((p.x - c.x, p.y - c.y))
             way.normalize()
             fringe_ids.append(len(pts))
+            hem_extra[len(pts)] = last[j]
             pts.append(Vector((p.x + way.x * FRAY_OUT_CM, p.y + way.y * FRAY_OUT_CM, p.z - FRAY_CM)))
         fray_ends.update(fringe_ids)
         for j in range(L):
@@ -464,6 +567,79 @@ sm.factor, sm.iterations = 0.35, 2
 bpy.context.view_layer.objects.active = obj
 obj.select_set(True)
 bpy.ops.object.modifier_apply(modifier="Soft")
+# ---- the drape: the cloth as cut let fall onto the body, held by its band, the simulation in metres as its weights and
+# stiffnesses are. The hem's turned-over fold, lip and frayed strip are left out of it.
+cut_co = [v.co.copy() for v in me.vertices]
+if DRAPE_FRAMES > 0:
+    drape_skin = bpy.data.meshes.new("DrapeSkin")
+    drape_skin.from_pydata([tuple(v) for v in verts], [], body_tris)
+    drape_skin.update()
+    skin_obj = bpy.data.objects.new("DrapeSkin", drape_skin)
+    bpy.context.scene.collection.objects.link(skin_obj)
+    skin_obj.scale = (0.01, 0.01, 0.01)
+    skin_obj.modifiers.new("Collision", "COLLISION")
+    skin_obj.collision.thickness_outer = DRAPE_SKIN_CM * 0.01
+    skin_obj.collision.cloth_friction = DRAPE_FRICTION
+    drape_me = bpy.data.meshes.new("Drape")
+    drape_me.from_pydata([tuple(c) for c in cut_co], [], [tuple(poly.vertices) for poly in me.polygons if not any(k in hem_extra for k in poly.vertices)])
+    drape_me.update()
+    drape_obj = bpy.data.objects.new("Drape", drape_me)
+    bpy.context.scene.collection.objects.link(drape_obj)
+    drape_obj.scale = (0.01, 0.01, 0.01)
+    held = drape_obj.vertex_groups.new(name="Held")
+    # Held: the band, and the turned hem, sewn double and holding its round.
+    held.add([i for i, c in enumerate(cut_co) if c.z > waist_z - BAND_CM - 0.3 or i in hem_extra or i in hem_extra.values()], 1.0, "REPLACE")
+    cloth = drape_obj.modifiers.new("Cloth", "CLOTH")
+    cs = cloth.settings
+    cs.quality = 8
+    cs.mass = DRAPE_MASS
+    cs.tension_stiffness = cs.compression_stiffness = DRAPE_STRETCH
+    cs.shear_stiffness = DRAPE_SHEAR
+    cs.bending_stiffness = DRAPE_BEND
+    cs.air_damping = 2.0
+    cs.shrink_min = DRAPE_SHRINK
+    cs.vertex_group_mass = "Held"
+    cc = cloth.collision_settings
+    cc.distance_min = DRAPE_SKIN_CM * 0.01
+    cc.collision_quality = 4
+    cc.use_self_collision = False
+    cloth.point_cache.frame_start, cloth.point_cache.frame_end = 1, DRAPE_FRAMES
+    scn_ = bpy.context.scene
+    scn_.frame_start, scn_.frame_end = 1, DRAPE_FRAMES
+    for frame in range(1, DRAPE_FRAMES + 1):
+        scn_.frame_set(frame)
+    settled = drape_obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
+    draped = [v.co.copy() for v in settled.vertices]
+    held_ids = {i for i, c in enumerate(cut_co) if c.z > waist_z - BAND_CM - 0.3 or i in hem_extra or i in hem_extra.values()}
+    near = [set() for _ in draped]
+    for e in drape_me.edges:
+        a, b = e.vertices
+        near[a].add(b)
+        near[b].add(a)
+    for _ in range(DRAPE_SOFTEN):
+        draped = [c if i in held_ids or not near[i] else c * 0.5 + sum((draped[j] for j in near[i]), Vector()) * (0.5 / len(near[i])) for i, c in enumerate(draped)]
+    skin_tree = BVHTree.FromPolygons([tuple(v) for v in verts], body_tris)
+    lifted = 0
+    for i, c in enumerate(draped):
+        # The band stays as gathered; the hem's turned-up lip inside is lifted too, so no skin shows through it when the
+        # leg bends.
+        if cut_co[i].z > waist_z - BAND_CM - 0.3:
+            continue
+        loc, normal, _, _ = skin_tree.find_nearest(c)
+        if loc is not None and (c - loc).dot(normal) < DRAPE_CLEAR_CM:
+            draped[i] = loc + normal * DRAPE_CLEAR_CM
+            lifted += 1
+    print("[braies] draped: %d points lifted off the skin" % lifted)
+    moved = sorted((draped[i] - cut_co[i]).length for i in range(len(cut_co)))
+    sags = sorted(cut_co[i].z - draped[i].z for i in range(len(cut_co)))
+    print("[braies] draped: moved middle %.2f, one in ten over %.2f, most %.2f cm; sagged most %.2f cm" % (
+        moved[len(moved) // 2], moved[len(moved) * 9 // 10], moved[-1], sags[-1]))
+    for i, v in enumerate(me.vertices):
+        v.co = draped[i]
+    me.update()
+    drape_obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh_clear()
+    for o in (drape_obj, skin_obj):
+        bpy.data.objects.remove(o, do_unlink=True)
 # The inside: the whole cloth again, a thickness in and facing the body, so a look into a leg or under the band finds
 # cloth and not the back of a face.
 bm = bmesh.new()
@@ -597,6 +773,9 @@ if cord_mat:
     po.select_set(True)
     string_objs.append(po)
 cloth_count = len(me.vertices)
+# Where each point of the cloth (its inside a copy of the outside, after it) was cut, before the drape.
+def cut_of(i):
+    return cut_co[i % len(cut_co)]
 obj.select_set(True)
 bpy.context.view_layer.objects.active = obj
 bpy.ops.object.join()
@@ -717,8 +896,8 @@ if not TROUSERS:
             point_seam[i] = (SEAM_REACH_CM, 0.0)
             point_look[i] = (0.15, 0.0, 0.0)
         else:
-            point_seam[i] = seams_of(v.co)
-            point_look[i] = looks_of(v.co)
+            point_seam[i] = seams_of(cut_of(i))
+            point_look[i] = looks_of(cut_of(i))
         w, s, b = point_look[i]
         col.data[i].color = (w, s, b, fray_vals[i].value)
     for loop in me.loops:
@@ -777,6 +956,7 @@ for e in me.edges:
     a, b = e.vertices
     nbrs[a].add(b)
     nbrs[b].add(a)
+skin_raw = list(raw)
 for r in range(WEIGHT_ROUNDS):
     nxt = []
     for i, w in enumerate(raw):
@@ -790,6 +970,14 @@ for r in range(WEIGHT_ROUNDS):
                 mix[b] = mix.get(b, 0) + x * share
         nxt.append(mix)
     raw = nxt
+if not TROUSERS:
+    for i in range(cloth_count):
+        own = min(max((crotch_z - LEG_SKIN_FROM_CM - cut_of(i).z) / LEG_SKIN_CM, 0.0), 1.0)
+        if own > 0.0:
+            mix = {b: x * (1.0 - own) for b, x in raw[i].items()}
+            for b, x in skin_raw[i].items():
+                mix[b] = mix.get(b, 0.0) + x * own
+            raw[i] = mix
 
 arm_data = bpy.data.armatures.new("Armature")
 arm_obj = bpy.data.objects.new("Armature", arm_data)
@@ -815,7 +1003,7 @@ for eb, x, y, z, pos in ebs.values():
 bpy.ops.object.mode_set(mode="OBJECT")
 groups = {}
 for i in range(len(co)):
-    best = sorted(raw[i].items(), key=lambda e: -e[1])[:4]
+    best = sorted(raw[i].items(), key=lambda e: -e[1])[:INFLUENCES]
     tot = sum(w for _, w in best)
     for b, w in best:
         if w / tot > 0.02:
@@ -917,14 +1105,20 @@ scn = bpy.context.scene
 scn.render.engine = "BLENDER_WORKBENCH"
 scn.render.resolution_x, scn.render.resolution_y = (560, 900) if TROUSERS else (700, 700)
 focus = Vector((0, 0, (waist_z + ankle_z) * 0.5 if TROUSERS else (waist_z + crotch_z) * 0.5 - 4))
-for name, direction in (("front", (0, -1, 0.05)), ("side", (1, 0, 0.05)), ("back", (0, 1, 0.05)), ("aslant", (0.7, -0.7, 0.3)), ("under", (0.3, -0.4, -0.85))):
+# The crotch close from the front and aslant too, where a seam or a fold that is wrong shows first.
+crotch_focus = Vector((MID_X, 0, crotch_z - 2))
+views = [("front", (0, -1, 0.05), focus, None), ("side", (1, 0, 0.05), focus, None), ("back", (0, 1, 0.05), focus, None),
+         ("aslant", (0.7, -0.7, 0.3), focus, None), ("under", (0.3, -0.4, -0.85), focus, None)]
+if not TROUSERS:
+    views += [("crotch", (0, -1, 0.1), crotch_focus, 24), ("crotch_aslant", (0.5, -0.85, 0.15), crotch_focus, 24)]
+for name, direction, at, scale in views:
     cam = bpy.data.cameras.new(name)
     cam.type = "ORTHO"
-    cam.ortho_scale = 112 if TROUSERS else 62
+    cam.ortho_scale = scale or (112 if TROUSERS else 62)
     o = bpy.data.objects.new(name, cam)
     scn.collection.objects.link(o)
     dd = Vector(direction).normalized()
-    o.location = focus + dd * 400
+    o.location = at + dd * 400
     o.rotation_euler = (-dd).to_track_quat("-Z", "Y").to_euler()
     cam.clip_end = 2000
     scn.camera = o

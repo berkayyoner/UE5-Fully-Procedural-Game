@@ -27,6 +27,7 @@ public class AedirEditor : ModuleRules
 			"Landscape",
 			"MeshDescription",
 			"StaticMeshDescription",
+			"SkeletalMeshDescription",
 			"ClothingSystemEditorInterface",
 			"ClothingSystemRuntimeCommon",
 			"ClothingSystemRuntimeInterface",

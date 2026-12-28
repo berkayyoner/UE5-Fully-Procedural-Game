@@ -265,6 +265,22 @@ link(fray, kept, "A")
 link(whole, kept, "B")
 attrs_pin(kept, ("OpacityMask",))
 
+# The linen drawn a little nearer the eye than it lies, below the band: where a high knee or a long stride swings the thigh
+# into the groin the skin under it passes a few millimetres through the cloth, and drawn this way the cloth still hides
+# it. Moved straight at the eye, the cloth keeps its outline; the band, where other clothes may lie close over it, stays.
+to_eye = node(unreal.MaterialExpressionSubtract, -900, 1500)
+link(node(unreal.MaterialExpressionCameraPositionWS, -1100, 1450), to_eye, "A")
+link(node(unreal.MaterialExpressionWorldPosition, -1100, 1550, world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS), to_eye, "B")
+eye_dir = node(unreal.MaterialExpressionNormalize, -700, 1500)
+link(to_eye, eye_dir, "VectorInput")
+NEARER = "return EyeDir * NearerCm * saturate((NearerTopCm - Pre.z) / max(NearerFadeCm, 0.01));"
+nearer = custom(-500, 1500, unreal.CustomMaterialOutputType.CMOT_FLOAT3, NEARER, ["EyeDir", "Pre", "NearerCm", "NearerTopCm", "NearerFadeCm"])
+link(eye_dir, nearer, "EyeDir")
+link(node(unreal.MaterialExpressionPreSkinnedPosition, -700, 1600), nearer, "Pre")
+for name, value in (("NearerCm", 1.0), ("NearerTopCm", 103.0), ("NearerFadeCm", 3.0)):
+    link(scalar(name, value), nearer, name)
+attrs_pin(nearer, ("WorldPositionOffset",))
+
 lib.recompile_material(mat)
 assets.save_loaded_asset(mat)
 say("saved %s, %d expressions" % (mat.get_path_name(), lib.get_num_material_expressions(mat)))
