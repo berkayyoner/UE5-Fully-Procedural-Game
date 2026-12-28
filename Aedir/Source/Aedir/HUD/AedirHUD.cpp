@@ -911,7 +911,11 @@ void AAedirHUD::DrawLookTarget(const AAedirCreature* Creature)
 		DrawMesh(*Canvas->Canvas, Mesh);
 	}
 
-	// Anybody else looked at has their name over their head, and the key to talk to them when they are near enough.
+	// Anybody else looked at has their name over their head, and the key to talk to them when they are near enough; a follower
+	// the key would speak to, though not in the middle of the view, comes before them.
+	bool bTapIsHands = false;
+	const AAedirNpc* ToOrder = Player ? Player->FindFollowerToOrder(bTapIsHands) : nullptr;
+	Npc = ToOrder ? ToOrder : Npc;
 	if (!Npc || Npc == Foe)
 	{
 		return;
@@ -930,7 +934,7 @@ void AAedirHUD::DrawLookTarget(const AAedirCreature* Creature)
 	const bool bTakesOrders = Asker && Npc->Role_Npc == EAedirNpcRole::Follower;
 	if (Npc->CanTalkTo(Creature) && FVector::Dist(Npc->GetActorLocation(), Creature->GetActorLocation()) <= (bTakesOrders ? Asker->FollowerOrderRangeCm : HudTalkRangeCm))
 	{
-		AedirUIStyle::DrawText(*Canvas, bTakesOrders ? TEXT("[E] Talk   Hold [E] Orders") : TEXT("[F] Talk"), LightFont(HudWorldLabelFontSize * 0.85f * Scale, 20), Spot + FVector2f(0.f, MeasureText(Name, Font).Y + 2.f * Scale), TextDim, EAedirTextAlign::Center, 1.f);
+		AedirUIStyle::DrawText(*Canvas, bTakesOrders ? (bTapIsHands ? TEXT("Hold [E] Orders") : TEXT("[E] Talk   Hold [E] Orders")) : TEXT("[F] Talk"), LightFont(HudWorldLabelFontSize * 0.85f * Scale, 20), Spot + FVector2f(0.f, MeasureText(Name, Font).Y + 2.f * Scale), TextDim, EAedirTextAlign::Center, 1.f);
 	}
 }
 

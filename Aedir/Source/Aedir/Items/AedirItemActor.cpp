@@ -1,4 +1,5 @@
 #include "AedirItemActor.h"
+#include "UObject/UObjectIterator.h"
 #include "Items/AedirItemBodyComponent.h"
 
 #include "Aedir.h"
@@ -97,6 +98,8 @@ AAedirItemActor::AAedirItemActor()
 	Mesh->SetSimulatePhysics(true);
 	Mesh->SetUseCCD(true);
 	Mesh->BodyInstance.SetUseMACD(true);
+	// Told as it comes to rest and as it is stirred again, so the walkable ground is cut round it only where it lies.
+	Mesh->BodyInstance.bGenerateWakeEvents = true;
 	Mesh->SetLinearDamping(AirLinearDamping);
 	Mesh->SetAngularDamping(ItemAngularDamping);
 }
@@ -111,6 +114,95 @@ void AAedirItemActor::OnConstruction(const FTransform& Transform)
 namespace
 {
 	TAutoConsoleVariable<int32> CVarAedirItemSoundLog(TEXT("aedir.ItemSoundLog"), 0, TEXT("Logs how hard loose items come down on the ground and what they ring with."));
+}
+
+namespace
+{
+	TAutoConsoleVariable<int32> CVarAedirItemNavAtRest(TEXT("aedir.ItemNavAtRest"), 0, TEXT("People walk round a loose thing and the walkable ground is cut round it only while it lies at rest and is too large and heavy to step over or push aside (1), or people look past every loose thing and the ground is cut round each wherever it goes, held ones too (0)."),
+		FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*)
+		{
+			for (TObjectIterator<AAedirItemActor> It; It; ++It)
+			{
+				if (It->GetWorld() && It->GetWorld()->IsGameWorld())
+				{
+					It->UpdateNavObstacle(It->Mesh && !It->Mesh->IsAnyRigidBodyAwake());
+				}
+			}
+		}));
+}
+
+namespace
+{
+	TArray<TWeakObjectPtr<AAedirItemActor>> AedirInTheWay;
+	// A walking body is felt for at the shins and at the waist.
+	constexpr double WalkShinCm = 30.0;
+	constexpr double WalkWaistCm = 75.0;
+}
+
+const TArray<TWeakObjectPtr<AAedirItemActor>>& AAedirItemActor::GetInTheWay()
+{
+	return AedirInTheWay;
+}
+
+bool AAedirItemActor::BlocksWalk(const FVector& FeetFrom, const FVector& FeetTo, float BodyRadiusCm) const
+{
+	const UAedirItemBodyComponent* Body = Cast<UAedirItemBodyComponent>(Mesh);
+	const FBox Box = (Body ? Body->GetLocalBox() : FBox(ForceInit)).ExpandBy(BodyRadiusCm);
+	if (!Body)
+	{
+		return false;
+	}
+	const FTransform Place(Mesh->GetComponentQuat(), Mesh->GetComponentLocation());
+	const FVector Middle = Mesh->Bounds.Origin;
+	for (const double Height : { WalkShinCm, WalkWaistCm })
+	{
+		const FVector From = Place.InverseTransformPosition(FeetFrom + FVector(0.0, 0.0, Height));
+		const FVector To = Place.InverseTransformPosition(FeetTo + FVector(0.0, 0.0, Height));
+		if (Box.IsInsideOrOn(From) ? FVector::DistSquared2D(FeetTo, Middle) < FVector::DistSquared2D(FeetFrom, Middle) : FMath::LineBoxIntersection(Box, From, To, To - From))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool AAedirItemActor::StandsInTheWay() const
+{
+	if (!Mesh || NavObstacle != EAedirNavObstacle::Auto)
+	{
+		return NavObstacle == EAedirNavObstacle::Always;
+	}
+	const FVector Size = Mesh->Bounds.BoxExtent * 2.0;
+	return Size.Z >= NavLeastHeightCm && FMath::Max(Size.X, Size.Y) >= NavLeastWidthCm && Weight >= NavLeastWeightKg;
+}
+
+void AAedirItemActor::UpdateNavObstacle(bool bAtRest)
+{
+	if (!Mesh)
+	{
+		return;
+	}
+	bool bInTheWay = true;
+	AedirInTheWay.RemoveAllSwap([this](const TWeakObjectPtr<AAedirItemActor>& Thing) { return !Thing.IsValid() || Thing.Get() == this; });
+	if (CVarAedirItemNavAtRest.GetValueOnGameThread() != 0)
+	{
+		bInTheWay = bAtRest && Mesh->IsSimulatingPhysics() && !IsHeld() && !bWorn && !bHolstered && !bStowed && StandsInTheWay();
+		if (bInTheWay)
+		{
+			AedirInTheWay.Add(this);
+		}
+	}
+	Mesh->SetCanEverAffectNavigation(bInTheWay);
+}
+
+void AAedirItemActor::HandleMeshSleep(UPrimitiveComponent* SleepingComponent, FName BoneName)
+{
+	UpdateNavObstacle(true);
+}
+
+void AAedirItemActor::HandleMeshWake(UPrimitiveComponent* WakingComponent, FName BoneName)
+{
+	UpdateNavObstacle(false);
 }
 
 void AAedirItemActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -145,6 +237,9 @@ void AAedirItemActor::BeginPlay()
 		Mesh->SetNotifyRigidBodyCollision(true);
 		Mesh->SetLinearDamping(AirLinearDamping);
 		Mesh->OnComponentHit.AddDynamic(this, &AAedirItemActor::HandleMeshHit);
+		Mesh->OnComponentSleep.AddDynamic(this, &AAedirItemActor::HandleMeshSleep);
+		Mesh->OnComponentWake.AddDynamic(this, &AAedirItemActor::HandleMeshWake);
+		UpdateNavObstacle(!Mesh->IsAnyRigidBodyAwake());
 	}
 }
 
@@ -1388,6 +1483,7 @@ void AAedirItemActor::SetFreePhysics(bool bFree)
 		Mesh->BodyInstance.SetMaskFilter(0);
 	}
 	bPassesOwnBody = false;
+	UpdateNavObstacle(false);
 }
 
 void AAedirItemActor::ApplyHeldCollision(const AAedirCreature* Creature)
@@ -1405,6 +1501,7 @@ void AAedirItemActor::ApplyHeldCollision(const AAedirCreature* Creature)
 	bHeldCollision = true;
 	SetRestBoxSolid(false);
 	Mesh->SetSimulatePhysics(false);
+	UpdateNavObstacle(false);
 	Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	Mesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	Mesh->BodyInstance.SetMaskFilter(Creature->GetHeldMaskBit());

@@ -30,11 +30,13 @@ namespace
 	constexpr float FoliageCullToCm = 7500.f;
 	TAutoConsoleVariable<int32> CVarAedirTrunkFit(TEXT("aedir.TrunkFit"), 1, TEXT("Tree trunks stop things where their bark is drawn (1), or on the plain round trunk planted with them (0); read as the meadow is taken up."));
 	TAutoConsoleVariable<int32> CVarAedirGrassWholeRebuild(TEXT("aedir.Grass.WholeRebuild"), 0, TEXT("For measuring: a bent blade sends its whole patch to the renderer again (1), or only itself (0)."));
+	TAutoConsoleVariable<int32> CVarAedirGrassKnownBounds(TEXT("aedir.Grass.KnownBounds"), 0, TEXT("A bent blade leaves the bounds of its patch as they are known (1), or has them worked out again from every blade, for the renderer and for the navigation (0)."));
 	TAutoConsoleVariable<int32> CVarAedirGrassBladeGrid(TEXT("aedir.Grass.BladeGrid"), 1, TEXT("For measuring: the blades under a foot are looked up among those planted near it (1), among every blade of the patch as the engine does (0), or both, logging any difference (2)."));
 	// The side of a square of ground in a patch's blade grid.
 	constexpr float FoliageBladeCellCm = 200.f;
 	TAutoConsoleVariable<int32> CVarAedirGrassShadows(TEXT("aedir.Grass.Shadows"), 2, TEXT("Grass shadows: 0 off, 1 contact only, 2 cached, 3 swaying with the wind."));
 	TAutoConsoleVariable<int32> CVarAedirGrassDistance(TEXT("aedir.Grass.Distance"), 2, TEXT("How far grass is drawn: 0 short, 1 medium, 2 far, 3 the whole meadow."));
+	TAutoConsoleVariable<float> CVarAedirGrassThinOut(TEXT("aedir.Grass.ThinOut"), 0.f, TEXT("Each kind of grass ends at its own distance, so that the meadow thins out towards its far edge: 0 all at one line, 0.6 the first kinds at 40 % of the way."));
 	constexpr float FoliageSkipAboveCm = 160.f;
 	// A blade is on bare ground when, looking down from this far over its root to this far under it, the ground comes first.
 	constexpr float FoliageBareCheckAboveCm = 300.f;
@@ -58,6 +60,8 @@ namespace
 	// The most a stepped-on tuft leans over, away from the foot, in degrees; it keeps its height and shape.
 	constexpr float FoliageTipDegrees = 28.f;
 	constexpr float FoliageHoldSeconds = 2.f;
+	// How far inside the outermost blade the edge check sets the player down.
+	constexpr double GrassEdgeInsideCm = 250.0;
 	constexpr float FoliageRisePerSecond = 0.4f;
 	constexpr int32 FoliageMaxBend = 3;
 	constexpr float FoliageBendDistance = 10.f;
@@ -653,11 +657,16 @@ void UAedirFoliageSubsystem::ApplyGrassSettings()
 	// The player's choice of grass shadows and draw distance, put on every patch whenever it changes or a patch is added.
 	const int32 Shadows = CVarAedirGrassShadows.GetValueOnGameThread();
 	const int32 Distance = CVarAedirGrassDistance.GetValueOnGameThread();
-	if (Shadows == AppliedGrassShadows && Distance == AppliedGrassDistance && Patches.Num() == AppliedGrassPatches)
+	const int32 KnownBounds = CVarAedirGrassKnownBounds.GetValueOnGameThread() != 0 ? 1 : 0;
+	const float ThinOut = FMath::Clamp(CVarAedirGrassThinOut.GetValueOnGameThread(), 0.f, 0.9f);
+	if (ThinOut == AppliedGrassThinOut && KnownBounds == AppliedGrassKnownBounds && Shadows == AppliedGrassShadows && Distance == AppliedGrassDistance && Patches.Num() == AppliedGrassPatches)
 	{
 		return;
 	}
 	AppliedGrassShadows = Shadows;
+	AppliedGrassThinOut = ThinOut;
+	int32 Kind = 0;
+	AppliedGrassKnownBounds = KnownBounds;
 	AppliedGrassDistance = Distance;
 	AppliedGrassPatches = Patches.Num();
 	static const float CullFrom[] = { 2000.f, 3000.f, 4500.f, FoliageCullFromCm };
@@ -676,11 +685,89 @@ void UAedirFoliageSubsystem::ApplyGrassSettings()
 		Patch->bCastContactShadow = Shadows >= 1;
 		Patch->ShadowCacheInvalidationBehavior = Shadows >= 3 ? EShadowCacheInvalidationBehavior::Auto : EShadowCacheInvalidationBehavior::Rigid;
 		Patch->SetWorldPositionOffsetDisableDistance(Shadows >= 3 ? 3000 : 2000);
-		Patch->SetCullDistances(CullFrom[DistanceIndex], CullTo[DistanceIndex]);
+		// The golden ratio spreads the kinds evenly over the way out, however many there are.
+		const float Reach = 1.f - ThinOut * FMath::Frac(Kind++ * 0.618034f);
+		Patch->SetCullDistances(CullFrom[DistanceIndex] * Reach, CullTo[DistanceIndex] * Reach);
 		Patch->SetUseConservativeBounds(bGrassGrowingBounds);
+		// Each bent blade had the bounds of its whole patch (thousands of blades) worked out twice more: for the renderer, which
+		// can take them from the bounds already known, and for the navigation, which has no use for a thing without collision.
+		Patch->bComputeFastLocalBounds = KnownBounds != 0;
+		if (Patch->GetCollisionEnabled() == ECollisionEnabled::NoCollision)
+		{
+			Patch->SetCanEverAffectNavigation(KnownBounds == 0);
+		}
 		Patch->MarkRenderStateDirty();
 	}
 	UE_LOG(LogAedir, Log, TEXT("[Grass] %d patches: shadows %d, distance %d"), Patches.Num(), Shadows, Distance);
+}
+
+void UAedirFoliageSubsystem::LogGrassState(bool bGoToEdge) const
+{
+	const UInstancedStaticMeshComponent* Largest = nullptr;
+	int32 Outside = 0;
+	double MostOut = 0.0;
+	double MostSlack = 0.0;
+	for (const UInstancedStaticMeshComponent* Patch : Patches)
+	{
+		if (!Patch || Patch->GetInstanceCount() == 0)
+		{
+			continue;
+		}
+		if (!Largest || Patch->GetInstanceCount() > Largest->GetInstanceCount())
+		{
+			Largest = Patch;
+		}
+		const FBox Drawn = Patch->Bounds.GetBox();
+		const FBox Blades = Patch->CalcBounds(Patch->GetComponentTransform()).GetBox();
+		const FVector Low = Drawn.Min - Blades.Min;
+		const FVector High = Blades.Max - Drawn.Max;
+		const double Out = FMath::Max(Low.GetMax(), High.GetMax());
+		Outside += Out > 0.1 ? 1 : 0;
+		MostOut = FMath::Max(MostOut, Out);
+		MostSlack = FMath::Max(MostSlack, -FMath::Min(Low.GetMin(), High.GetMin()));
+	}
+	UE_LOG(LogAedir, Display, TEXT("[GrassState] known bounds %d: %d blades bent, %d of %d patches have a blade outside their bounds (at most %.2f cm out), bounds at most %.1f cm wider than the blades"),
+		AppliedGrassKnownBounds, Crushed.Num(), Outside, Patches.Num(), MostOut, MostSlack);
+	const APlayerController* Viewer = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	ACharacter* Player = Viewer ? Cast<ACharacter>(Viewer->GetPawn()) : nullptr;
+	if (!bGoToEdge || !Largest || !Player)
+	{
+		return;
+	}
+	FVector Edge(-UE_BIG_NUMBER);
+	for (int32 Index = 0; Index < Largest->GetInstanceCount(); ++Index)
+	{
+		FTransform Where;
+		if (Largest->GetInstanceTransform(Index, Where, true) && Where.GetLocation().X > Edge.X)
+		{
+			Edge = Where.GetLocation();
+		}
+	}
+	const FVector Spot = Edge + FVector(-GrassEdgeInsideCm, 0.0, 0.0);
+	FHitResult Ground;
+	const FCollisionQueryParams Query(SCENE_QUERY_STAT(AedirGrassEdge), false, Player);
+	if (!GetWorld()->LineTraceSingleByObjectType(Ground, Spot + FVector(0.0, 0.0, 500.0), Spot - FVector(0.0, 0.0, 1000.0), FCollisionObjectQueryParams(ECC_WorldStatic), Query))
+	{
+		return;
+	}
+	Player->SetActorLocationAndRotation(Ground.ImpactPoint + FVector(0.0, 0.0, Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 5.0), FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
+	if (AController* Mind = Player->GetController())
+	{
+		Mind->SetControlRotation(FRotator::ZeroRotator);
+	}
+	UE_LOG(LogAedir, Display, TEXT("[GrassState] at the edge of %s, its outermost blade at %s"), *GetNameSafe(Largest->GetStaticMesh()), *Edge.ToCompactString());
+}
+
+namespace
+{
+	FAutoConsoleCommandWithWorldAndArgs CmdAedirGrassState(TEXT("aedir.Grass.State"), TEXT("Logs how many blades lie bent and whether every patch's bounds hold its blades; 'edge' first sets the player down at the edge of the largest patch."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (const UAedirFoliageSubsystem* Foliage = World ? World->GetSubsystem<UAedirFoliageSubsystem>() : nullptr)
+			{
+				Foliage->LogGrassState(Args.IsValidIndex(0) && Args[0] == TEXT("edge"));
+			}
+		}));
 }
 
 void UAedirFoliageSubsystem::UpdateBending()

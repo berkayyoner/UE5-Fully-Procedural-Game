@@ -83,6 +83,11 @@ public:
 
 	int32 GetTreeCount() const { return TreeCount; }
 	int32 GetCrushedCount() const { return Crushed.Num(); }
+
+	// For measuring: how many blades lie bent now, and whether the bounds each patch is drawn by hold every one of its blades as
+	// they stand (worked out afresh from all of them). With bGoToEdge the player is first set down just inside the outermost
+	// blade of the largest patch, facing out over it.
+	void LogGrassState(bool bGoToEdge) const;
 	int32 GetInstanceCount() const;
 
 	// Whether grass grows within the radius of the point, for what a step on it sounds like.
@@ -113,6 +118,8 @@ private:
 	void CrushUnderFeet();
 	void ApplyGrassSettings();
 	int32 AppliedGrassShadows = -1;
+	int32 AppliedGrassKnownBounds = -1;
+	float AppliedGrassThinOut = -1.f;
 	int32 AppliedGrassDistance = -1;
 	int32 AppliedGrassPatches = -1;
 	void Recover(float DeltaTime);

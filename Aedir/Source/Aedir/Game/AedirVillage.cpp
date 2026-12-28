@@ -25,8 +25,11 @@
 #include "GameFramework/PlayerStart.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetMaterialLibrary.h"
+#include "KismetProceduralMeshLibrary.h"
 #include "LandscapeProxy.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 #include "NavMesh/NavMeshBoundsVolume.h"
@@ -34,6 +37,8 @@
 #include "ProceduralMeshComponent.h"
 #include "RenderingThread.h"
 #include "TextureResource.h"
+#include "TimerManager.h"
+#include "Weather/AedirWindSubsystem.h"
 
 const FName UAedirVillageSubsystem::VillagerSpotTag(TEXT("AedirVillagerSpot"));
 
@@ -369,6 +374,26 @@ UInstancedStaticMeshComponent* UAedirVillageSubsystem::Instances(UStaticMesh* Me
 	return Many;
 }
 
+void UAedirVillageSubsystem::AddRise(const FVector2D& Edge, const FVector2D& Out, float TopZ, float HeightCm, float HalfWidthCm)
+{
+	if (HeightCm < 0.5f)
+	{
+		return;
+	}
+	const float Steep = FMath::DegreesToRadians(UAedirVillageSettings::Get().StepSlopeDegrees);
+	constexpr float HalfThick = 4.f;
+	// Its foot goes on a little into the ground.
+	const float Long = HeightCm / FMath::Sin(Steep) + 10.f;
+	// Its top end stands just proud of the edge: a body coming up it never meets the edge's upright side.
+	TopZ += 2.f;
+	const FVector Down = FVector(Out * FMath::Cos(Steep), -FMath::Sin(Steep));
+	const FVector Up = FVector(Out * FMath::Sin(Steep), FMath::Cos(Steep));
+	UBoxComponent* Rise = AddStop(FVector(Edge, TopZ) + Down * (Long * 0.5f) - Up * HalfThick, FRotationMatrix::MakeFromXZ(Down, Up).ToQuat(), FVector(Long * 0.5f, HalfWidthCm, HalfThick), false);
+	Rise->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Rise->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	Rise->SetCanEverAffectNavigation(false);
+}
+
 UBoxComponent* UAedirVillageSubsystem::AddStop(const FVector& Middle, const FQuat& Turn, const FVector& Extent, bool bBlocksCamera)
 {
 	UBoxComponent* Stop = NewObject<UBoxComponent>(Village);
@@ -576,7 +601,55 @@ void UAedirVillageSubsystem::AddThatch(const FTransform& Frame, float LengthCm, 
 	// The ridge hangs a little between the gables, the rest of the roof with it, less and less towards the eaves.
 	const auto Sag = [&S](float U, float Down) { return -S.ThatchSagCm * (1.f - FMath::Square(2.f * U - 1.f)) * (1.f - 0.6f * Down); };
 	UStaticMesh* Pole = Kit(VillageTimber);
-	const int32 Columns = FMath::Clamp(FMath::RoundToInt(Length / 15.f), 6, 110);
+	const int32 Columns = FMath::Clamp(FMath::RoundToInt(Length / 9.f), 6, 170);
+	FRandomStream Loose(GetTypeHash(Here));
+	// One loose straw, narrowing to its tip, seen from both sides.
+	const auto Stalk = [&](const FVector& Root, const FVector& Way, float Long, float Droop)
+	{
+		const FVector Side = FVector::CrossProduct(Way, Loose.VRand()).GetSafeNormal() * (S.ThatchStrawWideCm * Loose.FRandRange(0.35f, 0.65f));
+		const FVector Mid = Root + Way * Long * 0.55f - FVector(0.f, 0.f, Droop * 0.3f);
+		const FVector Tip = Root + Way * Long - FVector(0.f, 0.f, Droop);
+		const FVector2D From(Loose.FRandRange(0.f, 900.f), Loose.FRandRange(0.f, 900.f));
+		const FVector Facing = FVector::CrossProduct(Side, Way).GetSafeNormal();
+		for (const float Face : { 1.f, -1.f })
+		{
+			const int32 A = Verts.Num();
+			Verts.Append({ Root - Side, Root + Side, Mid - Side * 0.8f, Mid + Side * 0.8f, Tip });
+			UVs.Append({ From / Tile, (From + FVector2D(1.0, 0.0)) / Tile, (From + FVector2D(0.0, Long * 0.55f)) / Tile, (From + FVector2D(1.0, Long * 0.55f)) / Tile, (From + FVector2D(0.5, Long)) / Tile });
+			for (int32 Corner = 0; Corner < 5; ++Corner)
+			{
+				Normals.Add(Facing * Face);
+				Tangents.Add(FProcMeshTangent(Side.GetSafeNormal(), false));
+			}
+			if (Face > 0.f)
+			{
+				Tris.Append({ A, A + 2, A + 1, A + 1, A + 2, A + 3, A + 2, A + 4, A + 3 });
+			}
+			else
+			{
+				Tris.Append({ A, A + 1, A + 2, A + 1, A + 3, A + 2, A + 2, A + 3, A + 4 });
+			}
+		}
+	};
+	// Straws standing out of a cut end that runs Long cm, its points given by the share along it and the share from its upper to its lower edge.
+	const auto Fray = [&](float Long, const FVector& Out, TFunctionRef<FVector(float, float)> At, float Share)
+	{
+		const int32 Many = FMath::RoundToInt(Long * 0.01f * S.ThatchStrawsPerMetre * Share);
+		for (int32 Index = 0; Index < Many; ++Index)
+		{
+			const float U = Loose.FRand();
+			// In tufts, and most of them low, where the ends have worked loose.
+			if (Loose.FRand() > 0.75f + 0.9f * Lump(U * Long, 4100.f, 17.f))
+			{
+				continue;
+			}
+			const float V = 1.f - FMath::Square(Loose.FRand()) * 0.95f;
+			const bool bHangs = Loose.FRand() < S.ThatchHangingShare;
+			const float Reach = bHangs ? Loose.FRandRange(0.4f, 1.f) * S.ThatchHangingMostCm : FMath::Lerp(static_cast<float>(S.ThatchStrawLongMinMaxCm.X), static_cast<float>(S.ThatchStrawLongMinMaxCm.Y), FMath::Square(Loose.FRand()));
+			const FVector Way = (Out + Loose.VRand() * 0.4f - FVector(0.f, 0.f, bHangs ? 1.1f : 0.15f)).GetSafeNormal();
+			Stalk(At(U, V) - Way * 3.f, Way, Reach + 3.f, Reach * (bHangs ? 0.25f : 0.12f));
+		}
+	};
 
 	const auto Slope = [&](float Side)
 	{
@@ -585,10 +658,15 @@ void UAedirVillageSubsystem::AddThatch(const FTransform& Frame, float LengthCm, 
 		const FVector Out = FVector(0.f, FMath::Sin(Pitch) * Side, FMath::Cos(Pitch));
 		const FVector Down = FVector(0.f, FMath::Cos(Pitch) * Side, -FMath::Sin(Pitch));
 		const float Reach = (HalfDepth + Eave - RidgeY * Side) / FMath::Cos(Pitch);
+		// Cut by hand: long shallow waves, both edges of the cut together, and small unevenness of each edge's own.
+		const auto RaggedEnd = [&](float X, float Edge)
+		{
+			return (Lump(X, 600.f * Side, 150.f) * 0.6f + Lump(X, Edge, 34.f) * 0.25f + Lump(X, Edge + 50.f, 11.f) * 0.2f) * S.ThatchRaggedCm;
+		};
 		// The underside's face, and the outside's: thick straw, lumpy, its lowest ends ragged and rounded over.
 		const auto Under = [&](float U, float V)
 		{
-			const float Ragged = V > 0.98f ? Lump(X0 + U * Length, 700.f * Side, 21.f) * S.ThatchRaggedCm : 0.f;
+			const float Ragged = V > 0.98f ? RaggedEnd(X0 + U * Length, 700.f * Side) : 0.f;
 			return FVector(X0 + U * Length, RidgeY, RidgeZ + Sag(U, V)) + Down * (V * Reach + Ragged);
 		};
 		const auto Over = [&](float U, float V)
@@ -596,9 +674,9 @@ void UAedirVillageSubsystem::AddThatch(const FTransform& Frame, float LengthCm, 
 			const float X = X0 + U * Length;
 			const float Run = V * Reach;
 			const float Swell = (Lump(X, Run + 900.f * Side, 130.f) * 0.7f + Lump(X, Run + 300.f * Side, 38.f) * 0.3f) * S.ThatchLumpCm;
-			const float Round = 1.f - 0.45f * FMath::Square(FMath::Clamp((V * Reach - (Reach - Thick * 0.8f)) / (Thick * 0.8f), 0.f, 1.f));
+			const float Round = 1.f - 0.3f * FMath::Square(FMath::Clamp((V * Reach - (Reach - Thick * 0.8f)) / (Thick * 0.8f), 0.f, 1.f));
 			const float GableRound = 1.f - 0.2f * FMath::Square(FMath::Clamp(1.f - FMath::Min(U, 1.f - U) * Length / (Thick * 0.7f), 0.f, 1.f));
-			const float Ragged = V > 0.98f ? Lump(X, 500.f * Side, 21.f) * S.ThatchRaggedCm : 0.f;
+			const float Ragged = V > 0.98f ? RaggedEnd(X, 500.f * Side) : 0.f;
 			// At the ridge the two slopes' outsides meet over its middle.
 			const float Meet = bOneSlope ? 0.f : FMath::Tan(Pitch) * Thick * FMath::Max(0.f, 1.f - V * 6.f);
 			return FVector(X, RidgeY, RidgeZ + Sag(U, V)) + Down * (Run + Ragged - Meet) + Out * ((Thick + Swell) * Round * GableRound);
@@ -613,11 +691,23 @@ void UAedirVillageSubsystem::AddThatch(const FTransform& Frame, float LengthCm, 
 		});
 		Sheet(Columns, 6, -Out, Under, [&](float U, float V) { return FVector2D(U * Length + 37.f, V * Reach); });
 		// The cut ends of the straw at the eave and up the two gables.
-		Sheet(Columns, 1, Down, [&](float U, float V) { return FMath::Lerp(Over(U, 1.f), Under(U, 1.f), static_cast<double>(V)); }, [&](float U, float V) { return FVector2D(U * Length, V * Thick); });
+		// Swelling out between its edges and uneven, the texture's straws shortened to their ends.
+		const auto Cut = [&](float U, float V)
+		{
+			const float X = U * Length;
+			const float Swell = FMath::Sin(V * UE_PI) * S.ThatchEndSwellCm * (1.f + 1.2f * Lump(X, V * 30.f + 1700.f * Side, 14.f));
+			return FVector(FMath::Lerp(Over(U, 1.f), Under(U, 1.f), static_cast<double>(V)) + Down * Swell);
+		};
+		Sheet(Columns, 6, Down, Cut, [&](float U, float V) { return FVector2D(U * Length, V * Thick * 3.f); });
+		Fray(Length, Down, Cut, 1.f);
+		for (const float End : { 0.f, 1.f })
+		{
+			Fray(Reach, FVector(End > 0.5f ? 0.9f : -0.9f, 0.f, 0.f) + Down * 0.45f, [&](float U, float V) { return FMath::Lerp(Over(End, U), Under(End, U), static_cast<double>(V)); }, 0.6f);
+		}
 		for (const float End : { 0.f, 1.f })
 		{
 			Sheet(Rows, 1, FVector(End > 0.5f ? 1.f : -1.f, 0.f, 0.f), [&](float U, float V) { return FMath::Lerp(Over(End, U), Under(End, U), static_cast<double>(V)); },
-				[&](float U, float V) { return FVector2D(V * Thick, U * Reach); });
+				[&](float U, float V) { return FVector2D(V * Thick * 3.f, U * Reach); });
 		}
 		if (bOneSlope)
 		{
@@ -764,6 +854,9 @@ void UAedirVillageSubsystem::AddWoodpile(const FVector2D& At, const FVector2D& A
 	AddStop(FVector(At, Ground + Rows * Layer * 0.5f), FQuat(FVector::UpVector, FMath::Atan2(Along.Y, Along.X)), FVector(LengthCm * 0.5f, Flat.Along * Size * 0.5f, Rows * Layer * 0.5f), false);
 }
 
+// Seconds between two looks at the wind for the smoke.
+static constexpr float SmokeLookSeconds = 0.05f;
+
 void UAedirVillageSubsystem::AddSmoke(const FVector& At, float Scale)
 {
 	// Drawn on a card by its material alone. The smoke effect the camp uses strikes every puff against the world on the
@@ -780,14 +873,45 @@ void UAedirVillageSubsystem::AddSmoke(const FVector& At, float Scale)
 	UMaterialInstanceDynamic* Own = UMaterialInstanceDynamic::Create(Wisp, Village);
 	Own->SetScalarParameterValue(TEXT("Seed"), static_cast<float>(FMath::Frac(At.X * 0.0137 + At.Y * 0.0071)) * 9.f);
 	Own->SetScalarParameterValue(TEXT("Thickness"), S.SmokeThickness);
+	Own->SetScalarParameterValue(TEXT("Tall"), Tall);
+	Own->SetScalarParameterValue(TEXT("Wide"), S.SmokeWidthCm * Scale);
+	Smokes.Add(Own);
+	SmokesTall.Add(Tall);
 	// One card, which the material turns about its upright to whoever looks.
 	{
 		if (UStaticMeshComponent* Smoke = AddMesh(Card, FTransform(FRotator(0.f, 0.f, 90.f), At + FVector(0.f, 0.f, Tall * 0.5f - 25.f), FVector(S.SmokeWidthCm * Scale, Tall, 1.f) / 100.f)))
 		{
 			Smoke->SetMaterial(0, Own);
 			Smoke->SetCastShadow(false);
-			// Turned, it still fits in these bounds.
-			Smoke->SetBoundsScale(1.5f);
+			// Turned and leaning, it still fits in these bounds.
+			Smoke->SetBoundsScale(1.5f + S.SmokeLeanMost);
+		}
+	}
+	if (!SmokeTimer.IsValid())
+	{
+		GetWorld()->GetTimerManager().SetTimer(SmokeTimer, this, &UAedirVillageSubsystem::LeanSmoke, SmokeLookSeconds, true);
+	}
+}
+
+void UAedirVillageSubsystem::LeanSmoke()
+{
+	const UAedirVillageSettings& S = UAedirVillageSettings::Get();
+	const UAedirWindSubsystem* Wind = UAedirWindSubsystem::Find(GetWorld());
+	const FVector2D Blowing = Wind ? FVector2D(Wind->GetWindVelocity()) : FVector2D::ZeroVector;
+	const FVector2D Wanted = Blowing.GetSafeNormal() * (S.SmokeLeanMost * (1.0 - FMath::Exp(-Blowing.Size() / FMath::Max(S.SmokeLeanWindCm, 1.f))));
+	const FVector2D Step = (Wanted - SmokeLean) * (1.f - FMath::Exp(-SmokeLookSeconds / FMath::Max(S.SmokeLeanSeconds, 0.05f)));
+	SmokeLean += Step;
+	// Too little a change to see on a smoke this high is kept for later.
+	if (FVector2D::Distance(SmokeLean, SmokeLeanDrawn) < 0.002)
+	{
+		return;
+	}
+	SmokeLeanDrawn = SmokeLean;
+	for (int32 Index = 0; Index < Smokes.Num(); ++Index)
+	{
+		if (Smokes[Index])
+		{
+			Smokes[Index]->SetVectorParameterValue(TEXT("Lean"), FLinearColor(SmokeLean.X * SmokesTall[Index], SmokeLean.Y * SmokesTall[Index], 0.f));
 		}
 	}
 }
@@ -1399,7 +1523,21 @@ void UAedirVillageSubsystem::BuildHouse(const FHouse& House, int32 Index, FRando
 			constexpr float Thick = 30.f;
 			AddMesh(Stone, PlaceOnFoot(Stone, FVector(Step, StepTop - Thick), Along, FVector(135.f / FMath::Max(Flat.Along, 1.f), 66.f / FMath::Max(Flat.Across, 1.f), Thick / FMath::Max(Flat.Height, 1.f))));
 			AddStop(FVector(Step, StepTop - Thick * 0.5f - 2.f), FQuat(FVector::UpVector, FMath::Atan2(Along.Y, Along.X)), FVector(56.f, 27.f, Thick * 0.5f), false);
+			// Up onto the slab from before it and from both sides.
+			const float SlabTop = StepTop - 2.f;
+			const auto Slope = [&](const FVector2D& Edge, const FVector2D& Out, float HalfWidth)
+			{
+				AddRise(Edge, Out, SlabTop, SlabTop - GroundZ(Edge + Out * 15.f), HalfWidth);
+			};
+			Slope(At(DoorX, HalfD + 73.f), House.Front, 56.f);
+			Slope(At(DoorX - 56.f, HalfD + 46.f), -Along, 27.f);
+			Slope(At(DoorX + 56.f, HalfD + 46.f), Along, 27.f);
+			AddRise(At(DoorX, HalfD), House.Front, Z, Z - SlabTop, DoorHalf - 4.f);
 		}
+	}
+	else
+	{
+		AddRise(At(DoorX, HalfD), House.Front, Z, Z - GroundZ(At(DoorX, HalfD + 15.f)), DoorHalf - 4.f);
 	}
 
 	// Round the outside: a bench by the door, a barrel, things leant on the walls, a woodpile at a gable end.
@@ -1667,16 +1805,19 @@ void UAedirVillageSubsystem::BuildYards(FRandomStream& Random)
 		TArray<UInstancedStaticMeshComponent*> Greens;
 		for (const TCHAR* Name : { TEXT("GrassClumps/SM_GrassClumps_A"), TEXT("GrassClumps/SM_GrassClumps_B"), TEXT("GrassClumps/SM_GrassClumps_C") })
 		{
-			FString Folder, Asset;
-			FString(Name).Split(TEXT("/"), &Folder, &Asset);
-			UStaticMesh* Model = LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Game/Aedir/Megascans/Grass/%s/%s.%s"), *Folder, *Asset, *Asset), nullptr, LOAD_NoWarn | LOAD_Quiet);
-			if (UInstancedStaticMeshComponent* Many = Instances(Model))
+			if (UInstancedStaticMeshComponent* Many = Plants(Name))
 			{
 				Greens.Add(Many);
 			}
 		}
-		for (float Row = -Garden.HalfWidthCm + 65.f; Row < Garden.HalfWidthCm - 50.f && !Greens.IsEmpty(); Row += 55.f)
+		// The beds lie between the paths trodden every 110 cm; two rows stand on each.
+		AddRidges(Garden.Middle, Garden.Along, Garden.HalfLengthCm - 45.f, Garden.HalfWidthCm - 45.f, 110.f, UAedirVillageSettings::Get().RidgeHeightCm, 25.f);
+		for (float Row = -Garden.HalfWidthCm + 51.f; Row < Garden.HalfWidthCm - 50.f && !Greens.IsEmpty(); Row += 27.5f)
 		{
+			if (FMath::Abs(FMath::Frac(Row / 110.f + 100.f) - 0.5f) > 0.26f)
+			{
+				continue;
+			}
 			UInstancedStaticMeshComponent* Kind = Greens[Random.RandHelper(Greens.Num())];
 			const float Tall = Random.FRandRange(1.3f, 1.8f);
 			for (float X = -Garden.HalfLengthCm + 70.f; X < Garden.HalfLengthCm - 60.f; X += 34.f)
@@ -1686,7 +1827,7 @@ void UAedirVillageSubsystem::BuildYards(FRandomStream& Random)
 					continue;
 				}
 				const FVector2D P = Garden.Middle + Garden.Along * (X + Random.FRandRange(-5.f, 5.f)) + Perp(Garden.Along) * (Row + Random.FRandRange(-4.f, 4.f));
-				Kind->AddInstance(FTransform(FRotator(0.f, Random.FRandRange(0.f, 360.f), 0.f), FVector(P, GroundZ(P) - 2.f), FVector(Tall * Random.FRandRange(0.8f, 1.15f))), true);
+				Kind->AddInstance(FTransform(FRotator(0.f, Random.FRandRange(0.f, 360.f), 0.f), FVector(P, GroundZ(P) + UAedirVillageSettings::Get().RidgeHeightCm * 0.5f), FVector(Tall * Random.FRandRange(0.8f, 1.15f))), true);
 			}
 		}
 	}
@@ -1694,14 +1835,15 @@ void UAedirVillageSubsystem::BuildYards(FRandomStream& Random)
 	{
 		// Young corn along the ridges over the sown part, thinner towards the edges.
 		TArray<UInstancedStaticMeshComponent*> Corn;
-		for (const TCHAR* Asset : { TEXT("SM_MeadowGrass_A"), TEXT("SM_MeadowGrass_D"), TEXT("SM_MeadowGrass_E") })
+		for (const TCHAR* Asset : { TEXT("GrassClumps/SM_GrassClumps_A"), TEXT("GrassClumps/SM_GrassClumps_B"), TEXT("GrassClumps/SM_GrassClumps_C") })
 		{
-			if (UInstancedStaticMeshComponent* Many = Instances(LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Game/Aedir/Megascans/Grass/MeadowGrass/%s.%s"), Asset, Asset), nullptr, LOAD_NoWarn | LOAD_Quiet)))
+			if (UInstancedStaticMeshComponent* Many = Plants(Asset))
 			{
 				Corn.Add(Many);
 			}
 		}
 		const UAedirVillageSettings& S = UAedirVillageSettings::Get();
+		AddRidges(Field.Middle, Field.Along, Field.HalfLengthCm, Field.HalfWidthCm, S.FurrowSpacingCm, S.RidgeHeightCm, 110.f);
 		const int32 Rows = FMath::FloorToInt(Field.HalfWidthCm / S.FurrowSpacingCm);
 		for (int32 Row = -Rows; Row < Rows && !Corn.IsEmpty(); ++Row)
 		{
@@ -1712,7 +1854,11 @@ void UAedirVillageSubsystem::BuildYards(FRandomStream& Random)
 					continue;
 				}
 				const FVector2D P = Field.Middle + Field.Along * (X + Random.FRandRange(-9.f, 9.f)) + Perp(Field.Along) * ((Row + 0.5f) * S.FurrowSpacingCm + Random.FRandRange(-8.f, 8.f));
-				Corn[Random.RandHelper(Corn.Num())]->AddInstance(FTransform(FRotator(0.f, Random.FRandRange(0.f, 360.f), 0.f), FVector(P, GroundZ(P) - 2.f), FVector(Random.FRandRange(0.75f, 1.05f))), true);
+				// Rooted near the ridge's crown, its height given whatever size the model was made.
+				UInstancedStaticMeshComponent* Kind = Corn[Random.RandHelper(Corn.Num())];
+				const float Made = FMath::Max(static_cast<float>(Kind->GetStaticMesh()->GetBoundingBox().GetSize().Z), 1.f);
+				const float Tall = FMath::Lerp(static_cast<float>(S.CropHeightMinMaxCm.X), static_cast<float>(S.CropHeightMinMaxCm.Y), Random.FRand());
+				Kind->AddInstance(FTransform(FRotator(0.f, Random.FRandRange(0.f, 360.f), 0.f), FVector(P, GroundZ(P) + S.RidgeHeightCm * 0.85f), FVector(Tall / Made)), true);
 			}
 		}
 		HaystackSpot = Field.Middle - Field.Along * (Field.HalfLengthCm + 350.f);
@@ -1728,8 +1874,505 @@ void UAedirVillageSubsystem::BuildYards(FRandomStream& Random)
 	}
 }
 
+UInstancedStaticMeshComponent* UAedirVillageSubsystem::Plants(const TCHAR* Name)
+{
+	if (TObjectPtr<UInstancedStaticMeshComponent>* Found = PlantsByName.Find(Name))
+	{
+		return *Found;
+	}
+	FString Folder, Asset;
+	FString(Name).Split(TEXT("/"), &Folder, &Asset);
+	UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Game/Aedir/Megascans/Grass/%s/%s.%s"), *Folder, *Asset, *Asset), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!Mesh || !Village)
+	{
+		UE_LOG(LogAedir, Warning, TEXT("[Village] the plant %s is missing."), Name);
+		return nullptr;
+	}
+	// As the meadow's own grass is drawn: it moves with the wind, casts no shadow map and is left out of the bounced light.
+	UInstancedStaticMeshComponent* Many = NewObject<UInstancedStaticMeshComponent>(Village);
+	Many->SetStaticMesh(Mesh);
+	Many->SetMobility(EComponentMobility::Movable);
+	Many->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Many->SetCanEverAffectNavigation(false);
+	Many->SetCastShadow(false);
+	Many->SetReceivesDecals(false);
+	Many->SetAffectDynamicIndirectLighting(false);
+	Many->SetAffectDistanceFieldLighting(false);
+	Many->SetVisibleInRayTracing(false);
+	Many->SetCullDistances(9000, 12000);
+	Many->SetupAttachment(Village->GetRootComponent());
+	Many->RegisterComponent();
+	PlantsByName.Add(Name, Many);
+	return Many;
+}
+
+bool UAedirVillageSubsystem::IsYardFree(const FVector2D& At, float RadiusCm) const
+{
+	if (OutsidePlot(At, PenMiddle, PenX, PenHalfCm + ShedDepthCm, PenHalfCm) < RadiusCm + 60.f || FVector2D::Distance(At, GreenCm) < 330.f + RadiusCm)
+	{
+		return false;
+	}
+	for (const FHouse& House : Houses)
+	{
+		if (OutsidePlot(At, House.Middle, Perp(House.Front), House.LengthCm * 0.5f, House.DepthCm * 0.5f) < RadiusCm * 0.5f)
+		{
+			return false;
+		}
+	}
+	for (const TArray<FPlot>* Plots : { &Fields, &Gardens })
+	{
+		for (const FPlot& Plot : *Plots)
+		{
+			if (OutsidePlot(At, Plot.Middle, Plot.Along, Plot.HalfLengthCm, Plot.HalfWidthCm) < RadiusCm + 30.f)
+			{
+				return false;
+			}
+		}
+	}
+	for (const FLine* Line : { &Lane, &Road })
+	{
+		if (Line->Points.Num() > 1 && DistanceToLine(Line->Points, At) < Line->HalfWidthCm + RadiusCm + 30.f)
+		{
+			return false;
+		}
+	}
+	for (const FLine& Path : Paths)
+	{
+		if (DistanceToLine(Path.Points, At) < Path.HalfWidthCm + RadiusCm + 20.f)
+		{
+			return false;
+		}
+	}
+	return IsFootprintClear(At, FVector2D(1.0, 0.0), RadiusCm, RadiusCm);
+}
+
+void UAedirVillageSubsystem::AddLeaning(const TCHAR* Name, const FVector2D& Foot, const FVector2D& Toward, float LeanDegrees, bool bOtherEndUp)
+{
+	UStaticMesh* Mesh = Kit(Name);
+	if (!Mesh)
+	{
+		return;
+	}
+	const FBox Box = Mesh->GetBoundingBox();
+	const FVector Size = Box.GetSize();
+	const int32 Long = Size.X >= Size.Y && Size.X >= Size.Z ? 0 : (Size.Y >= Size.Z ? 1 : 2);
+	FVector Up = FVector::ZeroVector;
+	Up[Long] = bOtherEndUp ? -1.0 : 1.0;
+	const float Lean = FMath::DegreesToRadians(LeanDegrees);
+	const FVector Way(Toward.X * FMath::Sin(Lean), Toward.Y * FMath::Sin(Lean), FMath::Cos(Lean));
+	const FQuat Turn = FQuat::FindBetweenNormals(Up, Way);
+	AddMesh(Mesh, FTransform(Turn, FVector(Foot, GroundZ(Foot) - 3.f) + Way * (Size[Long] * 0.5) - Turn.RotateVector(Box.GetCenter())));
+}
+
+void UAedirVillageSubsystem::AddWashing(const FVector2D& From, const FVector2D& To, FRandomStream& Random)
+{
+	UStaticMesh* Wood = Kit(VillageTimber);
+	const float Length = static_cast<float>(FVector2D::Distance(From, To));
+	const FVector2D Along = (To - From) / FMath::Max(Length, 1.f);
+	constexpr float Height = 205.f;
+	constexpr float Sag = 16.f;
+	const FVector A(From, GroundZ(From) + Height);
+	const FVector B(To, GroundZ(To) + Height);
+	for (const FVector& Top : { A, B })
+	{
+		const FVector Out = FVector(Along, 0.0) * (Top == A ? -14.0 : 14.0);
+		AddBeam(Wood, Top - FVector(0.f, 0.f, Height + 45.f), Top + Out + FVector(0.f, 0.f, 9.f), 9.f);
+		AddStop(Top - FVector(0.f, 0.f, Height * 0.5f), FQuat::Identity, FVector(5.f, 5.f, Height * 0.5f), false);
+	}
+	const auto Rope = [&](float Share) { return FMath::Lerp(A, B, Share) - FVector(0.f, 0.f, Sag * 4.f * Share * (1.f - Share)); };
+	for (int32 Piece = 0; Piece < 10; ++Piece)
+	{
+		AddPole(Wood, Rope(Piece / 10.f), Rope((Piece + 1) / 10.f), 1.3f);
+	}
+	// Sheets, shirts' lengths and cloths of undyed linen and wool dyed with madder and woad, thrown over the line and hanging in folds.
+	const FLinearColor Dyes[] = { FLinearColor(0.56f, 0.51f, 0.41f), FLinearColor(0.44f, 0.38f, 0.29f), FLinearColor(0.25f, 0.085f, 0.06f), FLinearColor(0.62f, 0.58f, 0.49f), FLinearColor(0.10f, 0.15f, 0.21f) };
+	int32 Dye = Random.RandHelper(UE_ARRAY_COUNT(Dyes));
+	float X = Random.FRandRange(35.f, 60.f);
+	while (X < Length - 90.f)
+	{
+		const float Wide = FMath::Min(Random.FRandRange(55.f, 125.f), Length - 35.f - X);
+		const float Drop = Random.FRandRange(60.f, 125.f);
+		const float Fold = Random.FRandRange(13.f, 19.f);
+		const float Phase = Random.FRandRange(0.f, UE_TWO_PI);
+		UProceduralMeshComponent* Cloth = NewObject<UProceduralMeshComponent>(Village);
+		Cloth->SetupAttachment(Village->GetRootComponent());
+		Cloth->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Cloth->SetCanEverAffectNavigation(false);
+		Cloth->RegisterComponent();
+		constexpr int32 Across = 40;
+		constexpr int32 Down = 14;
+		TArray<FVector> Verts;
+		TArray<FVector2D> UVs;
+		TArray<int32> Tris;
+		const FVector Side(Perp(Along), 0.0);
+		for (int32 Row = 0; Row <= Down; ++Row)
+		{
+			// Over the line and down the far side a little, then all the way down the near one.
+			const float Hang = FMath::Lerp(-0.35f, 1.f, Row / float(Down)) * Drop;
+			for (int32 Column = 0; Column <= Across; ++Column)
+			{
+				const float U = Column / float(Across);
+				const float Deep = FMath::Clamp(FMath::Abs(Hang) / 50.f, 0.f, 1.f);
+				// Gathered a little at the line, the folds opening downwards.
+				const float Wave = FMath::Sin(U * Wide / Fold * UE_TWO_PI * 0.5f + Phase) * (1.2f + 4.2f * Deep) + FMath::Sin(U * 5.1f + Phase * 2.f) * 3.f * Deep;
+				const FVector At = Rope((X + U * Wide) / Length) + Side * ((Hang < 0.f ? -1.6f : 1.6f) + Wave) - FVector(0.f, 0.f, FMath::Abs(Hang) + FMath::Sin(U * 7.f + Phase) * 1.5f * Deep - 0.8f);
+				Verts.Add(At);
+				UVs.Add(FVector2D(U * Wide, Hang) / 40.f);
+			}
+		}
+		for (int32 Row = 0; Row < Down; ++Row)
+		{
+			for (int32 Column = 0; Column < Across; ++Column)
+			{
+				const int32 I = Row * (Across + 1) + Column;
+				Tris.Append({ I, I + Across + 1, I + 1, I + 1, I + Across + 1, I + Across + 2 });
+			}
+		}
+		TArray<FVector> Normals;
+		TArray<FProcMeshTangent> Tangents;
+		UKismetProceduralMeshLibrary::CalculateTangentsForMesh(Verts, Tris, UVs, Normals, Tangents);
+		Cloth->CreateMeshSection(0, Verts, Tris, Normals, UVs, TArray<FColor>(), Tangents, false);
+		if (UMaterialInterface* Look = ClothLook(Dyes[Dye], Random))
+		{
+			Cloth->SetMaterial(0, Look);
+		}
+		Dye = (Dye + 1 + Random.RandHelper(2)) % UE_ARRAY_COUNT(Dyes);
+		X += Wide + Random.FRandRange(8.f, 45.f);
+	}
+}
+
+UMaterialInterface* UAedirVillageSubsystem::ClothLook(const FLinearColor& Dye, FRandomStream& Random)
+{
+	// Hand-woven stuff: threads of uneven thickness and dye, on the scanned two-sided material.
+	UMaterialInterface* Master = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Aedir/Materials/MI_AedirScannedTwoSided.MI_AedirScannedTwoSided"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	constexpr int32 Side = 128;
+	UTexture2D* Weave = UTexture2D::CreateTransient(Side, Side, PF_B8G8R8A8);
+	if (!Master || !Weave)
+	{
+		return nullptr;
+	}
+	TArray<float> Threads;
+	for (int32 Index = 0; Index < Side * 2; ++Index)
+	{
+		Threads.Add(Random.FRandRange(0.86f, 1.08f));
+	}
+	FColor* Texels = static_cast<FColor*>(Weave->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE));
+	for (int32 Y = 0; Y < Side; ++Y)
+	{
+		for (int32 X = 0; X < Side; ++X)
+		{
+			const float Lie = (X + Y) % 2 ? Threads[X] : Threads[Side + Y];
+			Texels[Y * Side + X] = (Dye * Lie).ToFColor(true);
+		}
+	}
+	Weave->GetPlatformData()->Mips[0].BulkData.Unlock();
+	Weave->SRGB = true;
+	Weave->UpdateResource();
+	UMaterialInstanceDynamic* Look = UMaterialInstanceDynamic::Create(Master, Village);
+	Look->SetTextureParameterValue(TEXT("BaseColor"), Weave);
+	if (UTexture* Normal = LoadObject<UTexture>(nullptr, TEXT("/Game/Aedir/Cloth/T_AedirLinenWeave_N.T_AedirLinenWeave_N"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+	{
+		Look->SetTextureParameterValue(TEXT("Normal"), Normal);
+	}
+	if (UTexture* Dull = LoadObject<UTexture>(nullptr, TEXT("/Game/Megascans/3D_Assets/MedievalShirtWhite/T_MedievalShirtWhite_RMF.T_MedievalShirtWhite_RMF"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+	{
+		Look->SetTextureParameterValue(TEXT("Masks"), Dull);
+	}
+	return Look;
+}
+
+void UAedirVillageSubsystem::AddRidges(const FVector2D& Middle, const FVector2D& Along, float HalfLengthCm, float HalfWidthCm, float SpacingCm, float HeightCm, float EdgeCm)
+{
+	if (HeightCm <= 0.f || SpacingCm < 20.f)
+	{
+		return;
+	}
+	const FVector2D Across = Perp(Along);
+	const float StepX = 34.f;
+	const float StepY = SpacingCm / 10.f;
+	const int32 CountX = FMath::CeilToInt(HalfLengthCm * 2.f / StepX);
+	const int32 CountY = FMath::CeilToInt(HalfWidthCm * 2.f / StepY);
+	const FVector Origin(Middle, GroundZ(Middle));
+	TArray<FVector> Verts;
+	TArray<FVector2D> UVs;
+	TArray<int32> Tris;
+	Verts.Reserve((CountX + 1) * (CountY + 1));
+	for (int32 Y = 0; Y <= CountY; ++Y)
+	{
+		const float V = -HalfWidthCm + Y * HalfWidthCm * 2.f / CountY;
+		for (int32 X = 0; X <= CountX; ++X)
+		{
+			const float U = -HalfLengthCm + X * HalfLengthCm * 2.f / CountX;
+			const FVector2D P = Middle + Along * U + Across * V;
+			// The plough wanders; the ridge crumbles here and there and runs out at the plot's edge, under the ground.
+			const float Wander = (Noise(P, 700.f, 3.7f) - 0.5f) * SpacingCm * 0.22f;
+			const float Ridge = 0.5f - 0.5f * FMath::Cos((V + Wander) / SpacingCm * UE_TWO_PI);
+			const float Inside = -OutsidePlot(P, Middle, Along, HalfLengthCm, HalfWidthCm) + (Noise(P, 210.f, 7.7f) - 0.5f) * EdgeCm;
+			const float In = FMath::SmoothStep(0.f, EdgeCm, Inside);
+			const float Clods = (Noise(P, 31.f, 2.3f) - 0.5f) * 0.55f + (Noise(P, 13.f, 6.9f) - 0.5f) * 0.3f;
+			const float Lift = HeightCm * (Ridge * (0.72f + 0.5f * Noise(P, 160.f, 1.3f)) + Clods * (0.35f + 0.65f * Ridge)) * In - 3.f - (1.f - In) * 9.f;
+			Verts.Add(FVector(P, GroundZ(P) + Lift) - Origin);
+			UVs.Add(FVector2D(U, V) / 220.f);
+		}
+	}
+	for (int32 Y = 0; Y < CountY; ++Y)
+	{
+		for (int32 X = 0; X < CountX; ++X)
+		{
+			const int32 I = Y * (CountX + 1) + X;
+			Tris.Append({ I, I + CountX + 1, I + 1, I + 1, I + CountX + 1, I + CountX + 2 });
+		}
+	}
+	TArray<FVector> Normals;
+	TArray<FProcMeshTangent> Tangents;
+	Normals.SetNumUninitialized(Verts.Num());
+	Tangents.SetNum(Verts.Num());
+	for (int32 Y = 0; Y <= CountY; ++Y)
+	{
+		for (int32 X = 0; X <= CountX; ++X)
+		{
+			const auto At = [&](int32 AtX, int32 AtY) { return Verts[FMath::Clamp(AtY, 0, CountY) * (CountX + 1) + FMath::Clamp(AtX, 0, CountX)]; };
+			const FVector Run = At(X + 1, Y) - At(X - 1, Y);
+			const FVector Normal = FVector::CrossProduct(Run, At(X, Y + 1) - At(X, Y - 1)).GetSafeNormal();
+			Normals[Y * (CountX + 1) + X] = Normal.Z < 0.0 ? -Normal : Normal;
+			Tangents[Y * (CountX + 1) + X] = FProcMeshTangent(Run.GetSafeNormal(), false);
+		}
+	}
+	UProceduralMeshComponent* Earth = NewObject<UProceduralMeshComponent>(Village);
+	Earth->SetupAttachment(Village->GetRootComponent());
+	Earth->bUseComplexAsSimpleCollision = true;
+	Earth->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+	Earth->SetCanEverAffectNavigation(false);
+	Earth->SetCastShadow(true);
+	Earth->RegisterComponent();
+	Earth->SetWorldLocation(Origin);
+	Earth->CreateMeshSection(0, Verts, Tris, Normals, UVs, TArray<FColor>(), Tangents, true);
+	if (!TilledMaterial)
+	{
+		// The rammed floor's material with the scan of dark wet earth on it.
+		TilledMaterial = AedirScannedMaterial::Make(Village, TEXT("EarthFloor"), true);
+		if (UMaterialInstanceDynamic* Look = Cast<UMaterialInstanceDynamic>(TilledMaterial))
+		{
+			for (const TCHAR* Map : { TEXT("BaseColor"), TEXT("Normal") })
+			{
+				if (UTexture* Scan = LoadObject<UTexture>(nullptr, *FString::Printf(TEXT("/Game/Aedir/Megascans/MuddyGround/T_MuddyGround_%s.T_MuddyGround_%s"), Map, Map), nullptr, LOAD_NoWarn | LOAD_Quiet))
+				{
+					Look->SetTextureParameterValue(Map, Scan);
+				}
+			}
+		}
+	}
+	if (TilledMaterial)
+	{
+		Earth->SetMaterial(0, TilledMaterial);
+	}
+}
+
+void UAedirVillageSubsystem::DressYard(const FHouse& House, int32 Index, FRandomStream& Random)
+{
+	const FVector2D Along = Perp(House.Front);
+	const float HalfL = House.LengthCm * 0.5f;
+	const float HalfD = House.DepthCm * 0.5f;
+	const auto At = [&House, &Along](float X, float Y) { return House.Middle + Along * X + House.Front * Y; };
+	const float Any = Random.FRandRange(0.f, 360.f);
+	// The woodpile stands at this gable, so the work with wood does too; the beasts and the washing keep to the other.
+	const float WoodEnd = Index % 2 ? -1.f : 1.f;
+	const float DoorX = House.DoorAlongCm;
+	const float BenchSide = DoorX > 0.f ? -1.f : 1.f;
+	const auto Put = [&](const TCHAR* Name, const FVector2D& Where, float Yaw, float Radius, bool bStop, float Scale = 1.f)
+	{
+		return IsYardFree(Where, Radius) ? AddProp(Name, Where, Yaw, Scale, bStop) : nullptr;
+	};
+
+	// By every door: a jug or a churn, and tools leant on the wall.
+	AddProp(Index % 3 == 0 ? TEXT("MedievalButterChurn") : TEXT("JuteJug"), At(DoorX - BenchSide * 105.f, HalfD + 48.f), Any, 1.f, false);
+	AddLeaning(Index % 2 ? TEXT("OldShovel") : TEXT("Branch"), At(DoorX - BenchSide * 165.f, HalfD + 58.f), -House.Front, 11.f, false);
+
+	// A chopping place by the woodpile: the block, its axe, split logs lying about.
+	const FVector2D Block = At(WoodEnd * (HalfL + 215.f), -HalfD * 0.1f);
+	if (Put(TEXT("OldStump"), Block, Any, 45.f, true, 0.8f))
+	{
+		if (UStaticMesh* Log = Kit(TEXT("Firewood")))
+		{
+			for (int32 Piece = 0; Piece < 14; ++Piece)
+			{
+				const FVector2D P = Block + Dir(Random.FRandRange(0.f, UE_TWO_PI)) * Random.FRandRange(48.f, 135.f);
+				const FQuat Lying = FRotator(0.f, Random.FRandRange(0.f, 360.f), 0.f).Quaternion() * FRotator(0.f, 0.f, Random.FRandRange(0.f, 360.f)).Quaternion();
+				AddMesh(Log, FTransform(Lying, FVector(P, GroundZ(P) + 4.f), FVector(Random.FRandRange(1.3f, 1.9f), 1.4f, 1.4f)));
+			}
+		}
+		AddLeaning(TEXT("Axe"), Block + (House.Middle - Block).GetSafeNormal() * -34.f, (House.Middle - Block).GetSafeNormal(), 24.f, false);
+	}
+
+	const FVector2D Other = At(-WoodEnd * (HalfL + 260.f), -30.f);
+	if (Index % 3 == 2)
+	{
+		// The beast's place: a rail to tie it to, its trough, hay thrown down and what it leaves.
+		if (Put(TEXT("HorseHitchingPost"), Other, YawOf(House.Front), 150.f, true))
+		{
+			Put(TEXT("OldWoodenTrough"), Other + Along * WoodEnd * -120.f, YawOf(House.Front), 90.f, true);
+			AddHayHeap(Other + Along * WoodEnd * -110.f - House.Front * 215.f, 75.f, 42.f, Random);
+			for (int32 Heap = 0; Heap < 4; ++Heap)
+			{
+				const FVector2D P = Other + Along * Random.FRandRange(-170.f, 170.f) + House.Front * Random.FRandRange(-240.f, 240.f);
+				AddProp(TEXT("HorseManure"), P, Random.FRandRange(0.f, 360.f), Random.FRandRange(0.7f, 1.f), false);
+			}
+		}
+	}
+	else
+	{
+		// Washing on a line, beside the house or else behind it.
+		for (const FVector2D& Middle : { Other, At(0.f, -HalfD - 300.f), At(-WoodEnd * (HalfL + 330.f), HalfD * 0.8f) })
+		{
+			const FVector2D Way = Middle.Equals(Other) ? House.Front : Along;
+			if (IsYardFree(Middle, 40.f) && IsYardFree(Middle + Way * 210.f, 40.f) && IsYardFree(Middle - Way * 210.f, 40.f))
+			{
+				AddWashing(Middle - Way * 210.f, Middle + Way * 210.f, Random);
+				AddProp(TEXT("OldWoodenBucketA"), Middle + Way * 70.f + Perp(Way) * 75.f, Any, 1.f, false);
+				break;
+			}
+		}
+	}
+	if (Index % 3 == 1)
+	{
+		Put(TEXT("StakesAndWedges/SM_StakesAndWedges_00"), At(WoodEnd * (HalfL + 120.f), HalfD * 0.9f), Any, 50.f, false);
+		Put(TEXT("OldWoodenTrough"), At(-BenchSide * (HalfL - 150.f), HalfD + 95.f), YawOf(Along), 60.f, true, 0.7f);
+	}
+}
+
+void UAedirVillageSubsystem::SowTufts(FRandomStream& Random)
+{
+	const UAedirVillageSettings& S = UAedirVillageSettings::Get();
+	TArray<UInstancedStaticMeshComponent*> Kinds;
+	TArray<TArray<FTransform>> Placed;
+	for (const TCHAR* Name : { TEXT("GrassClumps/SM_GrassClumps_A"), TEXT("GrassClumps/SM_GrassClumps_B"), TEXT("GrassClumps/SM_GrassClumps_C"), TEXT("WildGrass/SM_WildGrass_A"),
+		TEXT("WildGrass/SM_WildGrass_C"), TEXT("WildGrass/SM_WildGrass_E"), TEXT("WildGrass/SM_WildGrass_G"), TEXT("MeadowGrass/SM_MeadowGrass_A"), TEXT("MeadowGrass/SM_MeadowGrass_D") })
+	{
+		if (UInstancedStaticMeshComponent* Many = Plants(Name))
+		{
+			Kinds.Add(Many);
+		}
+	}
+	Placed.SetNum(Kinds.Num());
+	int32 Count = 0;
+	const auto Tuft = [&](const FVector2D& P, float Share, float TallShare)
+	{
+		// In drifts, not one after another.
+		if (Kinds.IsEmpty() || Random.FRand() > Share * S.TuftShare * FMath::SmoothStep(0.3f, 0.55f, Noise(P, 190.f, 15.7f)) * 1.35f)
+		{
+			return;
+		}
+		const int32 Kind = Random.RandHelper(Kinds.Num());
+		const float Made = FMath::Max(static_cast<float>(Kinds[Kind]->GetStaticMesh()->GetBoundingBox().GetSize().Z), 1.f);
+		const float Tall = FMath::Lerp(static_cast<float>(S.TuftHeightMinMaxCm.X), static_cast<float>(S.TuftHeightMinMaxCm.Y), Random.FRand()) * TallShare;
+		Placed[Kind].Add(FTransform(FRotator(Random.FRandRange(-7.f, 7.f), Random.FRandRange(0.f, 360.f), Random.FRandRange(-7.f, 7.f)), FVector(P, GroundZ(P) - 1.5f), FVector(FMath::Clamp(Tall / Made, 0.25f, 1.4f))));
+		++Count;
+	};
+	const auto AlongEdge = [&](const FVector2D& From, const FVector2D& To, const FVector2D& Out, float Nearest, float Furthest, float Share, float TallShare)
+	{
+		const float Length = static_cast<float>(FVector2D::Distance(From, To));
+		for (float Run = 0.f; Run < Length; Run += S.TuftSpacingCm * Random.FRandRange(0.6f, 1.4f))
+		{
+			Tuft(FMath::Lerp(From, To, Run / Length) + Out * Random.FRandRange(Nearest, Furthest), Share, TallShare);
+		}
+	};
+	// Round every house but before its door, thickest at the back; two lines of it, so it runs out unevenly.
+	for (const FHouse& House : Houses)
+	{
+		const FVector2D Along = Perp(House.Front);
+		const float HalfL = House.LengthCm * 0.5f;
+		const float HalfD = House.DepthCm * 0.5f;
+		const auto At = [&](float X, float Y) { return House.Middle + Along * X + House.Front * Y; };
+		for (int32 Line = 0; Line < 2; ++Line)
+		{
+			const float Near = Line ? 48.f : 26.f;
+			const float Far = Line ? 115.f : 52.f;
+			const float Share = Line ? 0.55f : 1.f;
+			AlongEdge(At(-HalfL, -HalfD), At(HalfL, -HalfD), -House.Front, Near, Far, Share, 1.f);
+			AlongEdge(At(-HalfL, -HalfD), At(-HalfL, HalfD), -Along, Near, Far, Share, 0.9f);
+			AlongEdge(At(HalfL, -HalfD), At(HalfL, HalfD), Along, Near, Far, Share, 0.9f);
+			AlongEdge(At(-HalfL, HalfD), At(House.DoorAlongCm - 130.f, HalfD), House.Front, Near, Far * 0.8f, Share * 0.9f, 0.75f);
+			AlongEdge(At(House.DoorAlongCm + 130.f, HalfD), At(HalfL, HalfD), House.Front, Near, Far * 0.8f, Share * 0.9f, 0.75f);
+		}
+	}
+	const auto RoundPlot = [&](const FVector2D& Middle, const FVector2D& Along, float HalfLength, float HalfWidth, float Near, float Far, float Share, float TallShare)
+	{
+		const FVector2D Across = Perp(Along);
+		for (const float Side : { -1.f, 1.f })
+		{
+			AlongEdge(Middle - Along * HalfLength + Across * Side * HalfWidth, Middle + Along * HalfLength + Across * Side * HalfWidth, Across * Side, Near, Far, Share, TallShare);
+			AlongEdge(Middle - Across * HalfWidth + Along * Side * HalfLength, Middle + Across * HalfWidth + Along * Side * HalfLength, Along * Side, Near, Far, Share, TallShare);
+		}
+	};
+	for (const FPlot& Garden : Gardens)
+	{
+		RoundPlot(Garden.Middle, Garden.Along, Garden.HalfLengthCm, Garden.HalfWidthCm, 6.f, 45.f, 1.f, 1.f);
+	}
+	for (const FPlot& Field : Fields)
+	{
+		RoundPlot(Field.Middle, Field.Along, Field.HalfLengthCm, Field.HalfWidthCm, -40.f, 130.f, 1.f, 0.8f);
+		RoundPlot(Field.Middle, Field.Along, Field.HalfLengthCm, Field.HalfWidthCm, 20.f, 220.f, 0.8f, 0.7f);
+	}
+	RoundPlot(PenMiddle, PenX, PenHalfCm, PenHalfCm, 8.f, 70.f, 0.9f, 1.f);
+	// On both edges of the ways and, thinner and trodden low, between the ruts.
+	const auto OnWay = [&](const FLine& Line, float Share, bool bBetween)
+	{
+		for (int32 Index = 0; Index + 1 < Line.Points.Num(); ++Index)
+		{
+			const FVector2D A = Line.Points[Index];
+			const FVector2D B = Line.Points[Index + 1];
+			const FVector2D Side = Perp((B - A).GetSafeNormal());
+			AlongEdge(A, B, Side, Line.HalfWidthCm * 0.75f, Line.HalfWidthCm + 130.f, Share, 0.55f);
+			AlongEdge(A, B, -Side, Line.HalfWidthCm * 0.75f, Line.HalfWidthCm + 130.f, Share, 0.55f);
+			if (bBetween)
+			{
+				AlongEdge(A, B, Side, -24.f, 24.f, Share * S.GrassBetweenRuts, 0.35f);
+			}
+		}
+	};
+	OnWay(Lane, 0.9f, true);
+	OnWay(Road, 0.9f, true);
+	for (const FLine& Path : Paths)
+	{
+		OnWay(Path, 1.1f, false);
+	}
+	for (int32 Kind = 0; Kind < Kinds.Num(); ++Kind)
+	{
+		Kinds[Kind]->AddInstances(Placed[Kind], false, true, false);
+	}
+	UE_LOG(LogAedir, Log, TEXT("[Village] %d tufts of rank grass at the walls, fences and ways."), Count);
+}
+
+void UAedirVillageSubsystem::SetGroundLook(float Amount) const
+{
+	UMaterialParameterCollection* Look = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/Aedir/Materials/MPC_AedirGround.MPC_AedirGround"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!Look)
+	{
+		return;
+	}
+	const UAedirVillageSettings& S = UAedirVillageSettings::Get();
+	UWorld* World = GetWorld();
+	UKismetMaterialLibrary::SetScalarParameterValue(World, Look, TEXT("MeadowVariation"), S.MeadowVariation * Amount);
+	UKismetMaterialLibrary::SetScalarParameterValue(World, Look, TEXT("MeadowTufts"), S.MeadowTufts * Amount);
+	UKismetMaterialLibrary::SetScalarParameterValue(World, Look, TEXT("WornBorderCm"), S.WornBorderCm * Amount);
+	UKismetMaterialLibrary::SetVectorParameterValue(World, Look, TEXT("MeadowDry"), S.MeadowDry);
+	UKismetMaterialLibrary::SetVectorParameterValue(World, Look, TEXT("MeadowDeep"), S.MeadowDeep);
+	UE_LOG(LogAedir, Log, TEXT("[Village] ground look %.2f."), Amount);
+}
+
+static FAutoConsoleCommandWithWorldAndArgs AedirGroundLookCommand(TEXT("aedir.GroundLook"), TEXT("The meadow's colours from afar and the worn borders of ways and yards, 0 (plain) to 1."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		const UAedirVillageSubsystem* Village = World ? World->GetSubsystem<UAedirVillageSubsystem>() : nullptr;
+		if (Village && !Args.IsEmpty())
+		{
+			Village->SetGroundLook(FMath::Clamp(FCString::Atof(*Args[0]), 0.f, 1.f));
+		}
+	}));
+
 void UAedirVillageSubsystem::PaintGround()
 {
+	SetGroundLook(UAedirVillageSettings::Get().GroundLook);
 	const UAedirVillageSettings& S = UAedirVillageSettings::Get();
 	Mask.SetNumZeroed(MaskSize * MaskSize * 4);
 	// Lays one channel over a stretch of cells, as much as the shape says, keeping the most of what was there.
@@ -1757,6 +2400,12 @@ void UAedirVillageSubsystem::PaintGround()
 	};
 	const auto Around = [](const FVector2D& Middle, float Reach) { return FBox2D(Middle - FVector2D(Reach), Middle + FVector2D(Reach)); };
 	const auto Feather = [](float Outside, float Width) { return 1.f - FMath::SmoothStep(0.f, Width, Outside); };
+	// Worn ground that is half gone is gone in patches, down to the size of a foot: whole where it is whole, tatters at its edge.
+	const auto Broken = [](const FVector2D& P, float Amount)
+	{
+		const float Grain = Noise(P, 170.f, 11.3f) * 0.4f + Noise(P, 75.f, 12.9f) * 0.35f + Noise(P, 38.f, 14.1f) * 0.25f;
+		return FMath::SmoothStep(-0.38f, 0.38f, Amount - 0.12f - Grain * 0.76f) * FMath::Min(1.f, Amount * 2.f);
+	};
 
 	// The pen: trodden earth all over, mud in patches and thickest by the gate, the trough and the shed; worn grass at its edge.
 	Paint(Around(PenMiddle, PenHalfCm * 1.6f + ShedDepthCm), [&](const FVector2D& P)
@@ -1784,13 +2433,17 @@ void UAedirVillageSubsystem::PaintGround()
 		Paint(Area, [&](const FVector2D& P)
 		{
 			const float Off = DistanceToLine(Line.Points, P);
-			const float Wobble = (Noise(P, 260.f, 2.9f) - 0.5f) * 0.5f * Line.HalfWidthCm;
-			const float Body = Feather(Off - Line.HalfWidthCm - Wobble, 140.f);
-			const float Rut = bRuts ? FMath::Max(0.f, 1.f - FMath::Abs(Off - Line.HalfWidthCm * 0.45f) / 22.f) * 0.8f : 0.f;
-			return FVector4f(Body * (1.f - SoilShare), Rut * Body, Body * SoilShare, 0.f);
+			const float Edge = FMath::Min(S.WornEdgeCm, Line.HalfWidthCm * 1.3f);
+			float Body = Broken(P, Feather(Off - Line.HalfWidthCm * 0.6f - (Noise(P, 340.f, 2.9f) - 0.5f) * Line.HalfWidthCm * 0.9f, Edge));
+			// Two ruts pressed by the wheels, wandering a little, deep here and dry there; grass holds on between them.
+			const float Wheel = FMath::Abs(Off + (Noise(P, 420.f, 5.7f) - 0.5f) * 30.f - S.RutGaugeCm * 0.5f);
+			const float Rut = bRuts ? FMath::Max(0.f, 1.f - Wheel / 30.f) * (0.45f + 0.55f * FMath::SmoothStep(0.35f, 0.6f, Noise(P, 300.f, 9.4f))) : 0.f;
+			const float Between = bRuts ? S.GrassBetweenRuts * Feather(Off - 14.f, 26.f) * FMath::SmoothStep(0.35f, 0.6f, Noise(P, 230.f, 3.3f) * 0.6f + Noise(P, 60.f, 1.9f) * 0.4f) : 0.f;
+			Body *= 1.f - Between;
+			return FVector4f(Body * (1.f - SoilShare) * (1.f - Rut), FMath::Max(Rut, 0.f) * FMath::Max(Body, 0.6f * Rut), Body * SoilShare * (1.f - Rut * 0.8f), 0.f);
 		});
 	};
-	PaintLine(Lane, 0.55f, false);
+	PaintLine(Lane, 0.55f, true);
 	PaintLine(Road, 0.7f, true);
 	for (const FLine& Path : Paths)
 	{
@@ -1810,9 +2463,14 @@ void UAedirVillageSubsystem::PaintGround()
 		Paint(Around(House.Middle, House.LengthCm + 400.f), [&](const FVector2D& P)
 		{
 			const float Inside = OutsidePlot(P, House.Middle, Along, House.LengthCm * 0.5f, House.DepthCm * 0.5f);
-			const float Yard = Feather(Inside - 80.f, 260.f) * 0.55f * Noise(P, 300.f, 6.1f);
-			const float Step = Feather(static_cast<float>(FVector2D::Distance(P, Door + House.Front * 60.f)) - 60.f, 120.f);
-			return FVector4f(FMath::Max(Inside < 0.f ? 1.f : 0.f, Yard), Step * 0.8f, 0.f, 0.f);
+			// Trodden widest before the front, where the work is done; the drip of the eaves keeps a wet line under them.
+			const float Before = FMath::Clamp(static_cast<float>(FVector2D::DotProduct(P - House.Middle, House.Front)) / (House.DepthCm * 0.5f), 0.f, 1.f);
+			const float Yard = Broken(P, Feather(Inside - FMath::Lerp(20.f, 150.f, Before), S.WornEdgeCm * 1.3f) * FMath::Lerp(0.75f, 1.f, Before));
+			const float Drip = FMath::Max(0.f, 1.f - FMath::Abs(Inside - 62.f) / 24.f) * 0.55f * Noise(P, 120.f, 4.4f);
+			const float Step = Broken(P, Feather(static_cast<float>(FVector2D::Distance(P, Door + House.Front * 90.f)) - 60.f, 220.f));
+			const float Dry = Yard * FMath::SmoothStep(0.45f, 0.65f, Noise(P, 360.f, 6.1f)) * 0.7f;
+			const float Mud = FMath::Max(Step * 0.75f, Drip);
+			return FVector4f(FMath::Max(Inside < 0.f ? 1.f : 0.f, Yard * (1.f - Dry) * (1.f - Mud * 0.7f)), Mud, Dry, 0.f);
 		});
 	}
 	// The field in furrows: ridges of dry soil and wet hollows between, its headland trodden.
@@ -1822,7 +2480,7 @@ void UAedirVillageSubsystem::PaintGround()
 		{
 			// Its edges as the plough left them, not ruled.
 			const float Out = OutsidePlot(P, Field.Middle, Field.Along, Field.HalfLengthCm, Field.HalfWidthCm) + (Noise(P, 330.f, 7.7f) - 0.5f) * 170.f + (Noise(P, 90.f, 5.3f) - 0.5f) * 60.f;
-			const float In = Feather(Out, 90.f);
+			const float In = Broken(P, Feather(Out, S.WornEdgeCm * 0.8f));
 			const float Across = static_cast<float>(FVector2D::DotProduct(P - Field.Middle, Perp(Field.Along)));
 			const float Furrow = 0.5f + 0.5f * FMath::Cos(Across / S.FurrowSpacingCm * UE_TWO_PI);
 			return FVector4f(Feather(Out - 120.f, 160.f) * 0.5f * (1.f - In), In * FMath::SmoothStep(0.55f, 0.95f, Furrow) * 0.8f, In, 0.f);
@@ -1926,8 +2584,18 @@ void UAedirVillageSubsystem::MarkSpots()
 	UE_LOG(LogAedir, Log, TEXT("[Village] %d villager spots:%s"), VillagerSpots.Num(), *List);
 }
 
+// Nobody in the game asks for a navmesh: people find their way by FAedirWayFinder. Building one round the village stops the game
+// for a moment at the start, so it is only made when asked for (1), to measure or to look at.
+static TAutoConsoleVariable<int32> CVarAedirVillageNavmesh(TEXT("aedir.VillageNavmesh"), 0,
+	TEXT("1: a navmesh is built round the village as the game begins. 0: none, nobody uses it. Read once, when the village is built."));
+
 void UAedirVillageSubsystem::MakeWalkable()
 {
+	if (CVarAedirVillageNavmesh.GetValueOnGameThread() == 0)
+	{
+		UE_LOG(LogAedir, Log, TEXT("[Village] no navmesh is built (aedir.VillageNavmesh 0)."));
+		return;
+	}
 	const UAedirVillageSettings& S = UAedirVillageSettings::Get();
 	UWorld* World = GetWorld();
 	UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
@@ -2091,6 +2759,14 @@ void UAedirVillageSubsystem::BuildVillage(const FVector& Camp, float CampYaw)
 		BuildHouse(Houses[Index], Index, Random);
 	}
 	BuildYards(Random);
+	if (S.bYardThings)
+	{
+		for (int32 Index = 0; Index < Houses.Num(); ++Index)
+		{
+			DressYard(Houses[Index], Index, Random);
+		}
+	}
+	SowTufts(Random);
 	const double Built = FPlatformTime::Seconds();
 	PaintGround();
 	SowAndClear();
@@ -2128,7 +2804,7 @@ void UAedirVillageSubsystem::BuildVillage(const FVector& Camp, float CampYaw)
 	}
 	for (const FPlot& Field : Fields)
 	{
-		AddView(TEXT("field"), Field.Middle - Field.Along * (Field.HalfLengthCm + 200.f) - Perp(Field.Along) * (Field.HalfWidthCm * 0.3f), Field.Middle + Field.Along * Field.HalfLengthCm);
+		AddView(TEXT("field"), Field.Middle - Field.Along * (Field.HalfLengthCm + 200.f) - Perp(Field.Along) * (Field.HalfWidthCm * 0.65f), Field.Middle + Field.Along * Field.HalfLengthCm);
 	}
 	if (const UAedirWorldDresser* Dresser = World->GetSubsystem<UAedirWorldDresser>())
 	{
@@ -2200,6 +2876,7 @@ namespace
 			const float Yaw = Args.Num() > 2 ? FCString::Atof(*Args[2]) : 0.f;
 			const FTransform Pen = Village->GetPenFrame();
 			const FVector At = Pen.TransformPosition(FVector(X, Y, 0.f));
+			AAedirDoor::LetBodiesPass(World, 0.4f);
 			Player->WarpTo(static_cast<float>(At.X) / 100.f, static_cast<float>(At.Y) / 100.f, Pen.Rotator().Yaw + Yaw);
 		}));
 
@@ -2221,6 +2898,7 @@ namespace
 				UE_LOG(LogAedir, Warning, TEXT("[Village] aedir.VillageView: no such view; there are:%s"), *Names);
 				return;
 			}
+			AAedirDoor::LetBodiesPass(World, 0.4f);
 			Player->WarpTo(static_cast<float>(Stand.X) / 100.f, static_cast<float>(Stand.Y) / 100.f, Yaw);
 			UE_LOG(LogAedir, Log, TEXT("[Village] view %s from (%.1f, %.1f) m facing %.0f deg."), *Args[0], Stand.X / 100.f, Stand.Y / 100.f, Yaw);
 		}));

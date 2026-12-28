@@ -41,7 +41,7 @@ namespace
 	bool ClothSoilDraws(UMaterialInterface* Material)
 	{
 		const UMaterial* Base = Material ? Material->GetBaseMaterial() : nullptr;
-		return Base && (Base->GetName() == TEXT("M_AedirLinen") || Base->GetName() == TEXT("M_AedirClothWorn"));
+		return Base && ((Base->GetName() == TEXT("M_AedirLinen") || Base->GetName() == TEXT("M_AedirLinenAged")) || Base->GetName() == TEXT("M_AedirClothWorn"));
 	}
 
 	const TCHAR* const ClothSoilRegionNames[] = { TEXT("DirtKneeL"), TEXT("DirtKneeR"), TEXT("DirtSeat"), TEXT("DirtHem"), TEXT("DirtFront"), TEXT("DirtBack"), TEXT("DirtLeft"), TEXT("DirtRight") };

@@ -460,7 +460,9 @@ AAedirDoor* UAedirInteractionComponent::FindLookedAtDoor(const AAedirItemActor* 
 	const FVector Eyes = Creature->GetPawnViewLocation();
 	const FVector Aim = (Creature->Controller ? Creature->GetControlRotation() : Creature->GetActorRotation()).Vector();
 	const double Straight = FVector::DotProduct(Aim, (Handle - Eyes).GetSafeNormal());
-	return Straight >= DoorLookCos && (!Instead || Straight >= FVector::DotProduct(Aim, (Instead->GetBoundsCenterWorld() - Eyes).GetSafeNormal())) ? Door : nullptr;
+	// Right before the door the handle lies far down and aside, though the door is all there is to be seen.
+	const bool bNearlyAt = Straight > 0.0 && FMath::PointDistToLine(Handle, Aim, Eyes) <= DoorLookMissCm;
+	return (Straight >= DoorLookCos || bNearlyAt) && (!Instead || Straight >= FVector::DotProduct(Aim, (Instead->GetBoundsCenterWorld() - Eyes).GetSafeNormal())) ? Door : nullptr;
 }
 
 bool UAedirInteractionComponent::TryGrabDoor(EAedirHand Hand, AAedirDoor* Door)
@@ -474,6 +476,7 @@ bool UAedirInteractionComponent::TryGrabDoor(EAedirHand Hand, AAedirDoor* Door)
 	const int32 Index = static_cast<int32>(Hand);
 	HeldDoors[Index] = Door;
 	DoorMouseGoing[Index] = FVector2D::ZeroVector;
+	DoorMouseOwed[Index] = FVector2D::ZeroVector;
 	HeldDoorFace[Index] = Door->GetFace(Creature->GetActorLocation());
 	FAedirBodyGrab& Grab = BodyGrabs[Index];
 	Grab = FAedirBodyGrab();
@@ -484,7 +487,7 @@ bool UAedirInteractionComponent::TryGrabDoor(EAedirHand Hand, AAedirDoor* Door)
 	return true;
 }
 
-void UAedirInteractionComponent::StepUpToDoor(EAedirHand Hand, const FVector& Point) const
+void UAedirInteractionComponent::StepUpToDoor(EAedirHand Hand, const AAedirDoor* Door, const FVector& Point) const
 {
 	AAedirCreature* Creature = GetCreature();
 	const USkeletalMeshComponent* Own = Creature->GetMesh();
@@ -493,6 +496,14 @@ void UAedirInteractionComponent::StepUpToDoor(EAedirHand Hand, const FVector& Po
 	const FVector Shoulder = Own->GetBoneLocation(bLeft ? TEXT("upperarm_l") : TEXT("upperarm_r"));
 	const FVector Elbow = Own->GetBoneLocation(bLeft ? TEXT("lowerarm_l") : TEXT("lowerarm_r"));
 	const double ArmCm = FVector::Dist(Shoulder, Elbow) + FVector::Dist(Elbow, Own->GetBoneLocation(bLeft ? LeftHandBone : RightHandBone));
+	const float Face = HeldDoorFace[static_cast<int32>(Hand)];
+	const float Room = Door->GetOutCm(Shoulder, Face);
+	if (Room < DoorReachRoomCm && Movement && Movement->IsMovingOnGround() && Creature->GetPendingMovementInputVector().IsNearlyZero())
+	{
+		// Nose to the door: back from it first.
+		Creature->AddMovementInput(Door->GetOpeningWay(Point) * Face, DoorStepShare);
+		return;
+	}
 	const FVector To = Point - Shoulder;
 	const double Level = FMath::Sqrt(FMath::Max(FMath::Square(ArmCm * DoorStepToArmShare) - FMath::Square(To.Z), FMath::Square(ArmCm * 0.3)));
 	const double Short = To.Size2D() - Level;
@@ -546,8 +557,20 @@ void UAedirInteractionComponent::UpdateDoorHold(EAedirHand Hand, AAedirDoor* Doo
 	const bool bByMouse = Fists && Fists->IsHeld(Hand);
 	if (bByMouse && DeltaTime > UE_SMALL_NUMBER)
 	{
-		MouseGoing = DoorMouse * (DoorMouseCm / DeltaTime);
+		// What the handle has gone of the mouse's way is taken off it; the rest is still to go.
+		FVector2D& Owed = DoorMouseOwed[Index];
+		const FVector Gone = Door->GetLeaf()->GetPhysicsLinearVelocityAtPoint(Point) * DeltaTime;
+		const FVector2D Went(FVector::DotProduct(Gone, Creature->GetActorRightVector()), FVector::DotProduct(Gone, Creature->GetActorForwardVector()));
+		const double Along = FMath::Clamp(FVector2D::DotProduct(Went, Owed.GetSafeNormal()), 0.0, Owed.Size());
+		const bool bStuck = Went.Size() < 4.0 * DeltaTime;
+		Owed = (Owed - Owed.GetSafeNormal() * Along) * (bStuck ? FMath::Exp(-DeltaTime / DoorMouseForgetSeconds) : 1.f) + DoorMouse * DoorMouseCm;
+		Owed = Owed.GetSafeNormal() * FMath::Min(Owed.Size(), static_cast<double>(DoorMouseOwedMostCm));
+		MouseGoing = Owed / FMath::Max(0.15f, DeltaTime);
 		MouseGoing = MouseGoing.GetSafeNormal() * FMath::Min(MouseGoing.Size(), static_cast<double>(DoorMouseMostCm));
+	}
+	else
+	{
+		DoorMouseOwed[Index] = FVector2D::ZeroVector;
 	}
 	DoorMouseGoing[Index] += (MouseGoing - DoorMouseGoing[Index]) * (1.f - FMath::Exp(-DeltaTime / 0.08f));
 	Going += Creature->GetActorRightVector() * DoorMouseGoing[Index].X + Creature->GetActorForwardVector() * DoorMouseGoing[Index].Y;
@@ -556,7 +579,8 @@ void UAedirInteractionComponent::UpdateDoorHold(EAedirHand Hand, AAedirDoor* Doo
 	// The arm neither folds up nor stretches without end: near either end of its way the handle goes along with the body.
 	const FVector ToShoulder = Shoulder - Point;
 	const double Level = FMath::Sqrt(FMath::Max(FMath::Square(static_cast<double>(ArmCm)) - FMath::Square(ToShoulder.Z), FMath::Square(ArmCm * 0.3)));
-	const double Over = FMath::Max(ToShoulder.Size2D() - Level * DoorArmShareMinMax.Y, 0.0);
+	// Standing still, a straight arm is no pull: the door does not creep.
+	const double Over = FMath::Max(ToShoulder.Size2D() - Level * (Going.Size2D() > 5.0 ? DoorArmShareMinMax.Y : 1.02), 0.0);
 	const double Under = FMath::Max(Level * DoorArmShareMinMax.X - ToShoulder.Size2D(), 0.0);
 	const FVector Back = ToShoulder.GetSafeNormal2D();
 	double Reel = Over - Under;
@@ -644,7 +668,7 @@ void UAedirInteractionComponent::UpdateBodyGrabs(float DeltaTime)
 			Grab.ReachSeconds += DeltaTime;
 			if (Door)
 			{
-				StepUpToDoor(Hand, Point);
+				StepUpToDoor(Hand, Door, Point);
 			}
 			if (Gap <= (Door ? DoorHandCloseCm : BodyGrabCloseCm))
 			{
@@ -655,9 +679,9 @@ void UAedirInteractionComponent::UpdateBodyGrabs(float DeltaTime)
 				}
 				CloseHandOnBody(Hand);
 			}
-			else if (Grab.ReachSeconds >= BodyGrabReachSeconds)
+			else if (Grab.ReachSeconds >= (Door ? DoorReachSeconds : BodyGrabReachSeconds))
 			{
-				UE_LOG(LogAedir, Log, TEXT("%s's hand does not get to %s, %.0f cm short"), *Creature->GetName(), *Grab.Bone.ToString(), Gap);
+				UE_LOG(LogAedir, Log, TEXT("%s's hand does not get to %s, %.0f cm short"), *Creature->GetName(), Door ? *Door->GetName() : *Grab.Bone.ToString(), Gap);
 				ReleaseBodyGrab(Hand);
 			}
 			continue;

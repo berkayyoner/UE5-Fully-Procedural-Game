@@ -7,6 +7,8 @@
 # - vertex colour: red worn pale, green stained, blue bent into wrinkles, alpha down the frayed strip under the hems.
 # Every amount is a parameter; the game sets the main ones from the creature's tunables, the wet and the dirt from its
 # cloth soil (cloth_soil.py).
+# With a second argument "aged" and the folder of linen_textures_aged.py's maps it builds M_AedirLinenAged instead: the same
+# garment and the same wet, dirt, blood and cuts, in coarse hand-woven linen gone yellow (Yellowing, Grime, WearAmount).
 import os
 import sys
 import unreal
@@ -16,7 +18,8 @@ import cloth_soil
 
 SRC = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "keep" else ""
 FOLDER = "/Game/Aedir/Cloth"
-NAME = "M_AedirLinen"
+AGED = len(sys.argv) > 2 and sys.argv[2] == "aged"
+NAME = "M_AedirLinenAged" if AGED else "M_AedirLinen"
 lib = unreal.MaterialEditingLibrary
 assets = unreal.EditorAssetLibrary
 tools = unreal.AssetToolsHelpers.get_asset_tools()
@@ -28,9 +31,10 @@ def say(text):
 
 # ---- the maps
 MAPS = ("T_AedirLinenWeave_N", "T_AedirLinenWeave_M", "T_AedirLinenWorn_N", "T_AedirLinenWorn_M")
+OWN = ("T_AedirLinenCoarse_N", "T_AedirLinenCoarse_M", "T_AedirLinenSlub_N", "T_AedirLinenSlub_M") if AGED else MAPS   # imported and saved by this run
 if SRC:
     tasks = []
-    for name in MAPS:
+    for name in OWN:
         task = unreal.AssetImportTask()
         task.set_editor_property("filename", "%s/%s.png" % (SRC.rstrip("/\\"), name))
         task.set_editor_property("destination_path", FOLDER)
@@ -41,14 +45,15 @@ if SRC:
         tasks.append(task)
     tools.import_asset_tasks(tasks)
 textures = {}
-for name in MAPS:
+for name in MAPS + (OWN if AGED else ()):
     tex = unreal.load_asset("%s/%s" % (FOLDER, name))
     if not tex:
         say("missing %s" % name)
         raise SystemExit(1)
-    tex.set_editor_property("srgb", False)
-    tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP if name.endswith("_N") else unreal.TextureCompressionSettings.TC_MASKS)
-    assets.save_loaded_asset(tex)
+    if name in OWN:
+        tex.set_editor_property("srgb", False)
+        tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP if name.endswith("_N") else unreal.TextureCompressionSettings.TC_MASKS)
+        assets.save_loaded_asset(tex)
     textures[name] = tex
     say("map %s %dx%d" % (name, tex.blueprint_get_size_x(), tex.blueprint_get_size_y()))
 
@@ -149,8 +154,8 @@ def sample(param, tex, sampler, uv, y):
     s = node(unreal.MaterialExpressionTextureSampleParameter2D, -1100, y, parameter_name=param, texture=tex, sampler_type=sampler)
     link(uv, s, "UVs")
     return s
-weave_n = sample("WeaveNormal", textures["T_AedirLinenWeave_N"], unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL, weave_uv, -900)
-weave_m = sample("WeaveMasks", textures["T_AedirLinenWeave_M"], unreal.MaterialSamplerType.SAMPLERTYPE_MASKS, weave_uv, -650)
+weave_n = sample("WeaveNormal", textures["T_AedirLinenCoarse_N" if AGED else "T_AedirLinenWeave_N"], unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL, weave_uv, -900)
+weave_m = sample("WeaveMasks", textures["T_AedirLinenCoarse_M" if AGED else "T_AedirLinenWeave_M"], unreal.MaterialSamplerType.SAMPLERTYPE_MASKS, weave_uv, -650)
 worn_n = sample("WornNormal", textures["T_AedirLinenWorn_N"], unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL, worn_uv, -400)
 worn_m = sample("WornMasks", textures["T_AedirLinenWorn_M"], unreal.MaterialSamplerType.SAMPLERTYPE_MASKS, worn_uv, -150)
 macro_m = sample("WornMasks", textures["T_AedirLinenWorn_M"], unreal.MaterialSamplerType.SAMPLERTYPE_MASKS, macro_uv, 100)
@@ -236,6 +241,52 @@ cloth = custom(-500, 450, unreal.CustomMaterialOutputType.CMOT_FLOAT1, CLOTH, ["
 link(scalar("Fuzz", 0.55), cloth, "Fuzz")
 link(look4, cloth, "Look")
 link(scalar("WornFuzz", 0.5), cloth, "WornFuzz")
+if AGED:
+    # Age: the slubs and uneven threads seen from a few steps off, the linen gone yellow in uneven patches, sweat in the band,
+    # grime where he sits, between the thighs and along the hems. The place is the garment's own as made (left +X, front +Y).
+    slub_uv = uv_for("SlubCm", 40.0, "WeaveAspect", 1.0, 1700)
+    slub_n = sample("SlubNormal", textures["T_AedirLinenSlub_N"], unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL, slub_uv, 1700)
+    slub_m = sample("SlubMasks", textures["T_AedirLinenSlub_M"], unreal.MaterialSamplerType.SAMPLERTYPE_MASKS, slub_uv, 1950)
+    age_pre = node(unreal.MaterialExpressionPreSkinnedPosition, -1500, 2200)
+    age_at = node(unreal.MaterialExpressionVertexInterpolator, -1300, 2200)
+    link(age_pre, age_at, "VS")
+    AGE = """
+float3 p = Pos / max(BodyScale, 0.01);
+float3 c = Base * (1.0 + (Slub.r - 0.5) * 2.0 * SlubContrast);
+float uneven = 0.7 + 0.6 * saturate(Slub.g * 0.6 + Macro.b * 0.4);
+float band = smoothstep(95.0, 101.0, p.z);
+float yellow = max(Yellowing, 0.0) * uneven * (1.0 + 0.35 * band);
+c *= pow(YellowTint.rgb, yellow);
+float seat = smoothstep(2.0, -7.0, p.y) * exp(-(p.z - 85.0) * (p.z - 85.0) / 70.0);
+float thighs = exp(-p.x * p.x / 45.0) * (1.0 - smoothstep(76.0, 90.0, p.z));
+float hem = saturate(1.0 - (p.z - 70.0) / 7.0);
+float top = smoothstep(99.0, 104.0, p.z);
+float reach = 0.75 * seat + 0.8 * thighs + 0.75 * hem + 0.5 * top + 0.1;
+float grime = saturate(Grime * reach * smoothstep(0.12, 0.88, Slub.b * 0.65 + Worn.r * 0.35) * 1.5);
+return c * lerp(float3(1.0, 1.0, 1.0), GrimeTint.rgb, grime);
+"""
+    aged = custom(-250, 1800, unreal.CustomMaterialOutputType.CMOT_FLOAT3, AGE, ["Base", "Pos", "Slub", "Macro", "Worn", "SlubContrast", "Yellowing", "YellowTint", "Grime", "GrimeTint", "BodyScale"])
+    link(col, aged, "Base")
+    link(age_at, aged, "Pos")
+    link(slub_m, aged, "Slub", "RGB")
+    link(macro_m, aged, "Macro", "RGB")
+    link(worn_m, aged, "Worn", "RGB")
+    for name, value in (("SlubContrast", 1.0), ("Yellowing", 1.0), ("Grime", 0.6), ("BodyScale", 1.0)):
+        link(scalar(name, value), aged, name)
+    link(colour("YellowTint", 0.70, 0.58, 0.36), aged, "YellowTint")
+    link(colour("GrimeTint", 0.46, 0.38, 0.27), aged, "GrimeTint")
+    col = aged
+    slubbed = custom(-250, 2100, unreal.CustomMaterialOutputType.CMOT_FLOAT3, "return normalize(float3(Base.xy + SlubN.xy * SlubRelief, Base.z));", ["Base", "SlubN", "SlubRelief"])
+    link(nrm, slubbed, "Base")
+    link(slub_n, slubbed, "SlubN", "RGB")
+    link(scalar("SlubRelief", 1.6), slubbed, "SlubRelief")
+    attrs_pin(slubbed, ("Normal",))
+    # Coarse thread sewn in big stitches, seams that hold the dirt, deeper creases, and hardly any sheen.
+    for name, value in (("WeaveCm", 22.5), ("StitchCm", 1.1), ("StitchWidthCm", 0.17), ("StitchOffsetCm", 0.5), ("SeamShade", 0.38), ("SeamShadeCm", 0.7), ("CreaseRelief", 1.0), ("WornCm", 24.0),
+                        ("Roughness", 0.95), ("RoughContrast", 0.5), ("Fuzz", 0.18), ("WeaveContrast", 0.9), ("WeaveOcclusion", 0.7), ("WeaveRelief", 1.2), ("StainAmount", 0.6), ("WearLighten", 1.12)):
+        params[name].set_editor_property("default_value", value)
+    params["FuzzTint"].set_editor_property("default_value", unreal.LinearColor(0.42, 0.35, 0.22, 1.0))
+    params["StitchTint"].set_editor_property("default_value", unreal.LinearColor(0.36, 0.27, 0.14, 1.0))
 # The wet and the dirt of the day over all of it (cloth_soil.py).
 col, rough, fuzz, cloth = cloth_soil.add_soil(mat, node, custom, link, scalar, colour, col, rough, fuzz, cloth)
 # The blood soaked into it and the cuts blades left (cloth_marks.py).

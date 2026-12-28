@@ -492,9 +492,10 @@ public:
 	void HairProbe();
 
 	// Dev: every face groom's strands drawn this many times as wide as its asset makes them, and at this LOD (-1 lets
-	// the screen size choose), to see whether short strands are there at all ([HairProbe]).
+	// the screen size choose), to see whether short strands are there at all ([HairProbe]). With a name, only the grooms
+	// whose asset name holds it (Beard, Mustache, Eyebrows, Peachfuzz).
 	UFUNCTION(Exec)
-	void FaceHairTry(float WidthScale = 1.f, int32 ForcedLOD = -1);
+	void FaceHairTry(float WidthScale = 1.f, int32 ForcedLOD = -1, const FString& OnlyNamed = TEXT(""));
 
 	// Dev: the body and the face written to Saved/<File>.json ([BodyDump]): every point (cm), the bone that moves it most,
 	// the triangles and the bones' places, to measure the built shape (girths, breadths) rather than the targets it was
@@ -518,6 +519,7 @@ public:
 	void OpenFollowerMenu(AAedirNpc* Npc, bool bOrdersOnly);
 	TWeakObjectPtr<AAedirNpc> FollowerKeyNpc;
 	float FollowerKeySeconds = 0.f;
+	bool bFollowerTapIsHands = false;
 	void SendGuestCharacter();
 	void StoreGuestCharacterNow();
 	FTimerHandle GuestStoreTimer;
@@ -1096,6 +1098,23 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Followers", meta=(ClampMin="0", Units="s"))
 	float FollowerOrderHoldSeconds = 0.4f;
+
+	// A follower need not stand in the middle of the view: one this near is meant within the wide angle off it, one at the end
+	// of FollowerOrderRangeCm only within the narrow one, those between by their distance.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Followers", meta=(ClampMin="0", Units="cm"))
+	float FollowerNearCm = 200.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Followers")
+	FVector2D FollowerLookDegreesMinMax = FVector2D(8.0, 180.0);
+
+	// One further off the view than this is not on the screen: a tap is the hand's own then, only holding the key speaks to them.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Followers", meta=(ClampMin="0", ClampMax="180", Units="deg"))
+	float FollowerTapDegrees = 45.f;
+
+	// The follower the right hand's key would speak to now, if any. A tap is still the hand's own with an item looked at, and
+	// out of a fight when the follower is only somewhere near the view; held, the key opens the orders. Out of a fight with
+	// something in the hand, holding it puts that away as ever unless the follower is looked at.
+	AAedirNpc* FindFollowerToOrder(bool& bOutTapIsHands) const;
 
 	// The living creature in the middle of the view, if any.
 	AAedirCreature* FindLookTarget(float MaxDistance) const;

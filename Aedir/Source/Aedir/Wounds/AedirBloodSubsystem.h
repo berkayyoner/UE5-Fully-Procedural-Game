@@ -56,11 +56,19 @@ struct FAedirFlyingDrop
 	bool bMarks = true;
 	// How much larger than its own size the stain it leaves is drawn.
 	float StainScale = 1.f;
-	// One of the many small even drops of a spray or a jet: where it lands it joins the spatter there. What it could have hit is
-	// looked for every DropTraceSeconds, from where that was last done.
+	// One of the many small even drops of a spray or a jet: where it lands it joins the spatter there.
 	bool bFine = false;
-	float Untraced = 0.f;
-	FVector Traced = FVector::ZeroVector;
+	// One of a jet: drawn as a short bead.
+	bool bJet = false;
+	// Its way is looked along ahead of it, DropTraceSeconds at a time: how old it is where that ends, and where that is. What
+	// lies in its way is known by then: how old it is when it gets there, where, and whether it leaves a stain on it.
+	float Looked = 0.f;
+	FVector LookedTo = FVector::ZeroVector;
+	bool bLands = false;
+	bool bStains = false;
+	float LandsAge = 0.f;
+	FVector LandsAt = FVector::ZeroVector;
+	FVector LandsNormal = FVector::UpVector;
 	// Whose blood it is: it lands on other bodies in its way, not on this one. None: it is not looked for on bodies.
 	TWeakObjectPtr<AActor> Source;
 	// Where it left from, for the log of how far it flew.
@@ -75,6 +83,9 @@ struct FAedirSpatter
 	FVector Normal = FVector::UpVector;
 	int32 Drops = 0;
 	int32 Shown = 0;
+	// What came down on it since it was full (mL), and where last: it goes to the pool there now and then, not drop by drop.
+	float OverMl = 0.f;
+	FVector OverAt = FVector::ZeroVector;
 };
 
 // A pool on the ground: how much blood is in it (mL), how many drops made it, when the first of them landed, and its lobes
@@ -105,8 +116,9 @@ public:
 	// eye (X) and far from it (Y), going from the one to the other between FarCm.X and FarCm.Y off the eye.
 	// A drop is drawn as thick as it is in the world, however far off; with LeastPixels over 0 never under that many pixels
 	// across as seen from Eye (PixelCm: how big a pixel is a centimetre off the eye).
+	// The beads of a jet are drawn at most JetMostStretch times their radius long instead.
 	void Draw(const TArray<FAedirFlyingDrop>& Drops, UMaterialInterface* DropLook, UMaterialInterface* MistLook, float StretchSeconds, float TailShare, const FVector2D& MostStretch,
-		const FVector2D& FarCm, const FVector& Eye, float PixelCm, float LeastPixels);
+		const FVector2D& JetMostStretch, const FVector2D& FarCm, const FVector& Eye, float PixelCm, float LeastPixels);
 
 private:
 	UPROPERTY(VisibleAnywhere, Category="Aedir|Blood")
@@ -223,6 +235,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops")
 	FVector2D DropFarStreakCmMinMax = FVector2D(150.f, 400.f);
+
+	// A jet is made of strings of beads close behind each other, which show its way by themselves: each bead is drawn at most
+	// this many times its radius long, near the eye (X) and far from it (Y), or the jet reads as straight lines of rain.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops")
+	FVector2D JetMostStretchNearFar = FVector2D(4.f, 9.f);
 
 	// The least a drop in the air is drawn across, in pixels. At 0 every drop is drawn at its true size in the world at any
 	// distance and shrinks with it as any real thing does; over 0 a far drop is drawn larger than it is (at 1.8 a drop of two
@@ -480,9 +497,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Spatter", meta=(ClampMin="1"))
 	int32 SpatterMostPatches = 260;
 
-	// How often what a small drop could have hit is looked for (s).
+	// How far ahead along a drop's way what it will hit is looked for (s): in this long its arc bends off the straight line looked
+	// along by about a centimetre.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Spatter", meta=(ClampMin="0.01", Units="s"))
+	float DropTraceSeconds = 0.09f;
+
+	// How often the spots a patch shows are told to it, and what came down on a full one goes to the pool on it (s).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Spatter", meta=(ClampMin="0", Units="s"))
-	float DropTraceSeconds = 0.035f;
+	float SpatterTellSeconds = 0.1f;
 
 	int32 GetSplatCount() const { return Splats.Num(); }
 	int32 GetFlyingCount() const { return Flying.Num(); }
@@ -527,7 +549,11 @@ public:
 private:
 	// The offscreen world lays blood it kept as records back on the ground, aged by the time since it was shed.
 	friend class UAedirOffscreenSubsystem;
-	void Throw(const FVector& Location, const FVector& Velocity, float Radius, bool bMist, bool bMarks, float Life = -1.f, float StainScale = 1.f, AActor* Source = nullptr);
+	void Throw(const FVector& Location, const FVector& Velocity, float Radius, bool bMist, bool bMarks, float Life = -1.f, float StainScale = 1.f, AActor* Source = nullptr, bool bJet = false);
+	// Looks along the way of every drop that comes to the end of what was looked along, many at once.
+	void LookAhead(float DeltaTime);
+	// Tells the spatter patches what landed on them since the last time.
+	void TellSpatters();
 	// The blood on weapons drawn as it dries and wears off.
 	void DrawWeapons();
 
@@ -541,6 +567,11 @@ private:
 	// One more small drop lands: a spot more in the spatter there. False with no look for it.
 	bool AddSpatter(const FVector& Location, const FVector& Normal, const FVector& Velocity, float DropMl);
 	TArray<FAedirSpatter> Spatters;
+	double SpattersTold = -1.0;
+	// Which of the drops in the air gives its place up next when there are too many.
+	int32 NextGone = 0;
+	// The spatter's look is ready to be drawn: until then nothing wears it, or a pale stand-in is seen.
+	bool bSpatterReady = false;
 	// A drop landing on level ground within reach of blood already lying there joins it as one pool; false if none is near.
 	bool JoinPool(const FVector& Location, float DropMl);
 	// Blood landing on a slope: runs down the ground as a trail to where it levels out and gathers there; false if the

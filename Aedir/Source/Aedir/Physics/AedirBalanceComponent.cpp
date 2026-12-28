@@ -24,10 +24,12 @@
 #include "Wounds/AedirWoundComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Movement/AedirCharacterMovementComponent.h"
 #include "Aedir.h"
 #include "Engine/World.h"
 #include "GameFramework/WorldSettings.h"
 #include "Net/UnrealNetwork.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Engine/OverlapResult.h"
 #include "PhysicsEngine/PhysicalAnimationComponent.h"
@@ -173,9 +175,15 @@ namespace
 	TAutoConsoleVariable<int32> CVarAedirNeckFirm(TEXT("aedir.NeckFirm"), 0, TEXT("The neck resists a blow: the head goes with it less, and comes back without swinging (1), or whips as before (0)."));
 	TAutoConsoleVariable<int32> CVarAedirBlowCarry(TEXT("aedir.BlowCarry"), 0, TEXT("The part a blow lands on is carried a little along with it, by its speed (1), or only pushed as before (0)."));
 	TAutoConsoleVariable<int32> CVarAedirBlowCarryLog(TEXT("aedir.BlowCarryLog"), 0, TEXT("Logs how far each struck part went along with the blow (1)."));
+	TAutoConsoleVariable<float> CVarAedirHitSoftness(TEXT("aedir.HitSoftness"), 1.f, TEXT("How softly the whole body gives under a blow, and how slowly it comes back: 0 as before, 1 as set, up to 2."));
+	float AedirHitSoftness() { return FMath::Clamp(CVarAedirHitSoftness.GetValueOnGameThread(), 0.f, 2.f); }
+	// How much of the older, springy answer to a blow is left beside it.
+	float AedirOldGiveShare() { return 1.f - FMath::Min(AedirHitSoftness(), 1.f); }
 	TAutoConsoleVariable<int32> CVarAedirBlowGiveLog(TEXT("aedir.BlowGiveLog"), 0, TEXT("Logs every frame for three seconds after a blow the hold, the hips' height, the trunk's angle and the muscles left (1: the player, 2: everyone)."));
 	TAutoConsoleVariable<int32> CVarAedirMortalSag(TEXT("aedir.MortalSag"), 0, TEXT("Mortally wounded and on both knees, the hold eases out and the body tips over by its own weight (1), or it is let go at once with a shove (0, for comparing)."));
 	TAutoConsoleVariable<int32> CVarAedirStaggerTilt(TEXT("aedir.StaggerTilt"), 1, TEXT("Staggering or falling, the hips tip after the weight off the middle of the feet (1), or not (0, for comparing)."));
+	TAutoConsoleVariable<int32> CVarAedirPressGetUp(TEXT("aedir.PressGetUp"), 0, TEXT("Getting up, a hand on a wound stays on it and the other one alone pushes (1), or both go to the ground (0, for comparing)."));
+	TAutoConsoleVariable<int32> CVarAedirSoftTilt(TEXT("aedir.SoftTilt"), 0, TEXT("The hips' leans share one most, come and go softly and follow the feet left behind the hips (1), or stack up after the weight (0, for comparing)."));
 	TAutoConsoleVariable<int32> CVarAedirBlowWobble(TEXT("aedir.BlowWobble"), 1, TEXT("Blows take the hold by how worn and dazed the body is, it comes back slowly after them, hard body blows double it over (1), or as before (0, for comparing)."));
 	TAutoConsoleVariable<int32> CVarAedirGetUpOverFeet(TEXT("aedir.GetUpOverFeet"), 1, TEXT("Getting up, the hips rise only as the weight comes over the feet and the trunk leans over them (1), or as the steps have them (0, for comparing)."));
 	TAutoConsoleVariable<int32> CVarAedirGetUpGather(TEXT("aedir.GetUpGather"), 1, TEXT("Getting up, the body gathers itself and a hand comes off its wound slowly (1), or at once (0, for comparing)."));
@@ -193,6 +201,8 @@ namespace
 	// How long after a blow the log follows the trunk and the head.
 	constexpr float AedirPainLeanWatchSeconds = 0.5f;
 	TAutoConsoleVariable<int32> CVarAedirPainLeanLog(TEXT("aedir.PainLeanLog"), 0, TEXT("Logs every blow that may bend the trunk toward the hurt side: the bone struck, how high it landed against the shoulders, the bend given, and how far the chest and the head went along the blow over the half second after it (1)."));
+	TAutoConsoleVariable<int32> CVarAedirDownRest(TEXT("aedir.DownRest"), 0, TEXT("Lying awake and still, arms with nothing to do and the legs rest on the ground (1), or are held in the pose (0)."));
+	TAutoConsoleVariable<int32> CVarAedirDownRestLog(TEXT("aedir.DownRestLog"), 0, TEXT("Logs, four times a second while the player is down, how high its elbows, hands, knees and feet are over the ground (1)."));
 	TAutoConsoleVariable<int32> CVarAedirDownLegLog(TEXT("aedir.DownLegLog"), 0, TEXT("Logs, ten times a second while down, how fast the hips go up and how bent and how strong each leg is (1)."));
 	TAutoConsoleVariable<int32> CVarAedirJointGuard(TEXT("aedir.JointGuard"), 1, TEXT("Elbows and knees bent the wrong way or far off to the side are turned back and their muscles pulled harder (1), logged too (2), or left (0)."));
 	TAutoConsoleVariable<int32> CVarAedirArmTrapRelease(TEXT("aedir.ArmTrapRelease"), 1, TEXT("An arm caught far off its pose against its joint limits is put back on it (1) or left (0)."));
@@ -696,8 +706,10 @@ void UAedirBalanceComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	LogHold();
 	LogLag();
 	LogBlowGive();
+	KeepNeckInRange(DeltaTime);
 	WatchBlowCarry();
 	UpdatePendingPushes(DeltaTime);
+	StepSoftBlow(DeltaTime);
 	UpdateHitSway(DeltaTime);
 	DampElbows(DeltaTime);
 	StopElbows(DeltaTime);
@@ -766,6 +778,16 @@ float UAedirBalanceComponent::GetUprightStrength() const
 	return Strong * FMath::Lerp(UprightExhaustedShare, 1.f, Stamina) * FMath::Lerp(UprightDyingShare, 1.f, Health) * GetBloodStrength()
 		* (1.f - 0.5f * GetDazeFactor()) * FMath::Lerp(1.f, GetUpMuscleShare, GetGetUpShare())
 		* (IsGettingUp() ? FMath::Lerp(GetUpWeakMuscleShare, 1.f, GetUpLift) : 1.f) * MortalHoldShare;
+}
+
+namespace
+{
+	// How far a body that has given up is down on its knees, 0 to 1.
+	float AedirKneelShare(const ACharacter* Character)
+	{
+		const AAedirCreature* Creature = Cast<AAedirCreature>(Character);
+		return Creature && Creature->Gesture ? Creature->Gesture->GetKneelShare() : 0.f;
+	}
 }
 
 bool UAedirBalanceComponent::IsMortalSagOn()
@@ -1224,6 +1246,55 @@ bool UAedirBalanceComponent::UsesBodyControl() const
 	return Forced < 0 ? bUseBodyControl : Forced != 0;
 }
 
+bool UAedirBalanceComponent::IsArmFree(int32 Side) const
+{
+	const AAedirCreature* Creature = Cast<AAedirCreature>(CharacterOwner);
+	if (!Creature)
+	{
+		return false;
+	}
+	const UAedirCombatComponent* Combat = Creature->Combat.Get();
+	const UAedirInteractionComponent* Interaction = Creature->Interaction.Get();
+	const UAedirFistArms* FistArms = Creature->FindComponentByClass<UAedirFistArms>();
+	const UAedirGaitComponent* ArmGait = Creature->FindComponentByClass<UAedirGaitComponent>();
+	const bool bFighting = !FistArms || FistArms->IsSteering() || FistArms->GetGripAlpha() > 0.f || FistArms->IsPunchDriving() || (Combat && Combat->IsInFightStance());
+	if (bFighting || !ArmGait || !Interaction || Interaction->GetHeldItem(Side == 0 ? EAedirHand::Left : EAedirHand::Right))
+	{
+		return false;
+	}
+	const FAedirGaitState& Posed = ArmGait->GetGaitState();
+	const float Asked = FMath::Max3(Posed.FistArmAlpha[Side], Posed.ClutchHandAlpha[Side], FMath::Max(Side == 0 ? Posed.LeftArmReachAlpha : Posed.RightArmReachAlpha, Side == 0 ? Posed.LeftWeaponAimAlpha : Posed.RightWeaponAimAlpha));
+	return Asked <= 0.01f;
+}
+
+void UAedirBalanceComponent::SetLegsSlide(bool bSlide)
+{
+	if (bLegsSlide == bSlide || !BodyMesh)
+	{
+		return;
+	}
+	bLegsSlide = bSlide;
+	for (const TCHAR* Bone : { TEXT("thigh_l"), TEXT("thigh_r"), TEXT("calf_l"), TEXT("calf_r"), TEXT("foot_l"), TEXT("foot_r"), TEXT("ball_l"), TEXT("ball_r") })
+	{
+		FBodyInstance* Body = BodyMesh->GetBodyInstance(Bone);
+		if (!Body)
+		{
+			continue;
+		}
+		if (bSlide && !SlidingLegMaterial)
+		{
+			// The leg's own material but for its friction, so what it sounds like and how it is struck stay the same.
+			const UPhysicalMaterial* Own = Body->GetSimplePhysicalMaterial();
+			SlidingLegMaterial = Own ? DuplicateObject<UPhysicalMaterial>(Own, this) : NewObject<UPhysicalMaterial>(this);
+			SlidingLegMaterial->Friction = DownStretchLegFriction;
+			SlidingLegMaterial->StaticFriction = DownStretchLegFriction;
+			SlidingLegMaterial->bOverrideFrictionCombineMode = true;
+			SlidingLegMaterial->FrictionCombineMode = EFrictionCombineMode::Min;
+		}
+		Body->SetPhysMaterialOverride(bSlide ? SlidingLegMaterial.Get() : nullptr);
+	}
+}
+
 void UAedirBalanceComponent::UpdateDownMuscles(float DeltaTime)
 {
 	const UAedirStatsComponent* Stats = FindStats();
@@ -1272,6 +1343,40 @@ void UAedirBalanceComponent::UpdateDownMuscles(float DeltaTime)
 	const float ArmsDown = FMath::Lerp(Loose < 1.f ? FMath::Max(DownAwakeArmShare * ArmLoose, bKeepArms ? FallArms : 0.f) : DownAwakeArmShare, 1.f, Tense);
 	BodyControl->SetDownAwake(bSenseless ? 0.f : Share * Senses * Settling, bSenseless ? 0.f : ArmsDown * Senses * Settling);
 	BodyControl->SetHoistFreeArm(bHoisting ? HoistFreeHand : -1);
+	// Lying still with nothing asked of them, the arms and the legs are let down onto the ground. A body that fell, or is
+	// hurt, lies as it did.
+	{
+		bLaidItselfDown = bLaidItselfDown && bIsRagdoll;
+		const UAedirWoundComponent* Hurts = CharacterOwner ? CharacterOwner->FindComponentByClass<UAedirWoundComponent>() : nullptr;
+		const bool bHurt = IsMortallyWounded() || (Hurts && (Hurts->IsBleeding() || Hurts->IsLimbBroken(EAedirLimb::LeftArm) || Hurts->IsLimbBroken(EAedirLimb::RightArm)
+			|| Hurts->IsLimbBroken(EAedirLimb::LeftLeg) || Hurts->IsLimbBroken(EAedirLimb::RightLeg)));
+		const bool bLies = CVarAedirDownRest.GetValueOnGameThread() != 0 && bLaidItselfDown && !bHurt && bIsRagdoll && !bSenseless && !bHoisting && Loose >= 1.f && LieSettleLeft <= 0.f
+			&& BodyMesh && BodyMesh->GetPhysicsLinearVelocity(PelvisBoneName).Size() < DownRestHipsSpeedCm;
+		DownStretchNow = FMath::FInterpConstantTo(DownStretchNow, bLies ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(bLies ? DownStretchSeconds : DownRestOutSeconds, 0.01f));
+		SetLegsSlide(bLies && DownRestNow[2] < 1.f);
+		for (int32 Part = 0; Part < 3; ++Part)
+		{
+			const bool bRests = bLies && DownStretchNow >= 1.f && (Part == 2 || IsArmFree(Part));
+			DownRestNow[Part] = FMath::FInterpConstantTo(DownRestNow[Part], bRests ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(bRests ? DownRestInSeconds : DownRestOutSeconds, 0.01f));
+		}
+		BodyControl->SetDownRest(DownRestNow[0], DownRestNow[1], DownRestNow[2]);
+		if (CVarAedirDownRestLog.GetValueOnGameThread() != 0 && bIsRagdoll && BodyMesh && CharacterOwner && CharacterOwner->IsPlayerControlled() && GetWorld()->GetTimeSeconds() >= NextDownRestLogTime)
+		{
+			NextDownRestLogTime = GetWorld()->GetTimeSeconds() + 0.25;
+			const auto High = [this](const TCHAR* Bone)
+			{
+				const FVector At = BodyMesh->GetBoneLocation(Bone);
+				FVector Under;
+				return TraceGround(At + FVector::UpVector * 30.0, At - FVector::UpVector * 200.0, Under) ? At.Z - Under.Z : -1.0;
+			};
+			// Which way the front of the trunk faces: up on its back, down on its face.
+			const FVector Front = FVector::CrossProduct(BodyMesh->GetBoneLocation(TEXT("upperarm_r")) - BodyMesh->GetBoneLocation(TEXT("upperarm_l")), BodyMesh->GetBoneLocation(TEXT("spine_05")) - BodyMesh->GetBoneLocation(TEXT("pelvis"))).GetSafeNormal();
+			UE_LOG(LogAedir, Log, TEXT("[DownRest] front %.2f laid %d hurt %d stretch %.2f t %.2f rest %.2f %.2f %.2f free %.2f %.2f hoist %d hips %.0f cm/s | over the ground: pelvis %.1f chest %.1f shoulders %.1f %.1f elbows %.1f %.1f hands %.1f %.1f knees %.1f %.1f feet %.1f %.1f"),
+				Front.Z, bLaidItselfDown ? 1 : 0, bHurt ? 1 : 0, DownStretchNow, GetWorld()->GetTimeSeconds(), DownRestNow[0], DownRestNow[1], DownRestNow[2], IsArmFree(0) ? 1.f : 0.f, IsArmFree(1) ? 1.f : 0.f, bHoisting ? 1 : 0, BodyMesh->GetPhysicsLinearVelocity(PelvisBoneName).Size(),
+				High(TEXT("pelvis")), High(TEXT("spine_05")), High(TEXT("upperarm_l")), High(TEXT("upperarm_r")), High(TEXT("lowerarm_l")), High(TEXT("lowerarm_r")), High(TEXT("hand_l")), High(TEXT("hand_r")),
+				High(TEXT("calf_l")), High(TEXT("calf_r")), High(TEXT("foot_l")), High(TEXT("foot_r")));
+		}
+	}
 	// Just gone out on its feet the muscles let go over a moment, the way the faint has them.
 	if (FaintToneFor >= 0.f)
 	{
@@ -1383,17 +1488,9 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 	}
 	// Which arms hang loose: a mouse button held counts from its first frame.
 	{
-		const UAedirGaitComponent* ArmGait = CharacterOwner->FindComponentByClass<UAedirGaitComponent>();
-		const bool bFighting = !FistArms || FistArms->IsSteering() || FistArms->GetGripAlpha() > 0.f || FistArms->IsPunchDriving() || (Combat && Combat->IsInFightStance());
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
-			bool bFree = !bFighting && ArmGait && Interaction && !Interaction->GetHeldItem(Side == 0 ? EAedirHand::Left : EAedirHand::Right);
-			if (bFree)
-			{
-				const FAedirGaitState& Posed = ArmGait->GetGaitState();
-				const float Asked = FMath::Max3(Posed.FistArmAlpha[Side], Posed.ClutchHandAlpha[Side], FMath::Max(Side == 0 ? Posed.LeftArmReachAlpha : Posed.RightArmReachAlpha, Side == 0 ? Posed.LeftWeaponAimAlpha : Posed.RightWeaponAimAlpha));
-				bFree = Asked <= 0.01f;
-			}
+			const bool bFree = IsArmFree(Side);
 			ArmFreeNow[Side] = FMath::FInterpConstantTo(ArmFreeNow[Side], bFree ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(bFree ? ArmFreeInSeconds : ArmFreeOutSeconds, 0.01f));
 		}
 		BodyControl->SetArmsFree(ArmFreeNow[0], ArmFreeNow[1]);
@@ -1416,7 +1513,9 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 	{
 		BlowSoftness = FMath::Max(BlowSoftness - DeltaTime / FMath::Max(BlowSlackReturnSeconds, 0.01f), 0.f);
 	}
-	BodyControl->SetBlowSoftness(BlowSoftness);
+	BodyControl->SetBlowSoftness(FMath::Max(BlowSoftness, SoftSlack[6]));
+	BodyControl->SetNeckBlowShare(AedirOldGiveShare());
+	BodyControl->SetRestSoftness(AedirHitSoftness());
 	// Walking on under its own keys on the ground, with no blow, stumble or catch going on, the hips keep firmly to the capsule.
 	{
 		const UCharacterMovementComponent* WalkMovement = CharacterOwner->GetCharacterMovement();
@@ -1432,13 +1531,9 @@ void UAedirBalanceComponent::UpdateBodyControl(float DeltaTime)
 			PartSoftness[Part] = FMath::Max(PartSoftness[Part] - DeltaTime / FMath::Max(BlowPartReturnSeconds, 0.01f), 0.f);
 		}
 	}
-	const float NeckSoftness = PartSoftness[1];
-	if (CVarAedirNeckFirm.GetValueOnGameThread() != 0)
-	{
-		PartSoftness[1] = FMath::Min(PartSoftness[1], 1.f - NeckFirmLeast);
-	}
-	BodyControl->SetPartBlowSoftness(PartSoftness);
-	PartSoftness[1] = NeckSoftness;
+	const float NeckSoftness = (CVarAedirNeckFirm.GetValueOnGameThread() != 0 ? FMath::Min(PartSoftness[1], 1.f - NeckFirmLeast) : PartSoftness[1]) * AedirOldGiveShare();
+	const float PartsSoft[6] = { FMath::Max(PartSoftness[0], SoftSlack[0]), FMath::Max(NeckSoftness, SoftSlack[1]), FMath::Max(PartSoftness[2], SoftSlack[2]), FMath::Max(PartSoftness[3], SoftSlack[3]), SoftSlack[4], SoftSlack[5] };
+	BodyControl->SetPartBlowSoftness(PartsSoft);
 	{
 		bool bKickLeft = false;
 		FVector KickFoot = FVector::ZeroVector;
@@ -1981,6 +2076,183 @@ void UAedirBalanceComponent::MulticastBlowCarry_Implementation(FName Bone, FVect
 	}
 }
 
+void UAedirBalanceComponent::MulticastSoftBlow_Implementation(FName Bone, FVector Way, FVector Location, float Joules, float Recover)
+{
+	const UWorld* World = GetWorld();
+	const float Soft = AedirHitSoftness();
+	if (!World || !BodyMesh || !CharacterOwner || bIsRagdoll || Soft <= 0.f)
+	{
+		return;
+	}
+	// How far along the ranges, and for one lighter than the lightest what share of the least.
+	const float Least = FMath::Max(static_cast<float>(SoftBlowJoulesMinMax.X), 0.1f);
+	const float Along = FMath::Clamp((Joules - Least) / FMath::Max(static_cast<float>(SoftBlowJoulesMinMax.Y) - Least, 0.1f), 0.f, SoftBlowMostOver);
+	const float Under = FMath::Clamp(Joules / Least, 0.f, 1.f);
+	const auto Of = [&](const FVector2D& Range) { return FMath::Lerp(static_cast<float>(Range.X), static_cast<float>(Range.Y), Along) * Under; };
+	const FString Name = Bone.ToString();
+	const auto Is = [&Name](const TCHAR* Part) { return Name.StartsWith(Part); };
+	const bool bLeft = Name.EndsWith(TEXT("_l"));
+	const bool bHead = Is(TEXT("head")) || Is(TEXT("neck"));
+	const bool bShoulder = Is(TEXT("clavicle")) || Is(TEXT("upperarm"));
+	const bool bArm = bShoulder || Is(TEXT("lowerarm")) || Is(TEXT("hand"));
+	const bool bLeg = Is(TEXT("thigh")) || Is(TEXT("calf")) || Is(TEXT("foot")) || Is(TEXT("ball"));
+	const bool bChest = Is(TEXT("spine_04")) || Is(TEXT("spine_05"));
+	const FTransform& Frame = CharacterOwner->GetActorTransform();
+	const FVector Going = Frame.InverseTransformVectorNoScale(Way).GetSafeNormal2D();
+	const FVector Off = Frame.InverseTransformPositionNoScale(Location);
+	// Off its middle a blow turns the trunk the way it pushes that side.
+	const float Round = FMath::Clamp(static_cast<float>(Off.X * Going.Y - Off.Y * Going.X) / 18.f, -1.f, 1.f);
+	const float Degrees = Of(SoftTrunkDegreesMinMax) * Soft;
+	// Away with the blow; over it, folding, for the belly and the flank; mostly round for a shoulder.
+	const float Away = bChest ? 1.f : bShoulder ? 0.45f : bArm ? 0.25f : bHead ? 0.3f : bLeg ? 0.f : -0.9f;
+	const float Turned = bShoulder ? 0.9f : bChest ? 0.5f : bArm || bHead ? 0.25f : 0.35f;
+	FVector Bend(-Going.X * Degrees * Away, Going.Y * Degrees * Away, Round * Degrees * Turned);
+	if (bLeg)
+	{
+		// The struck side goes down, the trunk a little over it.
+		Bend.X -= Degrees * 0.35f;
+		Bend.Y += Degrees * 0.5f * (bLeft ? -1.f : 1.f);
+	}
+	SoftSwayWanted = (SoftSwayWanted + Bend).GetClampedToMaxSize(SoftTrunkMostDegrees * Soft);
+	const float Size = FMath::Max(static_cast<float>(CharacterOwner->GetActorScale3D().Z), 0.1f);
+	const float SinkShare = bLeg ? 1.2f : bHead || bArm ? 0.5f : 1.f;
+	SoftSinkWanted = FMath::Min(SoftSinkWanted + Of(SoftHipSinkCmMinMax) * SinkShare * Soft * Size, SoftHipSinkMostCm * Size);
+	if (bHipsInitialized && !bArm)
+	{
+		HipsVelocity += FVector(Way.X, Way.Y, 0.0).GetSafeNormal() * (Of(SoftHipSpeedMinMax) * FMath::Min(Soft, 1.5f) * (bHead ? 0.4f : 1.f));
+	}
+	const auto Slacken = [&](int32 Part, float Share)
+	{
+		SoftSlack[Part] = FMath::Max(SoftSlack[Part], FMath::Clamp(Share, 0.f, 0.92f));
+		SoftSlackSpeed[Part] = 0.f;
+	};
+	Slacken(6, Of(SoftBodySlackMinMax) * Soft);
+	Slacken(1, Of(SoftNeckSlackMinMax) * Soft);
+	if (bArm || bLeg)
+	{
+		Slacken((bArm ? 2 : 4) + (bLeft ? 0 : 1), Of(SoftLimbSlackMinMax) * Soft);
+		// The limb struck goes along with the blow: the arm from there down, the thigh and the shin over the foot that stands.
+		const FVector Speed = Way.GetSafeNormal() * (Of(SoftLimbSpeedMinMax) * Soft);
+		if (bArm)
+		{
+			BodyMesh->AddImpulseToAllBodiesBelow(Speed, Is(TEXT("clavicle")) ? FName(bLeft ? TEXT("upperarm_l") : TEXT("upperarm_r")) : Bone, true, true);
+		}
+		else
+		{
+			for (const TCHAR* Part : { bLeft ? TEXT("thigh_l") : TEXT("thigh_r"), bLeft ? TEXT("calf_l") : TEXT("calf_r") })
+			{
+				if (FBodyInstance* Body = BodyMesh->GetBodyInstance(Part); Body && Body->IsInstanceSimulatingPhysics())
+				{
+					Body->AddImpulse(Speed, true);
+				}
+			}
+		}
+	}
+	else if (!bHead)
+	{
+		Slacken(0, Of(SoftBodySlackMinMax) * Soft);
+	}
+	const double Now = World->GetTimeSeconds();
+	const float Whole = Recover * FMath::Lerp(1.f, Soft, 0.5f);
+	const float In = FMath::Min(SoftInSeconds, Whole * 0.35f);
+	const float Held = In + Whole * FMath::Clamp(SoftHoldShare, 0.f, 0.8f);
+	SoftBlowTime = Now;
+	SoftHeldUntil = FMath::Max(SoftHeldUntil, Now + Held);
+	SoftReturnSeconds = FMath::Max(Whole - Held, 0.15f);
+	MotorUpdateTimer = 0.f;
+	UE_CLOG(CVarAedirBlowGiveLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[SoftBlow] %s struck on %s with %.1f J: bends %s deg, sinks %.1f cm, back in %.2f s"), *GetNameSafe(GetOwner()), *Name, Joules, *SoftSwayWanted.ToCompactString(), SoftSinkWanted, Whole);
+}
+
+void UAedirBalanceComponent::StepSoftBlow(float DeltaTime)
+{
+	const UWorld* World = GetWorld();
+	if (!World || bIsRagdoll || IsGettingUp())
+	{
+		SoftSway = SoftSwaySpeed = SoftSwayWanted = FVector::ZeroVector;
+		SoftSink = SoftSinkSpeed = SoftSinkWanted = 0.f;
+		for (int32 Part = 0; Part < 7; ++Part)
+		{
+			SoftSlack[Part] = SoftSlackSpeed[Part] = 0.f;
+		}
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	const bool bHeld = Now < SoftHeldUntil;
+	if (!bHeld)
+	{
+		SoftSwayWanted = FVector::ZeroVector;
+		SoftSinkWanted = 0.f;
+	}
+	// Springs damped just enough not to overshoot, worked out exactly for the step: nine tenths of the way in Seconds.
+	const auto Spring = [DeltaTime](auto& Value, auto& Speed, auto Wanted, double Seconds)
+	{
+		const double Rate = 3.9 / FMath::Max(Seconds, 0.02);
+		const double Decay = FMath::Exp(-Rate * DeltaTime);
+		const auto OffBy = Value - Wanted;
+		const auto Drive = Speed + OffBy * Rate;
+		Value = Wanted + (OffBy + Drive * DeltaTime) * Decay;
+		Speed = (Speed - Drive * (Rate * DeltaTime)) * Decay;
+	};
+	const double Back = SoftReturnSeconds;
+	Spring(SoftSway.X, SoftSwaySpeed.X, SoftSwayWanted.X, bHeld ? SoftInSeconds : Back * SoftReturnPaces.X);
+	Spring(SoftSway.Y, SoftSwaySpeed.Y, SoftSwayWanted.Y, bHeld ? SoftInSeconds : Back * SoftReturnPaces.X * 1.1);
+	Spring(SoftSway.Z, SoftSwaySpeed.Z, SoftSwayWanted.Z, bHeld ? SoftInSeconds : Back * SoftReturnPaces.X * 0.85);
+	Spring(SoftSink, SoftSinkSpeed, SoftSinkWanted, bHeld ? SoftInSeconds * 1.2 : Back * SoftReturnPaces.Y);
+	for (int32 Part = 0; Part < 7 && !bHeld; ++Part)
+	{
+		if (SoftSlack[Part] > 0.f)
+		{
+			Spring(SoftSlack[Part], SoftSlackSpeed[Part], 0.f, Back * SoftReturnPaces.Z);
+			SoftSlack[Part] = SoftSlack[Part] < 0.01f ? 0.f : SoftSlack[Part];
+		}
+	}
+}
+
+void UAedirBalanceComponent::KeepNeckInRange(float DeltaTime)
+{
+	const UWorld* World = GetWorld();
+	if (AedirHitSoftness() <= 0.f || !World || World->GetTimeSeconds() - SoftBlowTime > SoftNeckWatchSeconds || bIsRagdoll || IsGettingUp() || !BodyControl || !BodyMesh || DeltaTime <= 0.f)
+	{
+		return;
+	}
+	FBodyInstance* Head = BodyMesh->GetBodyInstance(HeadBoneName);
+	const FBodyInstance* Chest = BodyMesh->GetBodyInstance(TEXT("spine_05"));
+	if (!Head || !Chest || !Head->IsInstanceSimulatingPhysics() || !Chest->IsInstanceSimulatingPhysics())
+	{
+		return;
+	}
+	// How far the head is off its place on the chest, as the pose has the two.
+	const FQuat ChestNow = Chest->GetUnrealWorldTransform().GetRotation();
+	const FQuat Place = ChestNow * BodyControl->GetPoseTransform(TEXT("spine_05")).GetRotation().Inverse() * BodyControl->GetPoseTransform(HeadBoneName).GetRotation();
+	FQuat Turn = Head->GetUnrealWorldTransform().GetRotation() * Place.Inverse();
+	Turn.EnforceShortestArcWith(FQuat::Identity);
+	const FVector OffBy = Turn.ToRotationVector();
+	const FVector Up = (Head->GetUnrealWorldTransform().GetLocation() - Chest->GetUnrealWorldTransform().GetLocation()).GetSafeNormal();
+	const FVector Round = Up * FVector::DotProduct(OffBy, Up);
+	FVector Spin = Head->GetUnrealWorldAngularVelocityInRadians();
+	const FVector Carried = Chest->GetUnrealWorldAngularVelocityInRadians();
+	bool bPast = false;
+	const auto Stop = [&](const FVector& Part, double MostDegrees)
+	{
+		const double Past = Part.Size() - FMath::DegreesToRadians(MostDegrees);
+		const FVector Out = Part.GetSafeNormal();
+		// At its end the neck lets the head go no further, and brings it back what it is past.
+		const double Allowed = -FMath::Min(Past * 8.0, 6.0);
+		const double Goes = FVector::DotProduct(Spin - Carried, Out);
+		if (Past > 0.0 && Goes > Allowed)
+		{
+			Spin += Out * (Allowed - Goes);
+			bPast = true;
+		}
+	};
+	Stop(Round, SoftNeckMostDegrees.X);
+	Stop(OffBy - Round, SoftNeckMostDegrees.Y);
+	if (bPast)
+	{
+		Head->SetAngularVelocityInRadians(Spin, false);
+	}
+}
+
 void UAedirBalanceComponent::WatchBlowCarry()
 {
 	const UWorld* World = GetWorld();
@@ -2013,9 +2285,9 @@ void UAedirBalanceComponent::LogBlowGive() const
 	const FBodyInstance* Pelvis = BodyMesh->GetBodyInstance(PelvisBoneName);
 	const FVector Hips = Pelvis ? Pelvis->GetUnrealWorldTransform().GetLocation() : BodyMesh->GetBoneLocation(PelvisBoneName);
 	const FVector Trunk = (BodyMesh->GetBoneLocation(TEXT("neck_01")) - BodyMesh->GetBoneLocation(PelvisBoneName)).GetSafeNormal();
-	UE_LOG(LogAedir, Log, TEXT("[Give] %s t %.3f since %.3f hold %.3f owed %.3f sink %.1f hips %.1f cm falling %.0f cm/s trunk %.1f deg trunk muscle %.2f neck %.2f balance %.2f stagger %.2f felled %d down %d"), *GetNameSafe(GetOwner()), World->GetTimeSeconds(), World->GetTimeSeconds() - LastBlowTime,
+	UE_LOG(LogAedir, Log, TEXT("[Give] %s t %.3f since %.3f hold %.3f owed %.3f sink %.1f hips %.1f cm falling %.0f cm/s trunk %.1f deg trunk muscle %.2f neck %.2f balance %.2f stagger %.2f felled %d down %d soft bend %s sink %.1f slack %.2f %.2f %.2f %.2f %.2f %.2f %.2f"), *GetNameSafe(GetOwner()), World->GetTimeSeconds(), World->GetTimeSeconds() - LastBlowTime,
 		StandHold, HoldOwed, BlowSink, Hips.Z - (CharacterOwner->GetActorLocation().Z - BodyCapsule->GetScaledCapsuleHalfHeight()), Pelvis ? -Pelvis->GetUnrealWorldVelocity().Z : 0.0,
-		FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Trunk.Z, -1.0, 1.0))), GiveTrunk, GiveNeck, Balance, StaggerSeconds, bFelled ? 1 : 0, bIsRagdoll ? 1 : 0);
+		FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Trunk.Z, -1.0, 1.0))), GiveTrunk, GiveNeck, Balance, StaggerSeconds, bFelled ? 1 : 0, bIsRagdoll ? 1 : 0, *SoftSway.ToCompactString(), SoftSink, SoftSlack[0], SoftSlack[1], SoftSlack[2], SoftSlack[3], SoftSlack[4], SoftSlack[5], SoftSlack[6]);
 }
 
 void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
@@ -2027,6 +2299,12 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 
 	if (const UWorld* BlowWorld = GetWorld())
 	{
+		const bool bSameRow = BlowWorld->GetTimeSeconds() - LastBlowTime < 10.0;
+		FallBlowCount = bSameRow ? FallBlowCount + 1 : 1;
+		FallBlowSumJoules = (bSameRow ? FallBlowSumJoules : 0.f) + Impact.EnergyJoules;
+		FallBlowBone = Impact.Bone;
+		FallBlowJoules = Impact.EnergyJoules;
+		FallBlowHoldBefore = StandHold;
 		LastBlowTime = BlowWorld->GetTimeSeconds();
 	}
 	const UAedirStatsComponent* StatsComponent = FindStats();
@@ -2057,7 +2335,7 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 		{
 			const float Where = bHead ? BlowSinkHeadShare : Impact.Zone == EAedirBodyZone::Torso ? 1.f : Impact.Zone == EAedirBodyZone::Leg ? BlowSinkLegShare : 0.f;
 			const float Size = FMath::Max(static_cast<float>(CharacterOwner->GetActorScale3D().Z), 0.1f);
-			BlowSinkWanted = FMath::Min(BlowSinkWanted + FMath::Lerp(static_cast<float>(BlowSinkCmMinMax.X), static_cast<float>(BlowSinkCmMinMax.Y), Force) * Where * Size, BlowSinkMostCm * Size);
+			BlowSinkWanted = FMath::Min(BlowSinkWanted + FMath::Lerp(static_cast<float>(BlowSinkCmMinMax.X), static_cast<float>(BlowSinkCmMinMax.Y), Force) * Where * Size * AedirOldGiveShare(), BlowSinkMostCm * Size);
 		}
 		// A hard blow to the body doubles it over and drives it back: the hold gives, and the trunk folds over toward where
 		// the blow came from while the hips are pushed back.
@@ -2067,8 +2345,8 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 			TakeHold(FMath::Lerp(static_cast<float>(BodyBlowHoldDropMinMax.X), static_cast<float>(BodyBlowHoldDropMinMax.Y), Hard) * Frail, Force);
 			const FVector Came = CharacterOwner->GetActorTransform().InverseTransformVectorNoScale(-Impact.Direction).GetSafeNormal2D();
 			// The sway's pitch bends the trunk back for positive, its roll to the right: folded toward where the blow came from.
-			HitSwayVelocity.X -= static_cast<float>(Came.X) * BodyBlowFoldDegreesPerSecond * FMath::Lerp(0.5f, 1.f, Hard);
-			HitSwayVelocity.Y += static_cast<float>(Came.Y) * BodyBlowFoldDegreesPerSecond * FMath::Lerp(0.5f, 1.f, Hard);
+			HitSwayVelocity.X -= AedirOldGiveShare() * static_cast<float>(Came.X) * BodyBlowFoldDegreesPerSecond * FMath::Lerp(0.5f, 1.f, Hard);
+			HitSwayVelocity.Y += AedirOldGiveShare() * static_cast<float>(Came.Y) * BodyBlowFoldDegreesPerSecond * FMath::Lerp(0.5f, 1.f, Hard);
 			StaggerSeconds = FMath::Max(StaggerSeconds, FMath::Lerp(static_cast<float>(BodyBlowStaggerSecondsMinMax.X), static_cast<float>(BodyBlowStaggerSecondsMinMax.Y), Hard));
 			UE_LOG(LogAedir, Log, TEXT("[Stagger] %s doubles over from a %.0f J body blow: the hold at %.2f, staggering %.2f s."), *GetNameSafe(GetOwner()), Impact.EnergyJoules, StandHold, StaggerSeconds);
 		}
@@ -2089,7 +2367,16 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 		// A shoulder or an upper arm struck: the trunk takes most of it, so the arm is not flung up beside the head.
 		const FString StruckName = Impact.Bone.ToString();
 		const bool bShoulder = StruckName.StartsWith(TEXT("clavicle")) || StruckName.StartsWith(TEXT("upperarm"));
-		MulticastBoneImpulse(Impact.Bone, Impact.Direction * (ImpulseSize * (bHead ? (CVarAedirNeckFirm.GetValueOnGameThread() != 0 ? NeckFirmHeadShare : HitReactionHeadShare) : 1.f) * (bShoulder ? ShoulderBlowArmShare : 1.f)), Impact.Location);
+		MulticastBoneImpulse(Impact.Bone, Impact.Direction * (ImpulseSize * (bHead ? (CVarAedirNeckFirm.GetValueOnGameThread() != 0 ? NeckFirmHeadShare : FMath::Lerp(1.f, HitReactionHeadShare, AedirOldGiveShare())) : 1.f) * (bShoulder ? ShoulderBlowArmShare : 1.f)), Impact.Location);
+		if (!bIsRagdoll && !IsGettingUp() && Impact.EnergyJoules > 0.f && AedirHitSoftness() > 0.f)
+		{
+			// Back in as long as it was hard; longer tired, worn or struck again while still bent.
+			const float Along = FMath::Clamp((Impact.EnergyJoules - static_cast<float>(SoftBlowJoulesMinMax.X)) / FMath::Max(static_cast<float>(SoftBlowJoulesMinMax.Y - SoftBlowJoulesMinMax.X), 0.1f), 0.f, SoftBlowMostOver);
+			const float Still = FMath::Clamp(static_cast<float>(SoftSway.Size()) / FMath::Max(static_cast<float>(SoftTrunkDegreesMinMax.Y), 1.f), 0.f, 1.f);
+			const float Longer = 1.f + SoftTiredGain * GetTiredShare() + SoftWornGain * GetWornShare() + SoftAgainGain * Still;
+			const float Recover = FMath::Min(FMath::Lerp(static_cast<float>(SoftRecoverSecondsMinMax.X), static_cast<float>(SoftRecoverSecondsMinMax.Y), Along) * Longer, SoftRecoverMostSeconds);
+			MulticastSoftBlow(Impact.Bone, Impact.Direction, Impact.Location, Impact.EnergyJoules, Recover);
+		}
 		if (!bIsRagdoll && !IsGettingUp() && Impact.RelativeSpeed > 0.f)
 		{
 			const float Carry = FMath::Clamp(Impact.RelativeSpeed * BlowCarrySpeedShare, static_cast<float>(BlowCarrySpeedMinMax.X), static_cast<float>(BlowCarrySpeedMinMax.Y))
@@ -2281,6 +2568,26 @@ FString UAedirBalanceComponent::DescribeHold() const
 		StandHold, CaptureHoldTarget, Balance, CaptureOutCm, ToppleOutCm, CaptureHoldShift.Size2D(), *RawHold.ToCompactString(), *RawHipPull.ToCompactString(), bSettleHolding ? 1 : 0, SettleSinkNow, bSupportGrounded ? 1 : 0);
 }
 
+int32 UAedirBalanceComponent::PickHoistPressHand() const
+{
+	const AAedirCreature* Self = Cast<AAedirCreature>(CharacterOwner);
+	const UAedirGaitComponent* Gait = Self ? Self->FindComponentByClass<UAedirGaitComponent>() : nullptr;
+	if (CVarAedirPressGetUp.GetValueOnGameThread() == 0 || !Gait || !BodyMesh)
+	{
+		return -1;
+	}
+	// The other hand has to be there to push with.
+	const auto Can = [&](int32 Side) { return Gait->IsPressingWound(Side) && !(Self->Wounds && Self->Wounds->HasUselessArm(Side == 1)); };
+	const bool bLeft = Can(0);
+	const bool bRight = Can(1);
+	if (bLeft && bRight)
+	{
+		// Both on it: the one nearer the ground goes down to it.
+		return BodyMesh->GetBoneLocation(TEXT("hand_l")).Z <= BodyMesh->GetBoneLocation(TEXT("hand_r")).Z ? 1 : 0;
+	}
+	return bLeft ? 0 : bRight ? 1 : -1;
+}
+
 float UAedirBalanceComponent::GetHoistHandReach(int32 Side) const
 {
 	if (!bHoisting || HoistHand < 0 || Side == HoistFreeHand || HoistFreeHand == AedirBothHands)
@@ -2434,7 +2741,8 @@ bool UAedirBalanceComponent::GetRecoveryStepRequest(FVector& OutDirectionWorld, 
 		return false;
 	}
 	// Lying down on purpose, the body does not step after its weight: it is let down.
-	if (LieDownShare > 0.f)
+	// On its knees it has no foot to step with: its weight past them, it goes over.
+	if (LieDownShare > 0.f || AedirKneelShare(CharacterOwner) > 0.f)
 	{
 		return false;
 	}
@@ -2735,6 +3043,11 @@ void UAedirBalanceComponent::SampleCenterOfMass(float SinceLast, bool bCadence)
 	SupportPoints.Reset();
 	AddFootSupportPoints(FootLeftBone, BallLeftBone, SupportPoints);
 	AddFootSupportPoints(FootRightBone, BallRightBone, SupportPoints);
+	const float KneelShare = AedirKneelShare(CharacterOwner);
+	if (KneelShare > 0.f)
+	{
+		AddKneeSupportPoints(SupportPoints);
+	}
 	if (SupportPoints.Num() == 0)
 	{
 		ToppleOutCm = 0.f;
@@ -2767,7 +3080,9 @@ void UAedirBalanceComponent::SampleCenterOfMass(float SinceLast, bool bCadence)
 	const bool bKicking = KickCombat && KickCombat->IsKicking();
 	// Bending down for an item shifts the weight over the feet on purpose and is just as controlled.
 	const UAedirInteractionComponent* ReachInteraction = OwnInteraction.Get();
-	const bool bBending = ReachInteraction && ReachInteraction->GetPelvisLowerZ() > ComBalanceBendingLowerCm;
+	// So is going down on the knees and coming up off them, unless a blow catches it there.
+	const bool bKneeMoving = KneelShare > 0.f && KneelShare < 1.f && StaggerSeconds <= 0.f && !(GetWorld() && GetWorld()->GetTimeSeconds() - LastBlowTime < CaptureAfterBlowSeconds);
+	const bool bBending = bKneeMoving || (ReachInteraction && ReachInteraction->GetPelvisLowerZ() > ComBalanceBendingLowerCm);
 	const UAedirGaitComponent* StepGait = bOwnStepKeepsBalance ? OwnGait.Get() : nullptr;
 	const bool bOwnStep = StepGait && StepGait->IsPlacingFoot() && !bStumbling && BlowSoftness <= 0.f;
 	if ((MoveSpeed > 20.f || bKicking || bBending || bOwnStep) && StaggerSeconds <= 0.f)
@@ -3077,6 +3392,39 @@ FString UAedirBalanceComponent::DescribeRise() const
 float UAedirBalanceComponent::GetFoundFeetShare() const
 {
 	return HoistSettleLeft > 0.f ? FMath::Square(1.f - FMath::Clamp(HoistSettleLeft / FMath::Max(HoistSettleSeconds, 0.05f), 0.f, 1.f)) : 1.f;
+}
+
+void UAedirBalanceComponent::AddKneeSupportPoints(TArray<FVector2D>& OutPoints) const
+{
+	const UAedirStatsComponent* KneeStats = FindStats();
+	const float Growth = KneeStats ? KneeStats->GetStrengthGrowth() : 1.f;
+	for (const TPair<FName, FName>& Leg : { TPair<FName, FName>(TEXT("calf_l"), FootLeftBone), TPair<FName, FName>(TEXT("calf_r"), FootRightBone) })
+	{
+		if (BodyMesh->GetBoneIndex(Leg.Key) == INDEX_NONE)
+		{
+			continue;
+		}
+		const FVector Knee = BodyMesh->GetBoneLocation(Leg.Key);
+		FVector Under;
+		if (!TraceGround(Knee + FVector::UpVector * ComBalanceTraceUpCm, Knee - FVector::UpVector * ComBalanceTraceDownCm, Under) || Knee.Z - Under.Z > KneeSupportReachCm * Growth)
+		{
+			continue;
+		}
+		// A knee on the ground carries the body on its own width, out to its front.
+		const FVector Shin = Knee - BodyMesh->GetBoneLocation(Leg.Value);
+		FVector2D Ahead = FVector2D(Shin.X, Shin.Y).GetSafeNormal();
+		if (Ahead.IsNearlyZero())
+		{
+			Ahead = FVector2D(GetOwner()->GetActorForwardVector()).GetSafeNormal();
+		}
+		const FVector2D Middle(Knee.X, Knee.Y);
+		const FVector2D Side = FVector2D(-Ahead.Y, Ahead.X) * (KneeSupportHalfWidthCm * Growth);
+		const FVector2D Front = Ahead * (KneeSupportAheadCm * Growth);
+		OutPoints.Add(Middle + Side);
+		OutPoints.Add(Middle - Side);
+		OutPoints.Add(Middle + Front + Side);
+		OutPoints.Add(Middle + Front - Side);
+	}
 }
 
 void UAedirBalanceComponent::AddFootSupportPoints(FName FootBone, FName BallBone, TArray<FVector2D>& OutPoints) const
@@ -3529,12 +3877,15 @@ void UAedirBalanceComponent::UpdateServerState(float DeltaTime)
 		ReadToppledBody(SunkCm, TippedDegrees);
 		UE_LOG(LogAedir, Log, TEXT("[Fall] %s goes down: dead %d, senseless %d, leg %d, tipped over %d, balance %.2f, weight %.0f cm beyond the feet; %.1f cm past them for %.2f s, the hold at %.2f, the hips sunk %.0f cm and the trunk tipped %.0f degrees off the pose."), *GetNameSafe(GetOwner()), bDead ? 1 : 0, bSenseless ? 1 : 0, bLegGivesWay ? 1 : 0, bTipsOver ? 1 : 0, Balance, -SupportMargin,
 			ToppleOutCm + (ToppleOutCm > 0.f ? ToppleFreeCm : 0.f), ToppleOutSeconds, StandHold, SunkCm, TippedDegrees);
+		UE_CLOG(GetWorld() && GetWorld()->GetTimeSeconds() - LastBlowTime < 10.0, LogAedir, Log, TEXT("[FallBlow] %s: %.2f s after a %.0f J blow on %s, the hold at %.2f before it, blow %d of %.0f J together; felled %d, mortal stage %d."), *GetNameSafe(GetOwner()),
+			GetWorld()->GetTimeSeconds() - LastBlowTime, FallBlowJoules, *FallBlowBone.ToString(), FallBlowHoldBefore, FallBlowCount, FallBlowSumJoules, bFelled ? 1 : 0, MortalStage);
 		const FVector ToppleOver = bToppled ? ToppleWay : FVector::ZeroVector;
 		// Felled, it was thrown already and stays down as long as the blow had it.
 		const bool bWasFelled = bFelled;
 		// Laid down, the legs folded under the body go on meeting nothing while it settles: given their contacts at once, the
 		// ground and the body they lie through pushed them out of it in one go and threw the hips up.
 		// Sagged down from its knees, the legs are folded under it the same way.
+		bLaidItselfDown = bLaidDown;
 		LieSettleLeft = bLaidDown || (bMortalSags && !bDead && !bSenseless) ? LieSettleSeconds : 0.f;
 		EnterRagdoll(bWasFelled && !bDead && !bSenseless ? FelledDownSeconds : MinRagdollSeconds);
 		// Fainting where it stands, it sinks down onto its seat before it goes over.
@@ -3931,14 +4282,14 @@ void UAedirBalanceComponent::MulticastBoneImpulse_Implementation(FName Bone, FVe
 		Pending.SwayShare = SwayShare;
 	}
 	// The head is light and held by little: struck, it is knocked back on its neck the way the blow went, all of the push.
-	if (CharacterOwner && !bIsRagdoll && BodyMesh && (Name.StartsWith(TEXT("head")) || Name.StartsWith(TEXT("neck"))))
+	if (CharacterOwner && !bIsRagdoll && BodyMesh && AedirOldGiveShare() > 0.f && (Name.StartsWith(TEXT("head")) || Name.StartsWith(TEXT("neck"))))
 	{
 		const FTransform& Frame = CharacterOwner->GetActorTransform();
 		const FVector Local = Frame.InverseTransformVectorNoScale(Push);
 		const FVector Off = Frame.InverseTransformVectorNoScale(Location - BodyMesh->GetBoneLocation(TEXT("head")));
-		HeadSwayVelocity.X -= static_cast<float>(Local.X) * HeadSwayDegreesPerSecondPerPush;
-		HeadSwayVelocity.Y += static_cast<float>(Local.Y) * HeadSwayDegreesPerSecondPerPush;
-		HeadSwayVelocity.Z += static_cast<float>(Off.X * Local.Y - Off.Y * Local.X) * HitSwayTwistPerPushCm * 4.f;
+		HeadSwayVelocity.X -= AedirOldGiveShare() * static_cast<float>(Local.X) * HeadSwayDegreesPerSecondPerPush;
+		HeadSwayVelocity.Y += AedirOldGiveShare() * static_cast<float>(Local.Y) * HeadSwayDegreesPerSecondPerPush;
+		HeadSwayVelocity.Z += AedirOldGiveShare() * static_cast<float>(Off.X * Local.Y - Off.Y * Local.X) * HitSwayTwistPerPushCm * 4.f;
 	}
 	Flinch = FMath::Max(Flinch, FMath::Clamp(static_cast<float>(Push.Size()) / HitFlinchFullImpulse, 0.f, 1.f));
 	MotorUpdateTimer = 0.f;
@@ -3949,8 +4300,11 @@ void UAedirBalanceComponent::LandPush(FName Bone, const FVector& Impulse, const 
 	// A part held by its pose, a foot planted on the ground, takes no push of its own.
 	if (FBodyInstance* Part = BodyMesh ? BodyMesh->GetBodyInstance(Bone) : nullptr; Part && Part->IsInstanceSimulatingPhysics())
 	{
-		Part->AddImpulseAtPosition(Impulse, Location);
+		// Soft, the head takes a blow nearly through its middle: off it, the push turned it round on the neck.
+		const float OffMiddle = Bone == HeadBoneName ? FMath::Lerp(FMath::Clamp(SoftHeadOffMiddleShare, 0.f, 1.f), 1.f, AedirOldGiveShare()) : 1.f;
+		Part->AddImpulseAtPosition(Impulse, OffMiddle < 1.f ? FMath::Lerp(Part->GetCOMPosition(), Location, OffMiddle) : Location);
 	}
+	SwayShare *= AedirOldGiveShare();
 	// The trunk is bent the way the blow drove, and turned by one that struck off its middle, physics or not.
 	if (CharacterOwner && !bIsRagdoll)
 	{
@@ -4483,14 +4837,49 @@ void UAedirBalanceComponent::UpdatePelvisLean(float DeltaTime)
 	StaggerTiltWeight = FMath::FInterpConstantTo(StaggerTiltWeight, bStaggerTilting ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(StaggerTiltBlendSeconds, 0.05f));
 	if (StaggerTiltWeight > 0.f && CVarAedirStaggerTilt.GetValueOnGameThread() != 0 && bSupportGrounded && !bIsRagdoll && !IsGettingUp())
 	{
-		const float Off = static_cast<float>(ComFromFeetLocal.Size());
-		const float Degrees = FMath::Min(FMath::Max(Off - StaggerTiltDeadZoneCm, 0.f) * StaggerTiltDegreesPerCm, StaggerTiltMaxDegrees);
+		const bool bSoft = CVarAedirSoftTilt.GetValueOnGameThread() != 0;
+		FVector2D OffFeet = ComFromFeetLocal;
+		if (bSoft && BodyMesh && CharacterOwner)
+		{
+			// The hips' own place over the feet: the weight moves with the lean itself and would feed it.
+			const FVector Feet = (BodyMesh->GetBoneLocation(TEXT("foot_l")) + BodyMesh->GetBoneLocation(TEXT("foot_r"))) * 0.5;
+			const FVector Lag = CharacterOwner->GetActorTransform().InverseTransformVectorNoScale(BodyMesh->GetBoneLocation(PelvisBoneName) - Feet);
+			OffFeet = FVector2D(Lag.X, Lag.Y);
+		}
+		const float Off = static_cast<float>(OffFeet.Size());
+		const float Degrees = bSoft ? FMath::Min(FMath::Max(Off - SoftLeanLagFromCm, 0.f) * SoftLeanDegreesPerLagCm, StaggerTiltMaxDegrees)
+			: FMath::Min(FMath::Max(Off - StaggerTiltDeadZoneCm, 0.f) * StaggerTiltDegreesPerCm, StaggerTiltMaxDegrees);
 		if (Degrees > 0.f)
 		{
-			const FVector2D TiltWay = ComFromFeetLocal / Off;
+			const FVector2D TiltWay = OffFeet / Off;
 			TiltWanted = FRotator(-TiltWay.X * Degrees, 0.0, TiltWay.Y * Degrees) * FMath::SmoothStep(0.f, 1.f, StaggerTiltWeight);
 		}
 	}
+	if (CVarAedirSoftTilt.GetValueOnGameThread() != 0)
+	{
+		FVector2D Wanted(-(Pitch + ComPitch + TiltWanted.Pitch), Roll + ComRoll + TiltWanted.Roll);
+		Wanted = Wanted.GetClampedToMaxSize(SoftLeanMostDegrees);
+		// A spring that does not overshoot, worked out exactly for the frame's length.
+		const double Rate = 3.9 / FMath::Max(SoftLeanSeconds, 0.05f);
+		const double Decay = FMath::Exp(-Rate * DeltaTime);
+		const FVector2D Before = SoftLean;
+		const FVector2D OffWanted = SoftLean - Wanted;
+		const FVector2D Drive = SoftLeanSpeed + OffWanted * Rate;
+		SoftLean = Wanted + (OffWanted + Drive * DeltaTime) * Decay;
+		SoftLeanSpeed = (SoftLeanSpeed - Drive * (Rate * DeltaTime)) * Decay;
+		SoftLean = Before + (SoftLean - Before).GetClampedToMaxSize(SoftLeanMostSpeed * DeltaTime);
+		SoftLeanSpeed = SoftLeanSpeed.GetClampedToMaxSize(SoftLeanMostSpeed);
+		StaggerTilt = FRotator::ZeroRotator;
+		CurrentLean = FRotator(-SoftLean.X, AedirFrame::Ease(CurrentLean, FRotator(0.0, Yaw, 0.0), DeltaTime, AedirLeanInterpSpeed).Yaw, SoftLean.Y);
+		if (CVarAedirTiltLog.GetValueOnGameThread() == 2 && CharacterOwner && !Wanted.IsNearlyZero(1.0))
+		{
+			UE_LOG(LogAedir, Log, TEXT("[Tilt] %s t %.3f soft wanted %.2f %.2f is %.2f %.2f deg forward and right, going %.0f deg/s, hold %.2f balance %.2f stagger %.2f"),
+				*GetNameSafe(GetOwner()), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, Wanted.X, Wanted.Y, SoftLean.X, SoftLean.Y, SoftLeanSpeed.Size(), StandHold, Balance, StaggerSeconds);
+		}
+		return;
+	}
+	SoftLean = FVector2D(-CurrentLean.Pitch - StaggerTilt.Pitch, CurrentLean.Roll + StaggerTilt.Roll);
+	SoftLeanSpeed = FVector2D::ZeroVector;
 	StaggerTilt = AedirFrame::Ease(StaggerTilt, TiltWanted, DeltaTime, StaggerTiltSmoothingSpeed);
 	CurrentLean = AedirFrame::Ease(CurrentLean, FRotator(FMath::Clamp(Pitch + ComPitch, -MaxLeanDegrees, MaxLeanDegrees), Yaw, FMath::Clamp(Roll + ComRoll, -MaxLeanDegrees, MaxLeanDegrees)), DeltaTime, AedirLeanInterpSpeed);
 	if (CVarAedirTiltLog.GetValueOnGameThread() != 0 && CharacterOwner && (CVarAedirTiltLog.GetValueOnGameThread() == 2 || !CharacterOwner->IsPlayerControlled()) && (bStaggerTilting || !StaggerTilt.IsNearlyZero(0.05)))
@@ -4817,7 +5206,7 @@ void UAedirBalanceComponent::UpdateStumbleWalk(float DeltaTime)
 	const UAedirCombatComponent* StumbleCombat = CharacterOwner ? CharacterOwner->FindComponentByClass<UAedirCombatComponent>() : nullptr;
 	const bool bOneLeg = StumbleCombat && StumbleCombat->IsKicking();
 	// Sunk onto its knees from a mortal wound it has no feet under it to stumble on: it stays where it knelt.
-	const bool bKneeling = IsMortallyWounded() && MortalStage >= 3;
+	const bool bKneeling = (IsMortallyWounded() && MortalStage >= 3) || AedirKneelShare(CharacterOwner) > 0.f;
 	bStumbling = Movement && !bIsRagdoll && !IsGettingUp() && HoistSettleLeft <= 0.f && !bOneLeg && !bKneeling && Movement->IsMovingOnGround() && (Balance < StumbleWalkBelowBalance || StaggerSeconds > 0.f) && !LeanDirection.IsNearlyZero() && Fade > 0.f;
 	if (!bStumbling || !bShoveWalksCapsule)
 	{
@@ -5416,7 +5805,9 @@ void UAedirBalanceComponent::StartHoist()
 	HoistAnchor = Pelvis->GetUnrealWorldTransform().GetLocation();
 	HoistHeldSeconds = 0.f;
 	HoistHand = -1;
-	HoistFreeHand = -1;
+	HoistPressHand = PickHoistPressHand();
+	HoistPressLostFor = 0.f;
+	HoistFreeHand = HoistPressHand;
 	HoistOneHandBest = 0.f;
 	HoistOneHandStallFor = 0.f;
 	bHoistBothHandsDown = false;
@@ -6145,6 +6536,25 @@ void UAedirBalanceComponent::UpdateHoist(float FrameSeconds)
 		if (HoistFreeHand >= 0 && !Pressed(HoistFreeHand) && HeldIn(0) && HeldIn(0) == HeldIn(1))
 		{
 			HoistFreeHand = -1;
+		}
+		if (CVarAedirGetUpLog.GetValueOnGameThread() >= 2 && GFrameCounter % 8 == 0)
+		{
+			const UAedirGaitComponent* PressGait = CharacterOwner->FindComponentByClass<UAedirGaitComponent>();
+			UE_LOG(LogAedir, Log, TEXT("[PressUp] %s step %.2f after %.2f s, keeps hand %d on the wound: %s"), *GetNameSafe(GetOwner()), HoistProgress, HoistSeconds, HoistPressHand, PressGait ? *PressGait->DescribePress() : TEXT("-"));
+		}
+		// Nothing in the hands: the one on a wound stays there.
+		if (HoistPressHand >= 0)
+		{
+			const UAedirGaitComponent* Gait = CharacterOwner->FindComponentByClass<UAedirGaitComponent>();
+			HoistPressLostFor = Gait && Gait->IsPressingWound(HoistPressHand) ? 0.f : HoistPressLostFor + DeltaTime;
+			if (HoistFreeHand >= 0 || bHoistBothHandsDown || HoistPressLostFor > HoistPressLostSeconds)
+			{
+				HoistPressHand = -1;
+			}
+			else
+			{
+				HoistFreeHand = HoistPressHand;
+			}
 		}
 		// One hand kept up and the body getting no further up on the other: getting up wins, and that hand comes down too.
 		// The furthest it has got, and how long since it got further.
@@ -7028,6 +7438,11 @@ void UAedirBalanceComponent::RunIntoWall(const FVector& OwnerVelocity, const FHi
 {
 	// What is stood on is no wall.
 	if (bIsRagdoll || Hit.ImpactNormal.Z > AedirWalkableNormalZ)
+	{
+		return;
+	}
+	// Nor is a doorstep or a stone no higher than the knee (aedir.StepOver): the foot goes up onto it.
+	if (const UAedirCharacterMovementComponent* Walk = CharacterOwner ? Cast<UAedirCharacterMovementComponent>(CharacterOwner->GetCharacterMovement()) : nullptr; Walk && Walk->IsLowThing(Hit))
 	{
 		return;
 	}

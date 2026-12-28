@@ -179,12 +179,19 @@ public:
 	virtual bool IsWalkable(const FHitResult& Hit) const override;
 	// Set by the gait (aedir.StepOver); 0: only ordinary slopes are walked on.
 	float LowThingCm = 0.f;
+	// What was met there is no higher than LowThingCm over the feet: it is stepped onto, not run into. Never while that is 0.
+	bool IsLowThing(const FHitResult& Hit) const;
+	// Dev (aedir.StepOverLog 1): says why the capsule did not go up a step.
+	bool bLogStepRefused = false;
+	virtual bool StepUp(const FVector& GravDir, const FVector& Delta, const FHitResult& Hit, FStepDownResult* OutStepDownResult = nullptr) override;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="5", Units="cm"))
 	float LowThingLookCm = 45.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Movement", meta=(ClampMin="45", ClampMax="88", Units="deg"))
 	float LowThingMostSlopeDegrees = 80.f;
+
+	double NextStepRefusedLog = 0.0;
 
 	virtual void PhysicsRotation(float DeltaTime) override;
 	virtual float GetMaxSpeed() const override;

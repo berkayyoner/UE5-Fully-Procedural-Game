@@ -7,6 +7,7 @@
 
 class AAedirCreature;
 class AAedirItemActor;
+class UAudioComponent;
 class USoundBase;
 
 // Plays the sounds of the UI sound table for the local player, heard as they are (not placed in the world) and while the
@@ -59,6 +60,8 @@ private:
 	bool bEmptyLogged[static_cast<int32>(EAedirUISound::Count)] = {};
 	int32 LastTake[static_cast<int32>(EAedirUISound::Count)] = {};
 	double LastPlayed[static_cast<int32>(EAedirUISound::Count)] = {};
+	// The last playing of each sound that fades its last one out (FadeLastSeconds).
+	TWeakObjectPtr<UAudioComponent> LastVoice[static_cast<int32>(EAedirUISound::Count)];
 
 	// What was last seen of the local player, to hear what changed.
 	TWeakObjectPtr<const AAedirCreature> WatchedCreature;

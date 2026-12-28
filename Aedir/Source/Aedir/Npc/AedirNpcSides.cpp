@@ -353,3 +353,123 @@ void AAedirNpc::UpdateOwnWeapon(float DeltaSeconds)
 	}
 	UnarmedSeconds += DeltaSeconds;
 }
+
+// aedir.NpcSidesCost <rounds>: how long the relation rules take in the world as it stands, for one asking of one body.
+static FAutoConsoleCommandWithWorldAndArgs CmdAedirNpcSidesCost(TEXT("aedir.NpcSidesCost"), TEXT("Times the relation rules and the finding of a follower to order: <rounds>."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		const int32 Rounds = Args.IsValidIndex(0) ? FMath::Max(FCString::Atoi(*Args[0]), 1) : 200;
+		TArray<AAedirNpc*> People;
+		const AAedirPlayerCharacter* Player = nullptr;
+		for (AAedirCreature* Body : UAedirBodyList::Of(World))
+		{
+			if (AAedirNpc* Npc = Cast<AAedirNpc>(Body))
+			{
+				People.Add(Npc);
+			}
+			else if (!Player)
+			{
+				Player = Cast<AAedirPlayerCharacter>(Body);
+			}
+		}
+		int64 Asked = 0;
+		int64 Sum = 0;
+		const double Start = FPlatformTime::Seconds();
+		for (int32 Round = 0; Round < Rounds; ++Round)
+		{
+			for (const AAedirNpc* One : People)
+			{
+				for (const AAedirNpc* Other : People)
+				{
+					Sum += One->GetRelationshipTo(Other);
+					++Asked;
+				}
+			}
+		}
+		const double Relations = FPlatformTime::Seconds() - Start;
+		const double Next = FPlatformTime::Seconds();
+		for (int32 Round = 0; Player && Round < Rounds; ++Round)
+		{
+			bool bTapIsHands = false;
+			Sum += Player->FindFollowerToOrder(bTapIsHands) ? 1 : 0;
+		}
+		const double Finding = FPlatformTime::Seconds() - Next;
+		UE_LOG(LogAedir, Display, TEXT("[NpcSidesCost] %d people: one relation %.3f us, finding a follower %.3f us (%lld asked, sum %lld)"), People.Num(), Asked > 0 ? Relations * 1e6 / Asked : 0.0, Finding * 1e6 / Rounds, Asked, Sum);
+	}));
+
+// aedir.FightSpread: how a fight stands at this moment: how many go at each man, how far they stand from him, and how many
+// bodies stand crowded together.
+static FAutoConsoleCommandWithWorldAndArgs CmdAedirFightSpread(TEXT("aedir.FightSpread"), TEXT("Logs how many fighters go at each man, their distances and the knots they stand in: [crowd cm]."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		const double CrowdCm = Args.IsValidIndex(0) ? FMath::Max(FCString::Atof(*Args[0]), 1.0) : 120.0;
+		TArray<const AAedirCreature*> Up;
+		for (const AAedirCreature* Body : UAedirBodyList::Of(World))
+		{
+			if (Body && Body->Combat && !SidesIsOut(Body) && !(Body->Balance && Body->Balance->IsRagdoll()))
+			{
+				Up.Add(Body);
+			}
+		}
+		TMap<const AAedirCreature*, int32> On;
+		TArray<double> FoeCm;
+		int32 Nearest = 0;
+		for (const AAedirCreature* One : Up)
+		{
+			const AAedirCreature* Foe = One->Combat->GetAITarget();
+			if (!Foe)
+			{
+				continue;
+			}
+			On.FindOrAdd(Foe)++;
+			const double Cm = FVector::Dist2D(One->GetActorLocation(), Foe->GetActorLocation());
+			FoeCm.Add(Cm);
+			bool bNearer = false;
+			for (const AAedirCreature* Other : Up)
+			{
+				bNearer |= Other != Foe && Other != One && One->GetRelationTo(Other) == EAedirRelation::Enemy && FVector::Dist2D(One->GetActorLocation(), Other->GetActorLocation()) < Cm;
+			}
+			Nearest += bNearer ? 0 : 1;
+		}
+		// Bodies within the crowding distance of one another, one to the next, make one knot.
+		TArray<int32> Knot;
+		Knot.Init(INDEX_NONE, Up.Num());
+		int32 Pressed = 0;
+		int32 Largest = 0;
+		for (int32 First = 0; First < Up.Num(); ++First)
+		{
+			for (int32 Other = First + 1; Other < Up.Num(); ++Other)
+			{
+				Pressed += FVector::Dist2D(Up[First]->GetActorLocation(), Up[Other]->GetActorLocation()) < CrowdCm ? 1 : 0;
+			}
+			if (Knot[First] != INDEX_NONE)
+			{
+				continue;
+			}
+			TArray<int32> Open = { First };
+			Knot[First] = First;
+			int32 Size = 0;
+			while (!Open.IsEmpty())
+			{
+				const int32 At = Open.Pop();
+				++Size;
+				for (int32 Other = 0; Other < Up.Num(); ++Other)
+				{
+					if (Knot[Other] == INDEX_NONE && FVector::Dist2D(Up[At]->GetActorLocation(), Up[Other]->GetActorLocation()) < CrowdCm)
+					{
+						Knot[Other] = First;
+						Open.Add(Other);
+					}
+				}
+			}
+			Largest = FMath::Max(Largest, Size);
+		}
+		int32 By[5] = { 0, 0, 0, 0, 0 };
+		for (const TPair<const AAedirCreature*, int32>& Pair : On)
+		{
+			By[FMath::Min(Pair.Value, 5) - 1]++;
+		}
+		FoeCm.Sort();
+		UE_LOG(LogAedir, Display, TEXT("[FightSpread] t %.1f: %d up, %d fighting; men with 1/2/3/4/5+ on them %d/%d/%d/%d/%d; %d on the nearest foe; foe at %.0f/%.0f/%.0f cm (least, middle, most); %d pairs nearer than %.0f cm, largest knot %d"),
+			World ? World->GetTimeSeconds() : 0.0, Up.Num(), FoeCm.Num(), By[0], By[1], By[2], By[3], By[4], Nearest, FoeCm.IsEmpty() ? 0.0 : FoeCm[0], FoeCm.IsEmpty() ? 0.0 : FoeCm[FoeCm.Num() / 2], FoeCm.IsEmpty() ? 0.0 : FoeCm.Last(), Pressed, CrowdCm, Largest);
+	}));

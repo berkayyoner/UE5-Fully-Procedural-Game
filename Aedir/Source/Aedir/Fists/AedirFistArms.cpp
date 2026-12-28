@@ -399,7 +399,6 @@ void UAedirFistArms::LetGoCaught(const TCHAR* Why)
 	CaughtTension = 0.f;
 	CaughtPullNewtons = 0.f;
 	CaughtPullMost = 0.f;
-	CaughtGripFor = 0.f;
 	CaughtWrenchFor = 0.f;
 	CaughtThing.Reset();
 	CaughtBody.Reset();
@@ -432,7 +431,6 @@ bool UAedirFistArms::LodgeBladeInBody(EAedirHand Hand, USkeletalMeshComponent* B
 	CaughtTension = 0.f;
 	CaughtPullNewtons = 0.f;
 	CaughtPullMost = 0.f;
-	CaughtGripFor = 0.f;
 	CaughtWrenchFor = 0.f;
 	CaughtOutCm = 0.f;
 	CaughtShiftCm = 0.f;
@@ -612,7 +610,6 @@ void UAedirFistArms::MeetFixed(int32 Slot, const AAedirItemActor* Item, const FH
 		CaughtTension = 0.f;
 		CaughtPullNewtons = 0.f;
 		CaughtPullMost = 0.f;
-		CaughtGripFor = 0.f;
 		CaughtWrenchFor = 0.f;
 		CaughtOutCm = 0.f;
 		CaughtShiftCm = 0.f;
@@ -653,8 +650,148 @@ void UAedirFistArms::MeetFixed(int32 Slot, const AAedirItemActor* Item, const FH
 FVector2D UAedirFistArms::PressKeep(const FVector2D& Wanted) const
 {
 	// Only its going on into the thing is held back: along it and away from it the mouse has the arms as ever.
-	const double Into = BladePress > 0.f ? FVector2D::DotProduct(Wanted - BladePressAim, BladePressWay) - BladePressAheadShare : 0.0;
+	const double Into = BladePress > 0.f ? FVector2D::DotProduct(Wanted - BladePressAim, BladePressWay) - (bPressStuck ? BladeCaughtAheadShare : BladePressAheadShare) : 0.0;
 	return Into > 0.0 ? Wanted - BladePressWay * (Into * BladePress) : Wanted;
+}
+
+void UAedirFistArms::OnArmHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComponent, FVector NormalImpulse, const FHitResult& Hit)
+{
+	// What an arm, or the blade that is part of its hand, meets this step, and how hard the two press on each other.
+	const FString Bone = Hit.MyBoneName.ToString();
+	const int32 Side = Bone.EndsWith(TEXT("_l")) ? 0 : Bone.EndsWith(TEXT("_r")) ? 1 : -1;
+	if (Side < 0 || !(Bone.StartsWith(TEXT("hand")) || Bone.StartsWith(TEXT("lowerarm"))))
+	{
+		return;
+	}
+	if (const AAedirItemActor* Thing = Cast<AAedirItemActor>(OtherActor); Thing && (Thing == AedirFistsHeldItem(GetOwner(), 0) || Thing == AedirFistsHeldItem(GetOwner(), 1)))
+	{
+		return;
+	}
+	// Both hands' own parts on one handle touch each other all the time.
+	if (OtherActor == GetOwner() && (Hit.BoneName.ToString().StartsWith(TEXT("hand")) || Hit.BoneName.ToString().StartsWith(TEXT("lowerarm"))))
+	{
+		return;
+	}
+	const float Size = static_cast<float>(NormalImpulse.Size());
+	if (Size > ArmHitBiggest[Side])
+	{
+		ArmHitBiggest[Side] = Size;
+		ArmHitWith[Side] = OtherComponent;
+	}
+	ArmHitImpulse[Side] += Size;
+}
+
+void UAedirFistArms::ReadArmHits(float DeltaTime)
+{
+	USkeletalMeshComponent* HitMesh = Cast<ACharacter>(GetOwner()) ? Cast<ACharacter>(GetOwner())->GetMesh() : nullptr;
+	if (HitMesh && !bArmHitsHeard)
+	{
+		bArmHitsHeard = true;
+		HitMesh->OnComponentHit.AddUniqueDynamic(this, &UAedirFistArms::OnArmHit);
+	}
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		ArmTouchNewtons[Side] = DeltaTime > KINDA_SMALL_NUMBER ? ArmHitImpulse[Side] / DeltaTime / 100.f : 0.f;
+		ArmTouchWith[Side] = ArmHitImpulse[Side] > 0.f ? ArmHitWith[Side] : nullptr;
+		ArmHitImpulse[Side] = ArmHitBiggest[Side] = 0.f;
+	}
+}
+
+void UAedirFistArms::HoldPressCapped(int32 Slot, const AAedirItemActor* Item, float DeltaTime, UAedirBodyControlComponent* Body)
+{
+	// The arms have a person's force and no more (UAedirBodyControlComponent::bArmForceCapped): stopped by whatever it may be,
+	// a trunk, the ground, a body, another blade, the own body, or stuck in it, they press with what a person presses with.
+	// The mouse may run on; the pose stays by the arm, so nothing is wound up to be let loose as the thing gives.
+	const ACharacter* Holder = Cast<ACharacter>(GetOwner());
+	const USkeletalMeshComponent* HolderMesh = Holder ? Holder->GetMesh() : nullptr;
+	if (!HolderMesh || DeltaTime <= KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
+	float Pressing[2] = { 0.f, 0.f };
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const FName HandName = Side == 1 ? FName(TEXT("hand_r")) : FName(TEXT("hand_l"));
+		const FTransform HandAt = HolderMesh->GetSocketTransform(HandName);
+		const bool bBlade = Side == Slot && Item;
+		const FVector End = bBlade ? Item->GetGripWorld() + Item->GetActorForwardVector() * Item->GetWeaponLength() : HandAt.GetLocation();
+		// Against the body it is on: walking with a blade on a wall is no swing.
+		const float Speed = bPressEndKnown[Side] ? static_cast<float>(((End - PressEndWas[Side]) / DeltaTime - GetOwner()->GetVelocity()).Size()) : 0.f;
+		PressEndWas[Side] = End;
+		bPressEndKnown[Side] = true;
+		FVector WayOut = FVector::ZeroVector;
+		UPrimitiveComponent* Thing = nullptr;
+		const float Depth = bBlade && !bCaught ? MeasureBladeInFixed(Item, WayOut, Thing) : 0.f;
+		const bool bStuck = bBlade && bCaught;
+		const bool bTouch = bStuck || Depth > 0.f || ArmTouchNewtons[Side] >= PressTouchNewtons;
+		const float Still = bStuck ? 1.f : 1.f - FMath::SmoothStep(static_cast<float>(PressStillCmPerSecMinMax.X), FMath::Max(static_cast<float>(PressStillCmPerSecMinMax.Y), static_cast<float>(PressStillCmPerSecMinMax.X) + 1.f), Speed);
+		if (bTouch && Still > PressShare[Side])
+		{
+			PressShare[Side] = Still;
+		}
+		if (bTouch && Still > 0.f)
+		{
+			PressShareLeft[Side] = BladePressHoldSeconds;
+		}
+		else
+		{
+			PressShareLeft[Side] = FMath::Max(PressShareLeft[Side] - DeltaTime, 0.f);
+		}
+		if (PressShareLeft[Side] <= 0.f)
+		{
+			PressShare[Side] = FMath::Max(PressShare[Side] - DeltaTime / FMath::Max(BladePressLetGoSeconds, 0.02f), 0.f);
+		}
+		Pressing[Side] = PressShare[Side];
+		if (!bBlade)
+		{
+			continue;
+		}
+		// The blade's pose is kept by the blade: the way on past where it stopped is held back, any other is free.
+		if (PressShare[Side] <= 0.f)
+		{
+			BladePress = 0.f;
+			bPressStuck = false;
+			continue;
+		}
+		if (bStuck != bPressStuck || BladePress <= 0.f)
+		{
+			const FVector2D Going = AimSpeed.Size() > 0.05 ? FVector2D(AimSpeed) : MouseAim - Aim;
+			if (bStuck || Going.Size() > 0.01)
+			{
+				bPressStuck = bStuck;
+				BladePressAim = Aim;
+				BladePressWay = Going.Size() > 0.01 ? Going.GetSafeNormal() : FVector2D(1.0, 0.0);
+			}
+			else
+			{
+				continue;
+			}
+		}
+		if (bPressStuck)
+		{
+			// Stuck, it is held whichever way the arm goes at it.
+			const FVector2D Off = MouseAim - BladePressAim;
+			BladePressWay = Off.Size() > 0.01 ? Off.GetSafeNormal() : BladePressWay;
+		}
+		else if (FVector2D::DotProduct(MouseAim - BladePressAim, BladePressWay) < -BladePressAheadShare)
+		{
+			// Drawn away from it, it is not pressed on any more.
+			PressShareLeft[Side] = 0.f;
+		}
+		BladePress = PressShare[Side];
+		const FVector EndPosed = Body->GetPoseTransform(HandName).TransformPosition(HandAt.InverseTransformPosition(End));
+		const float Ahead = WayOut.IsNearlyZero() ? static_cast<float>(FVector::Dist(EndPosed, End)) : -static_cast<float>(FVector::DotProduct(EndPosed - End, WayOut));
+		if (bTouch && !bPressStuck && Ahead > BladePressMostCm)
+		{
+			BladePressAim -= BladePressWay * (FMath::Min(Ahead - BladePressMostCm, 60.f) / 100.0 * (1.0 - FMath::Exp(-BladePressBackRate * DeltaTime)));
+		}
+	}
+	// Both hands on one weapon press with it together.
+	if (GripAlpha > 0.5f)
+	{
+		Pressing[0] = Pressing[1] = FMath::Max(Pressing[0], Pressing[1]);
+	}
+	Body->SetArmPressing(Pressing[0], Pressing[1]);
 }
 
 void UAedirFistArms::HoldPress(int32 Slot, const AAedirItemActor* Item, float DeltaTime)
@@ -665,6 +802,30 @@ void UAedirFistArms::HoldPress(int32 Slot, const AAedirItemActor* Item, float De
 	// forced through or thrown off, and shook between the two.
 	ACharacter* Holder = Cast<ACharacter>(GetOwner());
 	UAedirBodyControlComponent* Body = Holder ? Holder->FindComponentByClass<UAedirBodyControlComponent>() : nullptr;
+	const bool bForceLog = CVarAedirHandMoveLog.GetValueOnGameThread() != 0 && Holder && Holder->IsPlayerControlled();
+	const bool bCapped = Body && Body->IsArmForceCapped();
+	if (Body && (bCapped || bForceLog))
+	{
+		ReadArmHits(DeltaTime);
+	}
+	if (Body && bForceLog)
+	{
+		// The force at what each arm meets, and what each of its joints asks for and may have.
+		FVector LogOut = FVector::ZeroVector;
+		UPrimitiveComponent* LogThing = nullptr;
+		const float LogDepth = Slot >= 0 && Item ? MeasureBladeInFixed(Item, LogOut, LogThing) : 0.f;
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			UE_LOG(LogAedir, Display, TEXT("[ArmForce] phase %d t %.4f dt %.4f slot %d touch %.1f with %s in %.2f stuck %d pull %.1f pressing %.2f |%s"), CVarAedirHandMoveLog.GetValueOnGameThread(), GetWorld()->GetTimeSeconds(), DeltaTime, Side, ArmTouchNewtons[Side],
+				ArmTouchWith[Side].IsValid() ? *GetNameSafe(ArmTouchWith[Side]->GetOwner()) : TEXT("-"), Side == Slot ? LogDepth : 0.f, bCaught && Side == CaughtSlot ? 1 : 0, bCaught && Side == CaughtSlot ? CaughtPullNewtons : 0.f, Body->GetArmPressing(Side), *Body->DescribeArmForces(Side));
+		}
+	}
+	if (bCapped)
+	{
+		HoldPressCapped(Slot, Item, DeltaTime, Body);
+		return;
+	}
+	bPressStuck = false;
 	FVector WayOut;
 	UPrimitiveComponent* Thing = nullptr;
 	const bool bOn = Slot >= 0 && Item && !bCaught && CVarAedirBladePress.GetValueOnGameThread() != 0;
@@ -933,11 +1094,15 @@ void UAedirFistArms::UpdateBladeOnFixed(float DeltaTime)
 		// the bite keeps the blade and the hand is what gives, the weapon wrenched out of it; a hand that holds harder
 		// tears the blade out of the bone instead, as the shift says.
 		const float BodyGoing = InBone && InBone->IsValidBodyInstance() ? static_cast<float>((InBone->GetUnrealWorldVelocity() - GetOwner()->GetVelocity()).Size()) : 0.f;
-		const bool bDragged = InBody && !bSettling && BodyGoing >= BoneWrenchBodyCmPerSec;
+		// Only going on ahead of the blade does it drag on it: shoved along by the blade, or drawn after it, it is the
+		// holder's own push or pull, and that never opens the hand.
+		const bool bLeads = InBone && InBone->IsValidBodyInstance() && FVector::DotProduct(InBone->GetUnrealWorldVelocity() - GetOwner()->GetVelocity(), -Shift) > 0.0;
+		const bool bDragged = InBody && !bSettling && bLeads && BodyGoing >= BoneWrenchBodyCmPerSec;
 		const bool bBoneOutholds = bDragged && GripHolds < CaughtHoldNewtons;
 		CaughtWrenchFor = bBoneOutholds && CaughtPullNewtons > GripHolds ? CaughtWrenchFor + DeltaTime : 0.f;
 		if (CaughtWrenchFor >= BoneWrenchGiveSeconds && GetOwner()->HasAuthority() && Own && Own->Interaction)
 		{
+			UE_LOG(LogAedir, Log, TEXT("[Drop] %s's %s is wrenched out of the hand: the body it is in falls away at %.0f cm/s and pulls with %.0f N against a grip of %.0f N"), *GetNameSafe(GetOwner()), *Item->GetName(), BodyGoing, CaughtPullNewtons, GripHolds);
 			LetGoCaught(TEXT("wrenched out of the hand"));
 			Own->Interaction->DropHeld(Slot == 1 ? EAedirHand::Right : EAedirHand::Left);
 			return;
@@ -954,14 +1119,7 @@ void UAedirFistArms::UpdateBladeOnFixed(float DeltaTime)
 			Remember();
 			return;
 		}
-		// Pulled harder than the hand holds for long, it lets the weapon go and the blade stays in the wood.
-		CaughtGripFor = CaughtPullNewtons > GripHolds ? CaughtGripFor + DeltaTime : 0.f;
-		if (CaughtGripFor >= BladeGripGiveSeconds && GetOwner()->HasAuthority() && Own && Own->Interaction)
-		{
-			LetGoCaught(TEXT("the grip gave way"));
-			Own->Interaction->DropHeld(Slot == 1 ? EAedirHand::Right : EAedirHand::Left);
-			return;
-		}
+		// However hard the arm itself pushes or pulls on it, the hand stays closed: the blade works loose, or it stays.
 		Remember();
 		return;
 	}
@@ -2068,6 +2226,21 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 			FistWorld[Slot] -= Up * (ArmPunch * TwoHandPunchDropCm * BodyScale * (Slot == 1 ? GripAlpha : 0.f));
 		}
 		FVector Pole = ViewHold.RotateVector(Look(Tip(PoleLevel)));
+		// How far a slow draw in both hands to this hand's own side keeps its point on the foe (bBladeTwoHandSideOnFoe).
+		const float OutNow = FMath::Min(FMath::Abs(Across), 1.f);
+		const float SlowOnFoe = bBlade && Slot == 1 && bBladeTwoHandSideOnFoe && bFollows && AimSide == Side && CVarAedirFlatCut.GetValueOnGameThread() != 0
+			? GripAlpha * (1.f - OneTurn) * (1.f - Raise) * (1.f - FMath::Max(-UpDown, 0.f)) * FMath::SmoothStep(0.f, 0.12f, OutNow * WayShare)
+				* (BladeTwoHandSideOnFoeAims.Y >= 1.0 ? 1.f : 1.f - FMath::SmoothStep(FMath::Clamp(static_cast<float>(BladeTwoHandSideOnFoeAims.Y), 0.f, 0.99f), 1.f, OutNow * WayShare)) : 0.f;
+		// The elbow out of the blade's way in both hands (bBladeTwoHandClearElbow).
+		if (bBlade && Slot == 1 && bBladeTwoHandClearElbow && bFollows)
+		{
+			const float From = static_cast<float>(BladeTwoHandClearElbowAims.X);
+			const float Clear = GripAlpha * (1.f - Raise) * FMath::Clamp(BladeTwoHandClearElbowShare, 0.f, 1.f)
+				* FMath::Max(OneTurn, bBladeTwoHandSideOnFoe && AimSide == Side ? FMath::SmoothStep(0.f, 0.3f, OutNow) : 0.f)
+				* (1.f - FMath::SmoothStep(From, FMath::Max(static_cast<float>(BladeTwoHandClearElbowAims.Y), From + 0.01f), OutNow));
+			const FVector ClearWay = (TrunkForward * BladeTwoHandClearElbowWay.X + TrunkRight * (Side * BladeTwoHandClearElbowWay.Y) + Up * BladeTwoHandClearElbowWay.Z).GetSafeNormal();
+			Pole = FMath::Lerp(Pole.GetSafeNormal(), ClearWay, Clear).GetSafeNormal();
+		}
 		// Raised over the head a blade's elbow goes out to the side, as a shoulder can turn it there.
 		if (bBlade && Raise > 0.f)
 		{
@@ -2103,7 +2276,7 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 				: FMath::Lerp(bOwnSide ? SideIn : BladeCrossInDegrees, bOwnSide ? -SideOut : CrossEnd, OutShare);
 			// Fast, the wrist goes the one way all along, the edge leading.
 			const float OneWay = FMath::Lerp(0.f, bOwnSide ? -SideOut : CrossEnd, Share);
-			FistTurn[Slot] = FMath::Lerp(TwoTurns, OneWay, OneTurn) * Side;
+			FistTurn[Slot] = FMath::Lerp(TwoTurns, OneWay, FMath::Max(OneTurn, SlowOnFoe)) * Side;
 		}
 		// Either way it keeps looking ahead while the wrist turns in, and lets go of that from there on. Raised or lowered the
 		// hand is not turned about the forearm: only the wrist bends, so a blow comes straight down. Cut in one turn, it lets
@@ -2186,6 +2359,19 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		BladeFlat[Slot] = bBlade && Slot == 1 && bFollows && !bOwnSide && AimSide != 0.f && CVarAedirFlatCut.GetValueOnGameThread() != 0
 			? GripAlpha * (1.f - OneTurn) * (1.f - Raise) * (1.f - Lower) * FMath::SmoothStep(0.f, FMath::Max(static_cast<float>(OnFoe.X), 0.01f), Share)
 				* (1.f - FMath::SmoothStep(static_cast<float>(OnFoe.Y), FMath::Max(static_cast<float>(OnFoe.Z), static_cast<float>(OnFoe.Y) + 0.01f), Share)) : 0.f;
+		if (SlowOnFoe > 0.f)
+		{
+			const float From = FMath::Clamp(static_cast<float>(BladeTwoHandSideOnFoeAims.X), 0.f, 0.95f);
+			const float Out01 = FMath::SmoothStep(From, 1.f, Share);
+			const float RoundTo = FMath::DegreesToRadians(BladeTwoHandSideOnFoeRoundDegrees * Out01);
+			const float TipTo = FMath::DegreesToRadians(FMath::Lerp(static_cast<float>(BladeTwoHandSideOnFoeUpDegrees.X), static_cast<float>(BladeTwoHandSideOnFoeUpDegrees.Y), Out01));
+			const FVector SlowWay = Look(((Forward * FMath::Cos(RoundTo) + Right * (Side * FMath::Sin(RoundTo))) * FMath::Cos(TipTo) + Up * FMath::Sin(TipTo)).GetSafeNormal());
+			const FVector Before = BladeAimWay[Slot].GetSafeNormal();
+			BladeAimWay[Slot] = Before.IsNearlyZero() ? SlowWay : FQuat::Slerp(FQuat::Identity, FQuat::FindBetweenNormals(Before, SlowWay), SlowOnFoe).RotateVector(Before).GetSafeNormal();
+			BladeAim[Slot] = FMath::Lerp(BladeAim[Slot], 1.f, SlowOnFoe);
+			BladeWristUp[Slot] *= 1.f - SlowOnFoe;
+			BladeFlat[Slot] = FMath::Max(BladeFlat[Slot], SlowOnFoe);
+		}
 		if (bBlade && bFollows && AimSide != 0.f)
 		{
 			const float Flat = OneTurn * FMath::Clamp(BladeFlatCutShare, 0.f, 1.f) * (1.f - Raise) * (1.f - Lower);
@@ -2195,10 +2381,11 @@ void UAedirFistArms::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 				float TipUp = FMath::Lerp(static_cast<float>(BladeFlatCutUpStartEnd.X), static_cast<float>(BladeFlatCutUpStartEnd.Y), Share);
 				if (CVarAedirFlatCut.GetValueOnGameThread() != 0)
 				{
+					const FVector2D PointUp = FMath::Lerp(BladeFlatCutPointUpMiddleEndCm, BladeTwoHandFlatCutPointUpMiddleEndCm, Slot == 1 ? static_cast<double>(GripAlpha) : 0.0);
 					// As much as brings the point to the height it has at the ends, from where the hand is now.
 					const AAedirItemActor* Cutting = AedirFistsHeldItem(Owner, Slot);
 					const float Length = Cutting ? FMath::Max(Cutting->GetWeaponLength(), 20.f) : 80.f;
-					const float Rise = FMath::Lerp(static_cast<float>(BladeFlatCutPointUpMiddleEndCm.X), static_cast<float>(BladeFlatCutPointUpMiddleEndCm.Y), FMath::SmoothStep(0.f, 1.f, Share)) * BodyScale - static_cast<float>(FVector::DotProduct(FistWorld[Slot] - Chest, Up));
+					const float Rise = FMath::Lerp(static_cast<float>(PointUp.X), static_cast<float>(PointUp.Y), FMath::SmoothStep(0.f, 1.f, Share)) * BodyScale - static_cast<float>(FVector::DotProduct(FistWorld[Slot] - Chest, Up));
 					const float Most = FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(BladeFlatCutTipMostDegrees, 0.f, 80.f)));
 					TipUp = FMath::Tan(FMath::Asin(FMath::Clamp(Rise / Length, -Most, Most)));
 					BladeFlat[Slot] = FMath::Max(BladeFlat[Slot], Flat);

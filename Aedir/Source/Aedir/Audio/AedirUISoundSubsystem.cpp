@@ -2,6 +2,7 @@
 
 #include "Aedir.h"
 #include "AudioDevice.h"
+#include "Components/AudioComponent.h"
 #include "Creature/AedirCreature.h"
 #include "Creature/AedirCreatureTypes.h"
 #include "Creature/AedirStatsComponent.h"
@@ -22,6 +23,7 @@
 namespace
 {
 	TAutoConsoleVariable<int32> CVarAedirUiSoundLog(TEXT("aedir.UiSoundLog"), 0, TEXT("Log every menu, item and event sound played (1)."));
+	TAutoConsoleVariable<float> CVarAedirUiHoverFade(TEXT("aedir.UiHoverFade"), -1.f, TEXT("How long a new menu hover takes to fade the last one out (s), to try it; under 0 the table's own FadeLastSeconds."));
 
 	// The game's whole output (the main submix) recorded to a WAV, to measure the mix: "aedir.RecordMix 1" starts,
 	// "aedir.RecordMix 0 <name>" stops and writes Saved/BouncedWavFiles/<name>.wav. Only with an audio device (no -nosound).
@@ -254,7 +256,18 @@ void UAedirUISoundSubsystem::PlayNow(EAedirUISound Sound, float VolumeScale, con
 	const double AudioClock = Device ? Device->GetAudioClock() : Now;
 	UE_CLOG(CVarAedirUiSoundLog.GetValueOnGameThread() != 0, LogAedir, Display, TEXT("[UISound] %.3f %s take %d volume %.2f pitch %.3f -> %s%s%s"),
 		AudioClock, UAedirUISoundTable::GetName(Sound), Chosen, Volume, Pitch, *SoundAsset->GetName(), *Why ? TEXT(" for ") : TEXT(""), Why);
-	UGameplayStatics::PlaySound2D(GetWorld(), SoundAsset, Volume, Pitch, 0.f, nullptr, nullptr, true);
+	const float HoverFade = CVarAedirUiHoverFade.GetValueOnGameThread();
+	const float FadeLast = Sound == EAedirUISound::MenuHover && HoverFade >= 0.f ? HoverFade : Entry->FadeLastSeconds;
+	if (FadeLast <= 0.f)
+	{
+		UGameplayStatics::PlaySound2D(GetWorld(), SoundAsset, Volume, Pitch, 0.f, nullptr, nullptr, true);
+		return;
+	}
+	if (UAudioComponent* Last = LastVoice[Index].Get(); Last && Last->IsPlaying())
+	{
+		Last->FadeOut(FadeLast, 0.f);
+	}
+	LastVoice[Index] = UGameplayStatics::SpawnSound2D(GetWorld(), SoundAsset, Volume, Pitch);
 }
 
 void UAedirUISoundSubsystem::WatchPlayer()

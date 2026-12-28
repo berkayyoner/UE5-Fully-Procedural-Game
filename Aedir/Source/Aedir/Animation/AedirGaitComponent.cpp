@@ -37,39 +37,108 @@
 
 namespace
 {
-	// Dev: aedir.PlaceRock <cm ahead of the player> <cm high> [round 0|1] [cm wide]: a low block or a rounded stone to walk over.
-	FAutoConsoleCommandWithWorldAndArgs GAedirPlaceRock(TEXT("aedir.PlaceRock"), TEXT("Puts a low stone ahead of the player: <ahead cm> <height cm> [round 0|1] [width cm]."),
+	// Dev: a block to walk on, tagged so that aedir.ClearPlaced takes it away again. Its middle, turn and size in cm.
+	void AedirPlaceBlock(UWorld* World, const FVector& Middle, const FRotator& Turn, const FVector& Size, const TCHAR* Shape)
+	{
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, Shape);
+		AStaticMeshActor* Block = Mesh ? World->SpawnActor<AStaticMeshActor>(Middle, Turn) : nullptr;
+		if (!Block)
+		{
+			return;
+		}
+		Block->Tags.Add(TEXT("AedirPlaced"));
+		Block->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+		Block->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+		Block->SetActorScale3D(Size / 100.0);
+		Block->GetStaticMeshComponent()->SetCollisionProfileName(TEXT("BlockAll"));
+	}
+	// The ground this far ahead of the player, and which way the player faces.
+	bool AedirGroundAhead(const UWorld* World, float Ahead, FVector& OutGround, FVector& OutWay)
+	{
+		const APlayerController* Viewer = World ? World->GetFirstPlayerController() : nullptr;
+		const ACharacter* Player = Viewer ? Viewer->GetCharacter() : nullptr;
+		if (!Player)
+		{
+			return false;
+		}
+		OutWay = Player->GetActorForwardVector().GetSafeNormal2D();
+		const FVector Over = Player->GetActorLocation() + OutWay * Ahead;
+		const FCollisionQueryParams Params(FName(TEXT("AedirPlaceBlock")), false, Player);
+		FHitResult Ground;
+		if (!World->LineTraceSingleByChannel(Ground, Over + FVector(0.0, 0.0, 150.0), Over - FVector(0.0, 0.0, 400.0), ECC_Visibility, Params))
+		{
+			return false;
+		}
+		OutGround = Ground.ImpactPoint;
+		return true;
+	}
+	FAutoConsoleCommandWithWorldAndArgs GAedirPlaceSlope(TEXT("aedir.PlaceSlope"), TEXT("A slope up ahead of the player and a flat top after it: <ahead cm> <degrees> <length cm>."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
-			const APlayerController* Viewer = World ? World->GetFirstPlayerController() : nullptr;
-			const ACharacter* Player = Viewer ? Viewer->GetCharacter() : nullptr;
-			const bool bRound = Args.IsValidIndex(2) && FCString::Atoi(*Args[2]) != 0;
-			UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, bRound ? TEXT("/Engine/BasicShapes/Sphere.Sphere") : TEXT("/Engine/BasicShapes/Cube.Cube"));
-			if (!Player || !Mesh || Args.Num() < 2)
+			FVector Ground;
+			FVector Way;
+			if (Args.Num() < 3 || !AedirGroundAhead(World, FCString::Atof(*Args[0]), Ground, Way))
 			{
 				return;
 			}
-			const float Ahead = FCString::Atof(*Args[0]);
+			const double Degrees = FCString::Atof(*Args[1]);
+			const double Length = FCString::Atof(*Args[2]);
+			FRotator Turn = Way.Rotation();
+			Turn.Pitch = Degrees;
+			const FVector Along = Turn.RotateVector(FVector::ForwardVector);
+			const FVector Up = Turn.RotateVector(FVector::UpVector);
+			AedirPlaceBlock(World, Ground + Along * (Length * 0.5) - Up * 10.0, Turn, FVector(Length, 300.0, 20.0), TEXT("/Engine/BasicShapes/Cube.Cube"));
+			AedirPlaceBlock(World, Ground + Along * Length + Way * 200.0 - FVector(0.0, 0.0, 10.0), Way.Rotation(), FVector(400.0, 300.0, 20.0), TEXT("/Engine/BasicShapes/Cube.Cube"));
+		}));
+	FAutoConsoleCommandWithWorldAndArgs GAedirPlaceStairs(TEXT("aedir.PlaceStairs"), TEXT("Stairs up ahead of the player: <ahead cm> <rise cm> <tread cm> <steps>."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			FVector Ground;
+			FVector Way;
+			if (Args.Num() < 4 || !AedirGroundAhead(World, FCString::Atof(*Args[0]), Ground, Way))
+			{
+				return;
+			}
+			const double Rise = FCString::Atof(*Args[1]);
+			const double Tread = FCString::Atof(*Args[2]);
+			const int32 Steps = FMath::Clamp(FCString::Atoi(*Args[3]), 1, 30);
+			for (int32 Step = 0; Step < Steps; ++Step)
+			{
+				// The last one runs on as a landing.
+				const double Deep = Step == Steps - 1 ? Tread + 300.0 : Tread;
+				const double High = Rise * (Step + 1) + 30.0;
+				AedirPlaceBlock(World, Ground + Way * (Tread * Step + Deep * 0.5) + FVector(0.0, 0.0, Rise * (Step + 1) - High * 0.5), Way.Rotation(), FVector(Deep, 300.0, High), TEXT("/Engine/BasicShapes/Cube.Cube"));
+			}
+		}));
+	FAutoConsoleCommandWithWorldAndArgs GAedirClearPlaced(TEXT("aedir.ClearPlaced"), TEXT("Takes away the stones, slopes and stairs put down for testing."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			for (TActorIterator<AStaticMeshActor> It(World); It; ++It)
+			{
+				if (It->ActorHasTag(TEXT("AedirPlaced")))
+				{
+					It->Destroy();
+				}
+			}
+		}));
+	// Dev: aedir.PlaceRock <cm ahead of the player> <cm high> [round 0|1] [cm wide]: a low block or a rounded stone to walk over.
+	FAutoConsoleCommandWithWorldAndArgs GAedirPlaceRock(TEXT("aedir.PlaceRock"), TEXT("Puts a low stone ahead of the player: <ahead cm> <height cm> [round 0|1] [width cm] [turned degrees] [cm to the right]."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			const bool bRound = Args.IsValidIndex(2) && FCString::Atoi(*Args[2]) != 0;
+			const float Ahead = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 0.f;
+			FVector Ground;
+			FVector Way;
+			if (Args.Num() < 2 || !AedirGroundAhead(World, Ahead, Ground, Way))
+			{
+				return;
+			}
 			const float High = FCString::Atof(*Args[1]);
 			const float Wide = Args.IsValidIndex(3) ? FCString::Atof(*Args[3]) : 60.f;
-			const FVector Way = Player->GetActorForwardVector().GetSafeNormal2D();
-			FHitResult Ground;
-			const FVector Over = Player->GetActorLocation() + Way * Ahead;
-			const FCollisionQueryParams Params(FName(TEXT("AedirPlaceRock")), false, Player);
-			if (!World->LineTraceSingleByChannel(Ground, Over + FVector(0.0, 0.0, 150.0), Over - FVector(0.0, 0.0, 400.0), ECC_Visibility, Params))
-			{
-				return;
-			}
-			// Half in the ground, so its top is that high over it.
-			AStaticMeshActor* Rock = World->SpawnActor<AStaticMeshActor>(Ground.ImpactPoint, Way.Rotation());
-			if (!Rock)
-			{
-				return;
-			}
-			Rock->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
-			Rock->GetStaticMeshComponent()->SetStaticMesh(Mesh);
-			Rock->SetActorScale3D(FVector(Wide / 100.f, Wide / 50.f, High / 50.f));
-			Rock->GetStaticMeshComponent()->SetCollisionProfileName(TEXT("BlockAll"));
+			const float Turned = Args.IsValidIndex(4) ? FCString::Atof(*Args[4]) : 0.f;
+			const float Aside = Args.IsValidIndex(5) ? FCString::Atof(*Args[5]) : 0.f;
+			// Half in the ground, so its top is that high over it. It does not move when touched.
+			AedirPlaceBlock(World, Ground + FVector(-Way.Y, Way.X, 0.0) * Aside, FRotator(0.0, Way.Rotation().Yaw + Turned, 0.0), FVector(Wide, Wide * 2.0, High * 2.0), bRound ? TEXT("/Engine/BasicShapes/Sphere.Sphere") : TEXT("/Engine/BasicShapes/Cube.Cube"));
 			UE_LOG(LogAedir, Log, TEXT("[StepOver] a %s stone %.0f cm high, %.0f wide, %.0f cm ahead"), bRound ? TEXT("round") : TEXT("square"), High, Wide, Ahead);
 		}));
 	TAutoConsoleVariable<int32> CVarAedirFootOffWalls(TEXT("aedir.FootOffWalls"), 0, TEXT("A foot is set only where it can stand, never on or past a wall (1), or wherever the ground is found under its place (0, for comparing)."));
@@ -684,6 +753,7 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		float Progress = 0.f;
 		const bool bHoisted = BalanceComponent->GetHoistStage(Stage, Progress);
 		GaitState.HoistPoseShare = bHoisted ? BalanceComponent->GetHoistShare() : 0.f;
+		GaitState.LimpBendShare = BalanceComponent->GetLimpBendShare();
 		GaitState.HoistHipBend = Stage.HipBend;
 		GaitState.HoistKneeBend = Stage.KneeBend;
 		GaitState.HoistBackBow = Stage.BackBow;
@@ -1259,10 +1329,28 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	// The pelvis follows the average foot height but sinks mostly to the lower foot, so a foot on a lower step can still reach its floor.
 	const float LowestContactZ = FMath::Min(Contact[0].Z, Contact[1].Z);
 	const float HipFollowZ = LowestContactZ < ContactAverageZ ? FMath::Lerp(ContactAverageZ, LowestContactZ, HipLowerFootShare) : ContactAverageZ;
-	const float DynamicHipTarget = bAirborne ? 0.f : FMath::Clamp(HipFollowZ - BottomZ, HipDynamicMinCm, HipDynamicMaxCm);
+	// Up or down a step the hips go with the foot that carries, not down to the lower one until the last foot is up.
+	const bool bOnStep = CVarAedirStepOver.GetValueOnGameThread() != 0 && FMath::Abs(Contact[0].Z - Contact[1].Z) > HipStepFromCm * ActorScale;
+	const float DynamicHipTarget = bAirborne ? 0.f : bOnStep ? FMath::Clamp(GetWeightGroundZ(Contact, ActorLocation) - BottomZ, FMath::Min(HipDynamicMinCm, -(StepOntoCm + 2.f) * ActorScale), HipDynamicMaxCm)
+		: FMath::Clamp(HipFollowZ - BottomZ, HipDynamicMinCm, HipDynamicMaxCm);
 	// Taken off before the ease: the hips stay at their height in the world as the capsule jumps a step, and rise from there.
 	DynamicHipOffset -= TakeCapsuleStep(MovementComponent, BottomZ, bAirborne, ActorScale);
+	const float HipOffsetWas = DynamicHipOffset;
 	DynamicHipOffset = AedirDtInterp(DynamicHipOffset, DynamicHipTarget, DeltaTime, HipOffsetInterpSpeed);
+	bHipsOnStep = !bAirborne && CVarAedirStepOver.GetValueOnGameThread() != 0 && (bOnStep || (bHipsOnStep && FMath::Abs(HipOffsetWas - DynamicHipTarget) > 1.f));
+	if (bHipsOnStep)
+	{
+		const float Most = static_cast<float>(FMath::Lerp(StepHipSpeedMinMax.X, StepHipSpeedMinMax.Y, SpeedAlpha)) * ActorScale * DeltaTime;
+		DynamicHipOffset = FMath::Clamp(DynamicHipOffset, HipOffsetWas - Most, HipOffsetWas + Most);
+	}
+	if (CVarAedirStepOverLog.GetValueOnGameThread() == 1 && BodyMesh && CreatureOwner->IsPlayerControlled())
+	{
+		// The hips over the lower foot's ground and over the capsule's, and what they are led to.
+		const double HipsZ = BodyMesh->GetBoneLocation(TEXT("pelvis")).Z;
+		UE_LOG(LogAedir, Log, TEXT("[StepFrame] t %.3f hips world %.1f, %.1f cm over the lower foot's ground, %.1f over the higher's, capsule foot %.1f, offset %.1f to %.1f, swinging %d %d, at %.1f %.1f feet %s %s speed %.0f"),
+			CreatureOwner->GetWorld()->GetTimeSeconds(), HipsZ, HipsZ - LowestContactZ, HipsZ - FMath::Max(Contact[0].Z, Contact[1].Z), BottomZ, DynamicHipOffset, DynamicHipTarget, bSwinging[0] ? 1 : 0, bSwinging[1] ? 1 : 0,
+			ActorLocation.X, ActorLocation.Y, *BodyMesh->GetBoneLocation(TEXT("ball_l")).ToCompactString(), *BodyMesh->GetBoneLocation(TEXT("ball_r")).ToCompactString(), CreatureOwner->GetVelocity().Size2D());
+	}
 	const float RunLowering = -HipRunLoweringCm * RunBlend;
 	// A walk is already a clear pelvis motion, so the gait terms start at 70% of their size and not at zero.
 	const float GaitIntensity = bMoving ? FMath::Lerp(0.7f, 1.f, SpeedAlpha) : 0.f;
@@ -1669,6 +1757,8 @@ void UAedirGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	const FRotator NeckKept(NeckTarget.Pitch, NeckTarget.Yaw - SteadyTurn * (1.f - AedirHeadKeepsAheadShare), NeckTarget.Roll);
 	// Eased on from where the look was last frame, without the stride's part it had then.
 	const FRotator SteadyHead = AedirDtInterpR(GaitState.HeadLookRotation + FRotator(0.f, HeadStrideCounter, 0.f), HeadKept, DeltaTime, LookInterpSpeed);
+	GaitState.NeckLookRotation.Pitch += PainNeckPitch;
+	PainNeckPitch = 0.f;
 	const FRotator SteadyNeck = AedirDtInterpR(GaitState.NeckLookRotation + FRotator(0.f, NeckStrideCounter, 0.f), NeckKept, DeltaTime, LookInterpSpeed);
 	HeadStrideCounter = ChestStrideYaw * StrideHeadCounterShare * AedirHeadKeepsAheadShare;
 	NeckStrideCounter = ChestStrideYaw * StrideHeadCounterShare * (1.f - AedirHeadKeepsAheadShare);
@@ -2266,7 +2356,8 @@ void UAedirGaitComponent::PosePain(float ActorScale, float DeltaTime)
 			const double Ahead = FVector::DotProduct(Way, AheadWay);
 			const double Right = FVector::DotProduct(Way, RightWay);
 			const double Deep = Wound.bToBone ? 1.0 : FMath::Clamp(Wound.Type == EAedirWoundType::Puncture ? FMath::Max(Wound.GetDeepShare(), Wound.GetSeverity()) : Wound.GetDeepShare(), 0.f, 1.f);
-			const double Pain = FMath::Lerp(static_cast<double>(PainWoundRestShare), 1.0, Fresh(ServerNow - Wound.StartServerTime));
+			const double Counts = FMath::SmoothStep(PainWoundDeepMinMax.X, FMath::Max(PainWoundDeepMinMax.Y, PainWoundDeepMinMax.X + 0.01), Deep);
+			const double Pain = Counts * FMath::Lerp(static_cast<double>(PainWoundRestShare), 1.0, Fresh(ServerNow - Wound.StartServerTime));
 			// Forward for the front and the flanks, turning to an arch back only for one well round on the back.
 			const double Fold = FMath::Lerp(-static_cast<double>(PainBackArchShare), 1.0, FMath::SmoothStep(-0.8, -0.2, Ahead));
 			Add(FMath::Lerp(PainWoundDegreesMinMax.X, PainWoundDegreesMinMax.Y, Deep) * Fold * Pain, FMath::Lerp(PainWoundSideDegreesMinMax.X, PainWoundSideDegreesMinMax.Y, Deep) * Right * Pain);
@@ -2298,7 +2389,8 @@ void UAedirGaitComponent::PosePain(float ActorScale, float DeltaTime)
 	GaitState.SpineLeanPitch -= static_cast<float>(Forward * (1.0 - Hinge));
 	GaitState.SpineLeanRoll += static_cast<float>(PainBend.Y);
 	const double Share = FMath::Clamp(Forward / Most.X, 0.0, 1.0);
-	GaitState.NeckLookRotation.Pitch -= PainNeckDegrees * Share;
+	PainNeckPitch = static_cast<float>(FMath::Lerp(PainNeckDegreesMinMax.X, PainNeckDegreesMinMax.Y, Share) * FMath::SmoothStep(0.0, 0.3, Share));
+	GaitState.NeckLookRotation.Pitch -= PainNeckPitch;
 	GaitState.HipForwardOffset -= PainHipBackCm * ActorScale * static_cast<float>(FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(Forward, 0.0, 90.0))));
 	GaitState.HipOffsetZ -= PainKneeGiveCm * ActorScale * static_cast<float>(Share);
 	if (CVarAedirPainBendLog.GetValueOnGameThread() != 0 && BodyMesh)
@@ -2307,9 +2399,10 @@ void UAedirGaitComponent::PosePain(float ActorScale, float DeltaTime)
 		const FVector Hips = BodyMesh->GetBoneLocation(TEXT("pelvis"));
 		const FVector Trunk = Actor.InverseTransformVectorNoScale((BodyMesh->GetBoneLocation(TEXT("neck_01")) - Hips).GetSafeNormal());
 		const FVector Face = Actor.InverseTransformVectorNoScale((BodyMesh->GetBoneLocation(TEXT("head")) - BodyMesh->GetBoneLocation(TEXT("neck_01"))).GetSafeNormal());
-		UE_LOG(LogAedir, Log, TEXT("[PainBend] %s t %.3f wanted %.1f %.1f is %.1f %.1f added %.1f | body trunk fwd %.1f right %.1f neck fwd %.1f deg, balance %.2f edge %.1f"), *GetNameSafe(CreatureOwner), Now, Wanted.X, Wanted.Y, PainBend.X, PainBend.Y, Forward,
+		const FVector Chest = Actor.InverseTransformVectorNoScale((BodyMesh->GetBoneLocation(TEXT("neck_01")) - BodyMesh->GetBoneLocation(TEXT("spine_03"))).GetSafeNormal());
+		UE_LOG(LogAedir, Log, TEXT("[PainBend] %s t %.3f wanted %.1f %.1f is %.1f %.1f added %.1f | body trunk fwd %.1f right %.1f neck fwd %.1f deg, balance %.2f edge %.1f, chest fwd %.1f asked neck %.1f"), *GetNameSafe(CreatureOwner), Now, Wanted.X, Wanted.Y, PainBend.X, PainBend.Y, Forward,
 			FMath::RadiansToDegrees(FMath::Atan2(Trunk.X, Trunk.Z)), FMath::RadiansToDegrees(FMath::Atan2(Trunk.Y, Trunk.Z)), FMath::RadiansToDegrees(FMath::Atan2(Face.X, Face.Z)),
-			BalanceComponent ? BalanceComponent->GetBalance() : 1.f, BalanceComponent ? BalanceComponent->GetComEdgeCm() : 0.f);
+			BalanceComponent ? BalanceComponent->GetBalance() : 1.f, BalanceComponent ? BalanceComponent->GetComEdgeCm() : 0.f, FMath::RadiansToDegrees(FMath::Atan2(Chest.X, Chest.Z)), PainNeckPitch);
 	}
 }
 
@@ -2335,7 +2428,13 @@ void UAedirGaitComponent::PoseMortal(const FTransform& ActorTransform, float Bot
 	GaitState.SpineLeanPitch -= MortalSagBendDegrees * Sag;
 	GaitState.SpineLeanRoll += FMath::Sin(MortalSagPhase * UE_TWO_PI) * MortalSagSwayDegrees * Sag * (BalanceComponent ? BalanceComponent->GetMortalSide() : 1.f);
 	MortalSway = FMath::FInterpConstantTo(MortalSway, Stage >= 1 ? 1.f : 0.f, DeltaTime, MortalPoseInSpeed);
-	const float Down = FMath::SmoothStep(0.f, 1.f, FMath::Max(MortalKneel[0], MortalKneel[1]));
+	// Given up and still, a body kneels the same way, with none of the wound's bend, weave or sag: each leg as far down as the
+	// further of the two has it.
+	const UAedirGestureComponent* Yield = BalanceComponent && !BalanceComponent->IsRagdoll() && CreatureOwner ? CreatureOwner->Gesture.Get() : nullptr;
+	const float YieldKneel[2] = { Yield ? Yield->GetKneelLegShare(0) : 0.f, Yield ? Yield->GetKneelLegShare(1) : 0.f };
+	const float LegKneel[2] = { FMath::Max(MortalKneel[0], YieldKneel[0]), FMath::Max(MortalKneel[1], YieldKneel[1]) };
+	const float MortalDown = FMath::SmoothStep(0.f, 1.f, FMath::Max(MortalKneel[0], MortalKneel[1]));
+	const float Down = FMath::SmoothStep(0.f, 1.f, FMath::Max(LegKneel[0], LegKneel[1]));
 	if (Down <= 0.f && bMortalPosed)
 	{
 		// Up off the knees again: the feet take their steps from where they are.
@@ -2360,12 +2459,8 @@ void UAedirGaitComponent::PoseMortal(const FTransform& ActorTransform, float Bot
 	bMortalPosed = true;
 	const float StandHeight = BalanceComponent->GetPelvisStandHeight();
 	const float Size = StandHeight > KINDA_SMALL_NUMBER ? StandHeight / AedirGetUpReferenceHipCm : ActorScale;
-	const float Both = FMath::SmoothStep(0.f, 1.f, FMath::Min(MortalKneel[0], MortalKneel[1]));
-	const float HipHeight = FMath::Lerp(static_cast<float>(MortalKneelHipHeightMinMax.Y), static_cast<float>(MortalKneelHipHeightMinMax.X), Both) * Size;
-	GaitState.HipOffsetZ = FMath::Lerp(GaitState.HipOffsetZ, HipHeight - StandHeight, Down);
-	GaitState.HipForwardOffset *= 1.f - Down;
-	GaitState.ArmSwingLeft *= 1.f - Down;
-	GaitState.ArmSwingRight *= 1.f - Down;
+	const float Both = FMath::SmoothStep(0.f, 1.f, FMath::Min(LegKneel[0], LegKneel[1]));
+	float HipHeight = FMath::Lerp(static_cast<float>(MortalKneelHipHeightMinMax.Y), static_cast<float>(MortalKneelHipHeightMinMax.X), Both) * Size;
 	const auto OnGround = [&](const FVector& Local, float Side)
 	{
 		const FVector Flat = ActorTransform.TransformPositionNoScale(FVector(Local.X * Size, Side * Local.Y * Size, 0.f));
@@ -2374,18 +2469,31 @@ void UAedirGaitComponent::PoseMortal(const FTransform& ActorTransform, float Bot
 		SampleGround(Flat, BottomZ, Ground, Normal);
 		return Ground + FVector(0.f, 0.f, Local.Z * Size);
 	};
+	if (Yield && MortalDown <= 0.f)
+	{
+		// The hips stand over the lower of the grounds under the two knees, so on a slope both come down to it.
+		const FVector Knee(Yield->SurrenderKneeCm.X, Yield->SurrenderKneeCm.Y, 0.0);
+		const float KneeGround = static_cast<float>(FMath::Min(OnGround(Knee, -1.f).Z, OnGround(Knee, 1.f).Z)) - BottomZ;
+		HipHeight = FMath::Lerp(static_cast<float>(MortalKneelHipHeightMinMax.Y), Yield->SurrenderKneelHipCm, Both) * Size + KneeGround;
+	}
+	GaitState.HipOffsetZ = FMath::Lerp(GaitState.HipOffsetZ, HipHeight - StandHeight, Down);
+	GaitState.HipForwardOffset *= 1.f - Down;
+	GaitState.ArmSwingLeft *= 1.f - Down;
+	GaitState.ArmSwingRight *= 1.f - Down;
 	for (int32 Leg = 0; Leg < 2; ++Leg)
 	{
 		const float Side = Leg == 0 ? -1.f : 1.f;
-		const float Kneel = FMath::SmoothStep(0.f, 1.f, MortalKneel[Leg]);
-		const float Front = FMath::Max(Down - Kneel, 0.f);
+		const float Kneel = FMath::SmoothStep(0.f, 1.f, LegKneel[Leg]);
+		// Kneeling to give up, the leg that waits stays where it stands.
+		const float Front = FMath::Max(MortalDown - Kneel, 0.f);
 		FVector& Foot = Leg == 0 ? GaitState.LeftFootWorld : GaitState.RightFootWorld;
 		float& Lift = Leg == 0 ? GaitState.LeftFootLift : GaitState.RightFootLift;
 		Foot = FMath::Lerp(Foot, OnGround(MortalFrontFoot, Side), Front);
-		Foot = FMath::Lerp(Foot, OnGround(MortalKneelFoot, Side), Kneel);
+		const bool bStretched = Yield && MortalDown <= 0.f && Yield->GetStretchedLeg() == Leg;
+		Foot = FMath::Lerp(Foot, OnGround(bStretched ? Yield->SurrenderHurtFootCm : MortalKneelFoot, Side), Kneel);
 		// Lifted on its way there, not slid over the ground.
 		Foot.Z += (FMath::Sin(Kneel * UE_PI) + FMath::Sin(Front * UE_PI)) * MortalFootArcCm * Size;
-		Lift = FMath::Lerp(Lift, 0.3f, Kneel);
+		Lift = FMath::Lerp(Lift, bStretched ? 0.f : 0.3f, Kneel);
 	}
 }
 
@@ -2569,6 +2677,23 @@ FVector UAedirGaitComponent::KeepOffRisers(const FVector& Landing, const FVector
 	return Kept;
 }
 
+float UAedirGaitComponent::GetWeightGroundZ(const FVector (&Contact)[2], const FVector& Hips) const
+{
+	if (bSwinging[0] != bSwinging[1])
+	{
+		const int32 Swung = bSwinging[0] ? 0 : 1;
+		const double Stands = Contact[1 - Swung].Z;
+		const double Down = (bSwingFixedTarget[Swung] ? FixedLandingWorld[Swung].Z : WalkLanding[Swung].Z) - Stands;
+		const double Swing = SwingElapsed[Swung] / FMath::Max(SwingDuration[Swung], KINDA_SMALL_NUMBER);
+		return static_cast<float>(Down < -HipStepFromCm ? Stands + Down * StepDownHipShare * FMath::SmoothStep(0.2, 0.9, Swing) : Stands);
+	}
+	const int32 High = Contact[0].Z > Contact[1].Z ? 0 : 1;
+	const FVector Way(Contact[High].X - Contact[1 - High].X, Contact[High].Y - Contact[1 - High].Y, 0.0);
+	const double Length = Way.SizeSquared();
+	const double Over = Length > 25.0 ? FMath::Clamp(((Hips.X - Contact[1 - High].X) * Way.X + (Hips.Y - Contact[1 - High].Y) * Way.Y) / Length, 0.0, 1.0) : 0.5;
+	return static_cast<float>(FMath::Lerp(Contact[1 - High].Z, Contact[High].Z, FMath::SmoothStep(0.0, 1.0, Over)));
+}
+
 float UAedirGaitComponent::TakeCapsuleStep(UAedirCharacterMovementComponent* Movement, float BottomZ, bool bAirborne, float ActorScale)
 {
 	const bool bOn = CVarAedirStepOver.GetValueOnGameThread() != 0;
@@ -2578,6 +2703,7 @@ float UAedirGaitComponent::TakeCapsuleStep(UAedirCharacterMovementComponent* Mov
 	}
 	Movement->MaxStepHeight = bOn ? FMath::Max(StepOntoCm * ActorScale, CapsuleStepBefore) : CapsuleStepBefore;
 	Movement->LowThingCm = bOn ? StepOntoCm * ActorScale : 0.f;
+	Movement->bLogStepRefused = CVarAedirStepOverLog.GetValueOnGameThread() == 1 && CreatureOwner->IsPlayerControlled();
 	const FVector Now(CreatureOwner->GetActorLocation().X, CreatureOwner->GetActorLocation().Y, BottomZ);
 	const FVector Went = Now - CapsuleWas;
 	const bool bKnown = bCapsuleKnown && !bAirborne && Movement->CurrentFloor.IsWalkableFloor();
@@ -2591,12 +2717,13 @@ float UAedirGaitComponent::TakeCapsuleStep(UAedirCharacterMovementComponent* Mov
 	const FVector Up = Movement->CurrentFloor.HitResult.ImpactNormal;
 	const double Slope = Up.Z > 0.3 ? -(Up.X * Went.X + Up.Y * Went.Y) / Up.Z : 0.0;
 	const float Step = static_cast<float>(Went.Z - Slope);
-	if (FMath::Abs(Step) < StepJumpCm || FMath::Abs(Step) > (StepOntoCm + 10.f) * ActorScale)
+	// Already on a step, the capsule also rolls over its edge a little each frame: that is not to carry the hips either.
+	if (FMath::Abs(Step) < (bHipsOnStep ? 0.02f : StepJumpCm) || FMath::Abs(Step) > (StepOntoCm + 10.f) * ActorScale)
 	{
 		return 0.f;
 	}
 	const int32 StepLog = CVarAedirStepOverLog.GetValueOnGameThread();
-	UE_CLOG(StepLog > 1 || (StepLog == 1 && CreatureOwner->IsPlayerControlled()), LogAedir, Log, TEXT("[StepOver] %s goes %.1f cm %s, at %.0f cm/s"), *GetNameSafe(CreatureOwner), FMath::Abs(Step), Step > 0.f ? TEXT("up") : TEXT("down"), CreatureOwner->GetVelocity().Size2D());
+	UE_CLOG(FMath::Abs(Step) >= StepJumpCm && (StepLog > 1 || (StepLog == 1 && CreatureOwner->IsPlayerControlled())), LogAedir, Log, TEXT("[StepOver] %s goes %.1f cm %s, at %.0f cm/s"), *GetNameSafe(CreatureOwner), FMath::Abs(Step), Step > 0.f ? TEXT("up") : TEXT("down"), CreatureOwner->GetVelocity().Size2D());
 	return bOn ? Step : 0.f;
 }
 
@@ -2648,9 +2775,42 @@ bool UAedirGaitComponent::SampleGround(const FVector& WorldXY, float BottomZ, FV
 	{
 		return bFound;
 	}
-	// Nearer and nearer the body, down to right under it.
 	const FVector Body = CreatureOwner->GetActorLocation();
 	constexpr int32 Tries = 3;
+	// Said at most five times a second: why a foot is not set where the step would have it, and where it goes instead.
+	const auto Refused = [&](const TCHAR* Instead)
+	{
+		static double NextTime = 0.0;
+		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		if (CVarAedirStepOverLog.GetValueOnGameThread() != 0 && CreatureOwner->IsPlayerControlled() && (Now >= NextTime || Now < NextTime - 1.0))
+		{
+			NextTime = Now + 0.2;
+			UE_LOG(LogAedir, Log, TEXT("[FootRefused] t %.2f no foothold %.0f cm from the body, %.0f cm up, slope %.0f deg: %s; %s"), Now, FVector::Dist2D(Spot, Body), OutLocation.Z - BottomZ,
+				FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(OutNormal.Z, -1.0, 1.0))), Fault, Instead);
+		}
+	};
+	// The steep side of a stone: on to its top, if a foot can stand there.
+	const FVector Way = FVector(Spot.X - Body.X, Spot.Y - Body.Y, 0.0).GetSafeNormal();
+	if (CVarAedirStepOver.GetValueOnGameThread() != 0 && bFound && OutLocation.Z > BottomZ && !Way.IsNearlyZero() && FVector::DotProduct(Way, CreatureOwner->GetVelocity()) > 0.0)
+	{
+		const float Size = FMath::Max(static_cast<float>(CreatureOwner->GetActorScale3D().Z), 0.1f);
+		for (int32 Try = 1; Try <= Tries; ++Try)
+		{
+			const FVector Further = Spot + Way * (FootFurtherMostCm * Size * Try / Tries);
+			FVector Location;
+			FVector Normal;
+			FVector Short;
+			const TCHAR* FurtherFault = nullptr;
+			if (LookDown(Further, BottomZ, Location, Normal, FurtherFault) && !FurtherFault && Location.Z >= OutLocation.Z && !FindWallBefore(Further, BottomZ, Short))
+			{
+				Refused(TEXT("set further on, on its top"));
+				OutLocation = Location;
+				OutNormal = Normal;
+				return true;
+			}
+		}
+	}
+	// Nearer and nearer the body, down to right under it.
 	for (int32 Try = 1; Try <= Tries; ++Try)
 	{
 		const FVector Nearer = FMath::Lerp(Spot, FVector(Body.X, Body.Y, Spot.Z), static_cast<double>(Try) / Tries);
@@ -2659,11 +2819,13 @@ bool UAedirGaitComponent::SampleGround(const FVector& WorldXY, float BottomZ, FV
 		const TCHAR* NearerFault = nullptr;
 		if (LookDown(Nearer, BottomZ, Location, Normal, NearerFault) && !NearerFault)
 		{
+			Refused(TEXT("set nearer the body"));
 			OutLocation = Location;
 			OutNormal = Normal;
 			return true;
 		}
 	}
+	Refused(TEXT("nowhere to stand near it either"));
 	// Nowhere to stand: at the height the body itself stands at.
 	OutLocation = FVector(Spot.X, Spot.Y, BottomZ);
 	OutNormal = FVector::UpVector;
@@ -4433,7 +4595,7 @@ void UAedirGaitComponent::UpdateClutch(float DeltaTime, const UAedirCombatCompon
 		const bool bHandBusy[2] = { Fists && Fists->IsButtonHeld(EAedirHand::Left), Fists && Fists->IsButtonHeld(EAedirHand::Right) };
 		// Just up and still finding its feet the hands wait to go to a wound: an arm thrown up to the head then shook the
 		// whole chest, and the other arm, hanging loose, was flung out and back.
-		const bool bFindingFeet = bClutchWaitsForFeet && BalanceComponent && (BalanceComponent->IsSettling() || (BalanceComponent->IsGettingUp() && !BalanceComponent->IsHoisting()));
+		const bool bFindingFeet = bClutchWaitsForFeet && BalanceComponent && (BalanceComponent->IsSettling() || (BalanceComponent->IsGettingUp() && !BalanceComponent->IsHoisting())) && BalanceComponent->GetHoistPressHand() < 0;
 		if (WoundComponent && !bBusy && !bFindingFeet)
 		{
 			float Worst = 0.f;

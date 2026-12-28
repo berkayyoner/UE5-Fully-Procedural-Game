@@ -3,6 +3,8 @@
 #include "Weather/AedirWeatherSubsystem.h"
 #include "Weather/AedirWeatherManager.h"
 #include "Aedir.h"
+#include "CollisionQueryParams.h"
+#include "CollisionShape.h"
 #include "Components/PrimitiveComponent.h"
 #include "Creature/AedirStatsComponent.h"
 #include "Dev/AedirDevTools.h"
@@ -178,6 +180,46 @@ namespace
 		ConsoleReport(FString::Printf(TEXT("%s thinks %d of %s."), *Npc->NpcName.ToString(), Npc->GetRelationshipTo(Other), Other == Player ? TEXT("you") : *AedirEntities::DisplayNameOfActor(Other)));
 	}
 
+	TAutoConsoleVariable<float> CVarAedirSpawnRoom(TEXT("aedir.SpawnRoom"), 150.f, TEXT("How far apart (cm) spawn sets down more than two people, in rows before the player; 0 puts them in one line close together as before."));
+
+	// A free place for the next of Amount people: in rows before the player, the nearest row first, none in a wall, a tree or
+	// another body. Cell is the place looked at last and goes on from there. False with no free place left near.
+	bool ConsoleFindPlace(const AAedirPlayerCharacter* Player, int32 Amount, float RoomCm, int32& Cell, FVector& OutWhere)
+	{
+		const UWorld* World = Player->GetWorld();
+		const int32 Across = FMath::Clamp(FMath::CeilToInt32(FMath::Sqrt(Amount * 2.f)), 3, 10);
+		const FVector Ahead = Player->GetActorForwardVector().GetSafeNormal2D();
+		const FVector Right(-Ahead.Y, Ahead.X, 0.0);
+		constexpr float BodyRadiusCm = 45.f;
+		constexpr float BodyHalfCm = 92.f;
+		constexpr float LookUpCm = 250.f;
+		constexpr float LookDownCm = 600.f;
+		const FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirSpawnPlace), false);
+		for (const int32 Last = Cell + Amount * 8 + Across * 4; Cell < Last; )
+		{
+			const int32 Row = Cell / Across;
+			const float Aside = (Cell % Across - (Across - 1) * 0.5f) * RoomCm;
+			++Cell;
+			const FVector Spot = Player->GetActorLocation() + Ahead * (ConsoleSpawnAheadCm + Row * RoomCm) + Right * Aside;
+			FHitResult Ground;
+			if (!World->LineTraceSingleByObjectType(Ground, Spot + FVector::UpVector * LookUpCm, Spot - FVector::UpVector * LookDownCm, FCollisionObjectQueryParams(ECC_WorldStatic), Params) || Ground.bStartPenetrating)
+			{
+				continue;
+			}
+			// A roof or a tree's crown is not the ground they are asked for on.
+			const FVector Middle = Ground.ImpactPoint + FVector::UpVector * (BodyHalfCm + 12.f);
+			if (Middle.Z > Player->GetActorLocation().Z + LookUpCm * 0.6f
+				|| World->OverlapAnyTestByObjectType(Middle, FQuat::Identity, FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionShape::MakeCapsule(BodyRadiusCm, BodyHalfCm), Params)
+				|| World->OverlapAnyTestByObjectType(Middle, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn), FCollisionShape::MakeCapsule(FMath::Max(RoomCm * 0.5f, BodyRadiusCm), FMath::Max(RoomCm * 0.5f, BodyHalfCm)), Params))
+			{
+				continue;
+			}
+			OutWhere = Middle;
+			return true;
+		}
+		return false;
+	}
+
 	void ConsoleSpawn(AAedirPlayerCharacter* Player, const TArray<FString>& Words)
 	{
 		const FName Base = Words.IsValidIndex(1) ? AedirEntities::FindBaseName(Words[1]) : NAME_None;
@@ -189,9 +231,17 @@ namespace
 
 		UWorld* World = Player->GetWorld();
 		const int32 Amount = ConsoleAmount(Words, 2);
+		int32 Cell = 0;
 		for (int32 Index = 0; Index < Amount; ++Index)
 		{
-			const FVector Where = Player->GetActorLocation() + Player->GetActorForwardVector() * (ConsoleSpawnAheadCm + Index * 40.f) + FVector(0.f, 0.f, ConsoleSpawnUpCm);
+			FVector Where = Player->GetActorLocation() + Player->GetActorForwardVector() * (ConsoleSpawnAheadCm + Index * 40.f) + FVector(0.f, 0.f, ConsoleSpawnUpCm);
+			// One or two are put down before the player, things in a line; more people stand in rows with room between them.
+			const float RoomCm = CVarAedirSpawnRoom.GetValueOnGameThread();
+			if (Amount > 2 && RoomCm > 0.f && !UAedirItemCatalog::Find(Base) && !ConsoleFindPlace(Player, Amount, RoomCm, Cell, Where))
+			{
+				ConsoleReport(FString::Printf(TEXT("No room for more here: %d of %d put down."), Index, Amount));
+				break;
+			}
 			const FRotator Facing(0.f, Player->GetActorRotation().Yaw + 180.f, 0.f);
 			FActorSpawnParameters Params;
 			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;

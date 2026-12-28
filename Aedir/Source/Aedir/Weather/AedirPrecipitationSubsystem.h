@@ -16,6 +16,8 @@ class AEDIR_API UAedirPrecipitationSubsystem : public UTickableWorldSubsystem
 public:
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
+	// Goes on while the game is paused: the photo camera (Z) flies about in a stopped world and the rain must go with it.
+	virtual bool IsTickableWhenPaused() const override { return true; }
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
 
 	int32 GetActiveRain() const { return Rain.Active; }
@@ -100,8 +102,10 @@ private:
 	void Spawn(FFall& Fall, int32 Index, const FVector& Center, bool bAnyHeight, const FVector& Wind, float FallSpeed, float Sideways);
 	// Splashes where drops meet the ground: each one opens and is gone in a moment.
 	void StepSplashes(float DeltaTime, const FVector& Eye);
+	// With the world stopped, splashes the eye has left behind stand on the ground round it instead, as far on as they were.
+	void BringSplashes(const FVector& Eye);
 
-	void Step(FFall& Fall, UInstancedStaticMeshComponent* Mesh, UMaterialInstanceDynamic* Material, float Wanted, float DeltaTime, const FVector& Eye, const FVector& Wind, float FallSpeed, float Sideways, const FVector2f& Size, bool bAlongFall);
+	void Step(FFall& Fall, UInstancedStaticMeshComponent* Mesh, UMaterialInstanceDynamic* Material, float Wanted, float DeltaTime, float ViewSeconds, const FVector& Eye, const FVector& Wind, float FallSpeed, float Sideways, const FVector2f& Size, bool bAlongFall);
 
 	UPROPERTY(Transient)
 	TObjectPtr<AActor> Holder;
@@ -165,7 +169,7 @@ private:
 	float MarkDebt = 0.f;
 
 	void EnsureFar();
-	void StepFar(float DeltaTime, const FVector& Eye, float WantedRain, const FVector& Wind);
+	void StepFar(float DeltaTime, float ViewSeconds, const FVector& Eye, float WantedRain, const FVector& Wind);
 
 	UPROPERTY(Transient)
 	TObjectPtr<class UStaticMeshComponent> FarMesh;

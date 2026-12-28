@@ -1,6 +1,7 @@
 #include "Creature/AedirWayFinder.h"
 
 #include "Engine/World.h"
+#include "Items/AedirItemActor.h"
 
 namespace
 {
@@ -29,6 +30,14 @@ namespace
 	bool WayBodyFits(UWorld* World, const FVector& FeetFrom, const FVector& FeetTo, const AActor* Ignored)
 	{
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirWayBody), false, Ignored);
+		// Large loose things at rest are walked round; the small ones and those on the move are not looked at.
+		for (const TWeakObjectPtr<AAedirItemActor>& Thing : AAedirItemActor::GetInTheWay())
+		{
+			if (Thing.IsValid() && Thing.Get() != Ignored && Thing->GetWorld() == World && Thing->BlocksWalk(FeetFrom, FeetTo, WayBodyRadiusCm))
+			{
+				return false;
+			}
+		}
 		const FVector Lift(0.f, 0.f, WayBodyLiftCm);
 		return !World->SweepTestByObjectType(FeetFrom + Lift, FeetTo + Lift, FQuat::Identity, WayObjects(), FCollisionShape::MakeSphere(WayBodyRadiusCm), Params);
 	}

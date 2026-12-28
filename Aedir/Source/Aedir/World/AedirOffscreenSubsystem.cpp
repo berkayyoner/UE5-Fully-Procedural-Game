@@ -589,10 +589,9 @@ void UAedirOffscreenSubsystem::LiveRecord(FAedirOffscreenRecord& Record, double 
 
 void UAedirOffscreenSubsystem::FollowGround(FAedirOffscreenRecord& Record, float Moved) const
 {
-	// Up a slope or down one as it goes: the ground is looked for from as high above as it could have climbed.
+	// Up a slope or down one as it goes, over the land itself: not up on the roofs and trees its straight way passes.
 	FVector Ground;
-	FVector Normal;
-	if (Moved > 0.f && FAedirOffscreenBody::FindGround(GetWorld(), Record.Location + FVector(0.f, 0.f, Moved), Ground, Normal))
+	if (Moved > 0.f && FAedirOffscreenBody::FindLand(GetWorld(), Record.Location, Ground))
 	{
 		Record.Location.Z = Ground.Z;
 	}
@@ -1577,8 +1576,7 @@ int32 UAedirOffscreenSubsystem::Seed(int32 Count, const FVector& Around, float I
 			Carry(Record, BanditWeapons[Dice.RandHelper(UE_ARRAY_COUNT(BanditWeapons))], EAedirGearSlot::RightHand);
 		}
 		FVector Ground;
-		FVector Normal;
-		if (FAedirOffscreenBody::FindGround(GetWorld(), Record.Location, Ground, Normal))
+		if (FAedirOffscreenBody::FindLand(GetWorld(), Record.Location, Ground))
 		{
 			Record.Location = Ground;
 		}

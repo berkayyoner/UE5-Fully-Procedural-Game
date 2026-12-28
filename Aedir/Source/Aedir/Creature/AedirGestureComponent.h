@@ -65,6 +65,42 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender", meta=(ClampMin="0", ClampMax="1"))
 	float SurrenderCrouchLeastBalance = 0.6f;
 
+	// Given up and standing still for so long it goes down on its knees (aedir.SurrenderKneel), over so many seconds; to move
+	// it first comes up again to its crouch, over so many. Slower than SurrenderKneelStillSpeed (cm/s) counts as still.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Kneel", meta=(ClampMin="0", Units="s"))
+	float SurrenderKneelAfterSeconds = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Kneel", meta=(ClampMin="0.05", Units="s"))
+	float SurrenderKneelDownSeconds = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Kneel", meta=(ClampMin="0.05", Units="s"))
+	float SurrenderKneelUpSeconds = 0.8f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Kneel", meta=(ClampMin="0"))
+	float SurrenderKneelStillSpeed = 15.f;
+
+	// Down on its knees it stays there whoever walks up. Struck, it comes up and keeps off its knees for so long.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Kneel", meta=(ClampMin="0", Units="s"))
+	float SurrenderKneelStruckSeconds = 3.f;
+
+	// How high the hips stand over the ground on both knees (cm, for a body whose hips stand 95 cm high).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Kneel", meta=(ClampMin="0", Units="cm"))
+	float SurrenderKneelHipCm = 52.f;
+
+	// One leg goes down first; the other starts after it once it is this far through.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Kneel", meta=(ClampMin="0", ClampMax="0.9"))
+	float SurrenderKneelSecondLegFrom = 0.4f;
+
+	// Where the ground under a knee is looked for, ahead of the hips and out to its side (cm): on a slope the hips go by the
+	// lower one, so neither knee hangs in the air.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Kneel")
+	FVector2D SurrenderKneeCm = FVector2D(6.f, 14.f);
+
+	// With one leg broken it kneels on the other and stretches the broken one out: its foot lies here from the hips (ahead,
+	// out to its side, up; cm).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Kneel")
+	FVector SurrenderHurtFootCm = FVector(12.f, 58.f, 8.f);
+
 	// Conscious on the ground and unable to stand for so long under threat, a person gives up: the first for one not aggressive
 	// at all, the second for one as aggressive as SurrenderNeverAggression (0-100), who no longer gives up.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gesture|Surrender|Npc", meta=(ClampMin="0", Units="s"))
@@ -188,6 +224,13 @@ public:
 	// The hands are up or on their way: they do nothing else.
 	bool AreHandsUp() const { return bSurrender || SurrenderShare > 0.f; }
 	float GetSurrenderShare() const { return SurrenderShare; }
+	// How far down on its knees it is, 0 (crouched or standing) to 1 (both knees on the ground); one leg goes before the other.
+	float GetKneelShare() const { return KneelShare; }
+	float GetKneelLegShare(int32 Leg) const;
+	// The broken leg it stretches out as it kneels (0 left, 1 right), or INDEX_NONE to kneel on both.
+	int32 GetStretchedLeg() const { return StretchedLeg; }
+	// Going down on its knees or down on them: it stays, and does not back away from anybody.
+	bool StaysKneeling() const { return bKneelWanted; }
 
 	// A blow or a foe in sight.
 	void Threaten();
@@ -220,6 +263,8 @@ private:
 	void LetGoOfEverything() const;
 	void UpdateNpc(float DeltaTime);
 	void UpdateCrouch(float DeltaTime);
+	void UpdateKneel(float DeltaTime);
+	void LogKneel();
 	// Given up, it weighs running off or going back into the fight.
 	void UpdateGivenUp(float DeltaTime);
 	// bRearmBlood: its blood has to fall some more before it gives up for that again.
@@ -246,6 +291,12 @@ private:
 	float SurrenderShare = 0.f;
 	bool bGaveUp = false;
 	bool bSunk = false;
+	float KneelShare = 0.f;
+	bool bKneelWanted = false;
+	int32 StretchedLeg = INDEX_NONE;
+	double KneelStruckUntil = -1.0;
+	float StillSeconds = 0.f;
+	double NextKneelLog = 0.0;
 	float SteadySeconds = 1.f;
 	float DownSeconds = 0.f;
 	double LastThreat = -1.0e6;

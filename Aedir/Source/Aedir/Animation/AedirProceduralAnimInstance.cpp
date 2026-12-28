@@ -248,6 +248,10 @@ void FAedirProceduralAnimProxy::PreUpdate(UAnimInstance* InAnimInstance, float D
 	GripElbowNaturalWay = Instance->GripElbowNaturalWay;
 	GripElbowNaturalWeight = Instance->GripElbowNaturalWeight;
 	GripElbowInWeight = Instance->GripElbowInWeight;
+	bGripElbowFullRightAhead = Instance->bGripElbowFullRightAhead;
+	GripElbowFullRightWay = Instance->GripElbowFullRightWay;
+	GripElbowFullRightWeight = Instance->GripElbowFullRightWeight;
+	GripElbowFullRightTrunkDegreesMinMax = Instance->GripElbowFullRightTrunkDegreesMinMax;
 	GripKeepWeight = Instance->GripKeepWeight;
 	GripShoulderWidthCm = Instance->GripShoulderWidthCm;
 	GripTrunkHalfWidthCm = Instance->GripTrunkHalfWidthCm;
@@ -1349,7 +1353,20 @@ void FAedirProceduralAnimProxy::ApplyGripOnBlade(FCSPose<FCompactPose>& CSPose, 
 	// The hand's own line (from the wrist to the middle knuckle) and its palm's side, in its own frame.
 	const FVector HandLine = InLeft(LeftMiddle).GetSafeNormal();
 	const FVector HandPalm = FVector::CrossProduct(InLeft(LeftMiddle), InLeft(LeftFirst) - InLeft(LeftLittle)).GetSafeNormal();
-	const FVector Natural = (TrunkDown * GripElbowNaturalWay.Z + TrunkOut * GripElbowNaturalWay.Y + TrunkAhead * GripElbowNaturalWay.X).GetSafeNormal();
+	FVector Natural = (TrunkDown * GripElbowNaturalWay.Z + TrunkOut * GripElbowNaturalWay.Y + TrunkAhead * GripElbowNaturalWay.X).GetSafeNormal();
+	double NaturalWeight = GripElbowNaturalWeight;
+	if (bGripElbowFullRightAhead)
+	{
+		// Drawn round to the right in the fight stance, it goes over to facing ahead as the trunk turns that way.
+		const FVector BodyAhead = ActorToMesh.RotateVector(FVector::ForwardVector);
+		const float TrunkRound = FMath::RadiansToDegrees(static_cast<float>(FMath::Atan2(FVector::DotProduct(TrunkAhead, Across), FVector::DotProduct(TrunkAhead, BodyAhead))));
+		const float RoundFrom = static_cast<float>(GripElbowFullRightTrunkDegreesMinMax.X);
+		const float RoundShare = FMath::Clamp(GaitData.FistArmAlpha[1], 0.f, 1.f) * FMath::SmoothStep(RoundFrom, FMath::Max(static_cast<float>(GripElbowFullRightTrunkDegreesMinMax.Y), RoundFrom + 1.f), TrunkRound);
+		const FVector FacingAhead = (BodyAhead * GripElbowFullRightWay.X - Across * GripElbowFullRightWay.Y + ActorToMesh.RotateVector(FVector::DownVector) * GripElbowFullRightWay.Z).GetSafeNormal();
+		const FVector Between = FMath::Lerp(Natural, FacingAhead, static_cast<double>(RoundShare)).GetSafeNormal();
+		Natural = Between.IsNearlyZero() ? Natural : Between;
+		NaturalWeight = FMath::Lerp(static_cast<double>(GripElbowNaturalWeight), static_cast<double>(GripElbowFullRightWeight), static_cast<double>(RoundShare));
+	}
 	struct FSecondArm
 	{
 		FVector Wrist = FVector::ZeroVector;
@@ -1417,7 +1434,7 @@ void FAedirProceduralAnimProxy::ApplyGripOnBlade(FCSPose<FCompactPose>& CSPose, 
 		}
 		// The elbow where it hangs, and the upper arm not drawn in across the chest.
 		const double Off = 1.0 - FVector::DotProduct(Pole, Natural);
-		Arm.Cost += GripElbowNaturalWeight * Off * Off + FMath::Max(-FVector::DotProduct(Along, TrunkOut), 0.0) * GripElbowInWeight;
+		Arm.Cost += NaturalWeight * Off * Off + FMath::Max(-FVector::DotProduct(Along, TrunkOut), 0.0) * GripElbowInWeight;
 		return Arm;
 	};
 	const auto ToTrunk = [&](const FVector& V) { return FVector(FVector::DotProduct(V, TrunkAhead), FVector::DotProduct(V, TrunkOut), FVector::DotProduct(V, TrunkDown)); };
@@ -1749,7 +1766,8 @@ void FAedirProceduralAnimProxy::ApplyFistArm(FCSPose<FCompactPose>& CSPose, cons
 				{
 					TryRoll(Roll);
 				}
-				for (double Finer = 7.5; Finer > 0.5; Finer *= 0.5)
+				// Down to a hundredth of a degree: stopped at a whole one, the turn hopped from frame to frame and the wrist shook.
+				for (double Finer = 7.5; Finer > 0.01; Finer *= 0.5)
 				{
 					const double BestSoFar = BestRoll;
 					TryRoll(BestSoFar - Finer);
@@ -2641,7 +2659,7 @@ void FAedirProceduralAnimProxy::ApplyLimpPose(FCSPose<FCompactPose>& CSPose, FCS
 	};
 	// Hauled up by the hips, the muscles bend the body the way the step of getting up has it instead of hanging slack.
 	const float Step = FMath::Clamp(GaitData.HoistPoseShare, 0.f, 1.f);
-	const float BackPerBone = BoneNameSet.Spine.Num() > 0 ? FMath::Lerp(LimpBackBowDegrees, GaitData.HoistBackBow, Step) / BoneNameSet.Spine.Num() : 0.f;
+	const float BackPerBone = BoneNameSet.Spine.Num() > 0 ? FMath::Lerp(LimpBackBowDegrees * GaitData.LimpBendShare, GaitData.HoistBackBow, Step) / BoneNameSet.Spine.Num() : 0.f;
 	for (const FName& Spine : BoneNameSet.Spine)
 	{
 		Turn(Spine, FRotator(-BackPerBone, 0.f, 0.f));
@@ -2650,17 +2668,17 @@ void FAedirProceduralAnimProxy::ApplyLimpPose(FCSPose<FCompactPose>& CSPose, FCS
 	const float ArmRaise = GaitData.HoistArmRaise * Step;
 	Turn(BoneNameSet.LeftHumerus, FRotator(ArmRaise, 0.f, ArmRestAdductionLeft));
 	Turn(BoneNameSet.RightHumerus, FRotator(ArmRaise, 0.f, ArmRestAdductionRight));
-	const float Elbow = FMath::Lerp(LimpElbowBendDegrees, GaitData.HoistElbowBend, Step);
+	const float Elbow = FMath::Lerp(LimpElbowBendDegrees * GaitData.LimpBendShare, GaitData.HoistElbowBend, Step);
 	Turn(BoneNameSet.LeftRadius, FRotator(Elbow, 0.f, 0.f));
 	Turn(BoneNameSet.RightRadius, FRotator(Elbow, 0.f, 0.f));
 	// The leg put forward bends as its own (in a step with none forward, as the other).
-	const float Hip = FMath::Lerp(LimpHipBendDegrees, GaitData.HoistHipBend, Step);
-	const float LeadHip = FMath::Lerp(LimpHipBendDegrees, GaitData.HoistLeadHipBend, Step);
+	const float Hip = FMath::Lerp(LimpHipBendDegrees * GaitData.LimpBendShare, GaitData.HoistHipBend, Step);
+	const float LeadHip = FMath::Lerp(LimpHipBendDegrees * GaitData.LimpBendShare, GaitData.HoistLeadHipBend, Step);
 	const bool bLeftLeads = GaitData.HoistLeadSide == 0;
 	Turn(BoneNameSet.LeftFemur, FRotator(bLeftLeads ? LeadHip : Hip, 0.f, 0.f));
 	Turn(BoneNameSet.RightFemur, FRotator(bLeftLeads ? Hip : LeadHip, 0.f, 0.f));
-	const float Knee = FMath::Lerp(LimpKneeBendDegrees, GaitData.HoistKneeBend, Step);
-	const float LeadKnee = FMath::Lerp(LimpKneeBendDegrees, GaitData.HoistLeadKneeBend, Step);
+	const float Knee = FMath::Lerp(LimpKneeBendDegrees * GaitData.LimpBendShare, GaitData.HoistKneeBend, Step);
+	const float LeadKnee = FMath::Lerp(LimpKneeBendDegrees * GaitData.LimpBendShare, GaitData.HoistLeadKneeBend, Step);
 	Turn(BoneNameSet.LeftTibia, FRotator(-(bLeftLeads ? LeadKnee : Knee), 0.f, 0.f));
 	Turn(BoneNameSet.RightTibia, FRotator(-(bLeftLeads ? Knee : LeadKnee), 0.f, 0.f));
 	if (!GaitData.bDownAwakePose)

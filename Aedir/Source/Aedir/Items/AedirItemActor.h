@@ -12,6 +12,15 @@ class AAedirCreature;
 class UMaterialInterface;
 class UStaticMeshComponent;
 
+// Whether people find their way round a loose thing.
+UENUM(BlueprintType)
+enum class EAedirNavObstacle : uint8
+{
+	Auto,
+	Always,
+	Never
+};
+
 UCLASS(Blueprintable)
 class AEDIR_API AAedirItemActor : public AActor
 {
@@ -36,6 +45,40 @@ public:
 	// Fits the resting box round a model shown for this thing.
 	void FitRestBox(const UStaticMeshComponent* Model);
 	void SetRestBoxSolid(bool bSolid);
+
+	// Whether people find their way round this thing where it lies at rest: by its size and weight, always, or never.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Way")
+	EAedirNavObstacle NavObstacle = EAedirNavObstacle::Auto;
+
+	// By size and weight a thing is in the way when it is at least this high, at least this wide on its longer level side and
+	// at least this heavy: anything less is stepped over or pushed aside in passing.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Way", meta=(ClampMin="0"))
+	float NavLeastHeightCm = 40.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Way", meta=(ClampMin="0"))
+	float NavLeastWidthCm = 30.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Item|Way", meta=(ClampMin="0"))
+	float NavLeastWeightKg = 15.f;
+
+	// Too large and heavy, as it lies now, to be stepped over or pushed aside (or set to count always or never).
+	bool StandsInTheWay() const;
+
+	// Cuts the walkable ground round this thing or gives it back; not at rest while it moves, is dragged or is carried.
+	void UpdateNavObstacle(bool bAtRest);
+
+	// The things at rest that people have to walk round now (of every world; the walker takes those of its own).
+	static const TArray<TWeakObjectPtr<AAedirItemActor>>& GetInTheWay();
+
+	// Whether a body of the given radius walking from one spot on the ground to another runs into this thing. One who already
+	// stands against it may still walk away from it.
+	bool BlocksWalk(const FVector& FeetFrom, const FVector& FeetTo, float BodyRadiusCm) const;
+
+	UFUNCTION()
+	void HandleMeshSleep(UPrimitiveComponent* SleepingComponent, FName BoneName);
+
+	UFUNCTION()
+	void HandleMeshWake(UPrimitiveComponent* WakingComponent, FName BoneName);
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Item")
 	FText ItemName;

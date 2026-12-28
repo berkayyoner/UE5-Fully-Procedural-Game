@@ -213,6 +213,17 @@ void AAedirPlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
+namespace
+{
+	// Hair grows on the face it was bound to, and on the trial bodies' copies of that face, which have the same triangles and
+	// the same head (aedir.BodyTrial).
+	bool GrowsOnFace(const UGroomBindingAsset* Binding, const USkeletalMesh* FaceMesh)
+	{
+		return Binding && FaceMesh && (Binding->GetTargetSkeletalMesh() == FaceMesh
+			|| (Binding->GetTargetSkeletalMesh() && FaceMesh->GetPathName().StartsWith(TEXT("/Game/Aedir/Characters/BodyTrial/"))));
+	}
+}
+
 void AAedirPlayerCharacter::BeginPlay()
 {
 	Super::BeginPlay();
@@ -222,7 +233,7 @@ void AAedirPlayerCharacter::BeginPlay()
 	UGroomAsset* Groom = Cast<UGroomAsset>(HairGroom.TryLoad());
 	UGroomBindingAsset* Binding = Cast<UGroomBindingAsset>(HairBinding.TryLoad());
 	const USkeletalMeshComponent* Head = Face && Face->GetSkeletalMeshAsset() ? Face.Get() : nullptr;
-	if (Hair && Groom && Binding && Head && Binding->GetTargetSkeletalMesh() == Head->GetSkeletalMeshAsset())
+	if (Hair && Groom && Binding && Head && GrowsOnFace(Binding, Head->GetSkeletalMeshAsset()))
 	{
 		// It swings under the physics set on the groom itself, carried onto the component's own settings: only with those
 		// may the free camera let go of its simulation (SetEnableSimulation is ignored otherwise, and the strands, stepped by
@@ -277,7 +288,7 @@ void AAedirPlayerCharacter::BeginPlay()
 		{
 			UGroomAsset* FaceGroomAsset = Cast<UGroomAsset>(Entry.Groom.TryLoad());
 			UGroomBindingAsset* FaceBinding = Cast<UGroomBindingAsset>(Entry.Binding.TryLoad());
-			if (!FaceGroomAsset || !FaceBinding || FaceBinding->GetTargetSkeletalMesh() != Face->GetSkeletalMeshAsset())
+			if (!FaceGroomAsset || !FaceBinding || !GrowsOnFace(FaceBinding, Face->GetSkeletalMeshAsset()))
 			{
 				UE_LOG(LogAedir, Warning, TEXT("[Hair] %s leaves %s off: groom %d, binding %d"), *GetName(), *Entry.Groom.GetAssetName(), FaceGroomAsset ? 1 : 0, FaceBinding ? 1 : 0);
 				continue;
@@ -3185,11 +3196,11 @@ void AAedirPlayerCharacter::HairProbe()
 	}
 }
 
-void AAedirPlayerCharacter::FaceHairTry(float WidthScale, int32 ForcedLOD)
+void AAedirPlayerCharacter::FaceHairTry(float WidthScale, int32 ForcedLOD, const FString& OnlyNamed)
 {
 	for (UGroomComponent* Part : FaceGroomParts)
 	{
-		if (!Part || !Part->GroomAsset || Part->GroomAsset->GetHairGroupsRendering().IsEmpty())
+		if (!Part || !Part->GroomAsset || Part->GroomAsset->GetHairGroupsRendering().IsEmpty() || (!OnlyNamed.IsEmpty() && !Part->GroomAsset->GetName().Contains(OnlyNamed)))
 		{
 			continue;
 		}

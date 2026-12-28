@@ -8,6 +8,7 @@
 #include "EngineUtils.h"
 #include "Engine/World.h"
 #include "Fists/AedirFistArms.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
 #include "Items/AedirInteractionComponent.h"
@@ -15,6 +16,13 @@
 #include "Npc/AedirNpc.h"
 #include "Physics/AedirBalanceComponent.h"
 #include "Player/AedirPlayerCharacter.h"
+#include "Wounds/AedirWoundComponent.h"
+
+namespace
+{
+	TAutoConsoleVariable<int32> CVarAedirSurrenderKneel(TEXT("aedir.SurrenderKneel"), 0, TEXT("Given up and standing still, a body goes down on its knees (1), or stays crouched (0)."));
+	TAutoConsoleVariable<int32> CVarAedirSurrenderKneelLog(TEXT("aedir.SurrenderKneelLog"), 0, TEXT("Logs ten times a second how high the hips, knees and ankles of a kneeling body are over the ground (1)."));
+}
 
 UAedirGestureComponent::UAedirGestureComponent()
 {
@@ -208,6 +216,7 @@ void UAedirGestureComponent::StruckWhileGivenUp(const AAedirCreature* Attacker)
 {
 	// A blow already on its way as the hands went up is not one struck at a body that had given up.
 	const UWorld* World = GetWorld();
+	KneelStruckUntil = World ? World->GetTimeSeconds() + SurrenderKneelStruckSeconds : KneelStruckUntil;
 	if (HasGivenUp() && World && World->GetTimeSeconds() - GaveUpAt >= SurrenderStrikeGraceSeconds && GetAggression() > SurrenderRefightAggression && Cast<AAedirNpc>(GetOwner()))
 	{
 		bNeverAgain = true;
@@ -432,6 +441,75 @@ void UAedirGestureComponent::UpdateCrouch(float DeltaTime)
 	}
 }
 
+float UAedirGestureComponent::GetKneelLegShare(int32 Leg) const
+{
+	// The right leg goes first; the left takes the weight until that knee is nearly down.
+	const float From = FMath::Clamp(SurrenderKneelSecondLegFrom, 0.f, 0.9f);
+	return FMath::Clamp((KneelShare - (Leg == 0 ? From : 0.f)) / (1.f - From), 0.f, 1.f);
+}
+
+void UAedirGestureComponent::UpdateKneel(float DeltaTime)
+{
+	const AAedirCreature* Creature = GetCreature();
+	const UCharacterMovementComponent* Movement = Creature ? Creature->GetCharacterMovement() : nullptr;
+	const UAedirBalanceComponent* Balance = Creature ? Creature->Balance.Get() : nullptr;
+	if (!Movement || (Balance && (Balance->IsRagdoll() || Balance->IsGettingUp() || Balance->IsSettling())))
+	{
+		// Off its legs there is nothing to kneel with: up again, it stands steadily before it goes down on its knees anew.
+		KneelShare = 0.f;
+		bKneelWanted = false;
+		StillSeconds = 0.f;
+		return;
+	}
+	const bool bStill = Movement->IsMovingOnGround() && Movement->GetCurrentAcceleration().IsNearlyZero() && Creature->GetVelocity().Size2D() <= SurrenderKneelStillSpeed;
+	StillSeconds = bStill ? StillSeconds + DeltaTime : 0.f;
+	// Once down, a shove that only slides it does not make it get up: moving on its own does.
+	const bool bMayStay = bKneelWanted && Movement->IsMovingOnGround() && Movement->GetCurrentAcceleration().IsNearlyZero();
+	const bool bStruck = GetWorld() && GetWorld()->GetTimeSeconds() < KneelStruckUntil;
+	const bool bWant = CVarAedirSurrenderKneel.GetValueOnGameThread() != 0 && !bStruck && bSurrender && !bFleeing && Creature->bIsCrouched && SurrenderShare >= 1.f
+		&& (bMayStay || (SteadySeconds >= SurrenderCrouchSteadySeconds && StillSeconds >= SurrenderKneelAfterSeconds));
+	if (KneelShare <= 0.f)
+	{
+		// Settled before it goes down and kept until it is up again, so the leg does not change its place on the way.
+		const bool bLeft = Creature->Wounds && Creature->Wounds->IsLimbBroken(EAedirLimb::LeftLeg);
+		const bool bRight = Creature->Wounds && Creature->Wounds->IsLimbBroken(EAedirLimb::RightLeg);
+		StretchedLeg = bLeft == bRight ? INDEX_NONE : bLeft ? 0 : 1;
+	}
+	if (bWant != bKneelWanted)
+	{
+		bKneelWanted = bWant;
+		UE_LOG(LogAedir, Log, TEXT("[Gesture] %s %s"), *GetNameSafe(GetOwner()), bWant ? TEXT("goes down on its knees") : TEXT("comes up off its knees"));
+	}
+	KneelShare = FMath::FInterpConstantTo(KneelShare, bWant ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(bWant ? SurrenderKneelDownSeconds : SurrenderKneelUpSeconds, 0.05f));
+	if (CVarAedirSurrenderKneelLog.GetValueOnGameThread() != 0 && KneelShare > 0.f)
+	{
+		LogKneel();
+	}
+}
+
+void UAedirGestureComponent::LogKneel()
+{
+	const AAedirCreature* Creature = GetCreature();
+	const UWorld* World = GetWorld();
+	const USkeletalMeshComponent* Body = Creature ? Creature->GetMesh() : nullptr;
+	if (!Body || !World || World->GetTimeSeconds() < NextKneelLog)
+	{
+		return;
+	}
+	NextKneelLog = World->GetTimeSeconds() + 0.1;
+	const FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirKneelLog), false, Creature);
+	const auto Over = [&](const TCHAR* Bone)
+	{
+		const FVector Place = Body->GetBoneLocation(Bone);
+		FHitResult Hit;
+		return World->LineTraceSingleByChannel(Hit, Place + FVector::UpVector * 40.0, Place - FVector::UpVector * 200.0, ECC_Visibility, Params) ? static_cast<float>(Place.Z - Hit.ImpactPoint.Z) : -999.f;
+	};
+	const FVector Trunk = (Body->GetBoneLocation(TEXT("neck_01")) - Body->GetBoneLocation(TEXT("pelvis"))).GetSafeNormal();
+	UE_LOG(LogAedir, Log, TEXT("[Kneel] %s t %.2f share %.2f: over the ground hips %.1f, knees %.1f %.1f, ankles %.1f %.1f cm, trunk %.0f deg off upright, balance %.2f, hold %.2f, speed %.0f"), *Creature->GetName(), World->GetTimeSeconds(), KneelShare,
+		Over(TEXT("pelvis")), Over(TEXT("calf_l")), Over(TEXT("calf_r")), Over(TEXT("foot_l")), Over(TEXT("foot_r")), FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Trunk.Z, -1.0, 1.0))),
+		Creature->Balance ? Creature->Balance->GetBalance() : 1.f, Creature->Balance ? Creature->Balance->GetStandHold() : 1.f, Creature->GetVelocity().Size2D());
+}
+
 void UAedirGestureComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
@@ -445,6 +523,8 @@ void UAedirGestureComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		bPointing = false;
 		bPointHeld = false;
 		SurrenderShare = 0.f;
+		KneelShare = 0.f;
+		bKneelWanted = false;
 		if (Creature->IsPlayerControlled())
 		{
 			bSurrender = false;
@@ -453,6 +533,7 @@ void UAedirGestureComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		return;
 	}
 	UpdateCrouch(DeltaTime);
+	UpdateKneel(DeltaTime);
 	UpdatePointHeld();
 	const float Before = SurrenderShare;
 	// Running off the hands come down.

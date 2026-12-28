@@ -19,6 +19,9 @@ mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_SURFACE)
 mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
 mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
 mat.set_editor_property("two_sided", True)
+# Before the depth of field, so hair (put into the picture after this pass) is laid over the far mist. In the later pass the
+# mist would be laid over the hair, as thick as what stands behind it, since hair is not in the depth this reads.
+mat.set_editor_property("translucency_pass", unreal.MaterialTranslucencyPass.MTP_BEFORE_DOF)
 
 def node(kind, x, y, **props):
     e = lib.create_material_expression(mat, kind, x, y)

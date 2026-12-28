@@ -117,6 +117,31 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="0.0", Units="cm"))
 	float ThatchRaggedCm = 9.f;
 
+	// The loose straws at the thatch's cut ends: how many to a metre of edge, how wide and how long they stand out (cm); this
+	// share of them hangs down, the longest so far.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="0", ClampMax="600"))
+	int32 ThatchStrawsPerMetre = 170;
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="0.1", Units="cm"))
+	float ThatchStrawWideCm = 0.8f;
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(Units="cm"))
+	FVector2D ThatchStrawLongMinMaxCm = FVector2D(4.0, 14.0);
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="0.0", ClampMax="1.0"))
+	float ThatchHangingShare = 0.1f;
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="0.0", Units="cm"))
+	float ThatchHangingMostCm = 30.f;
+
+	// How far the cut end of the thatch swells out between its upper and its lower edge (cm).
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="0.0", Units="cm"))
+	float ThatchEndSwellCm = 5.f;
+
+	// How steep the slopes are that carry a body over a doorstep and a door sill (degrees); under what counts as walkable.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="10.0", ClampMax="44.0", Units="deg"))
+	float StepSlopeDegrees = 38.f;
+
 	// The rafters under the thatch, and the crossed sticks that pin its ridge: how far apart and how thick (cm).
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="30.0", Units="cm"))
 	float RafterSpacingCm = 85.f;
@@ -175,10 +200,21 @@ public:
 	float SmokeHeightCm = 800.f;
 
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="10.0", Units="cm"))
-	float SmokeWidthCm = 480.f;
+	float SmokeWidthCm = 620.f;
 
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="0.0", ClampMax="4.0"))
 	float SmokeThickness = 1.1f;
+
+	// The smoke leans with the wind: by this share of its height in the wildest wind, by two thirds of that in a wind of so many
+	// cm a second, coming round to a change of the wind in about so many seconds.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="0.0", ClampMax="2.0"))
+	float SmokeLeanMost = 0.9f;
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="1.0"))
+	float SmokeLeanWindCm = 450.f;
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses", meta=(ClampMin="0.0", Units="s"))
+	float SmokeLeanSeconds = 3.f;
 
 	// Half the width of the road out of the village, of the lane from the pen and of the paths to the doors (m).
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(Units="m"))
@@ -214,10 +250,67 @@ public:
 
 	// The crop standing on the ploughed strip: how much of its length is sown, and how far apart the plants stand in a row (cm).
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="0.0", ClampMax="1.0"))
-	float FieldSownShare = 0.6f;
+	float FieldSownShare = 0.85f;
 
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="10.0", Units="cm"))
-	float FieldPlantCm = 42.f;
+	float FieldPlantCm = 24.f;
+
+	// How tall the young corn stands (cm).
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(Units="cm"))
+	FVector2D CropHeightMinMaxCm = FVector2D(26.0, 44.0);
+
+	// How high the ridges between the furrows stand (cm), in the field and on the garden beds.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="0.0", Units="cm"))
+	float RidgeHeightCm = 15.f;
+
+	// How far the worn ground runs out into the grass (cm): broken and patchy, never a ruled edge.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="10.0", Units="cm"))
+	float WornEdgeCm = 230.f;
+
+	// The two wheel ruts of the lane and the road: how far apart (cm), and how much grass stands between them (0 to 1).
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="0.0", Units="cm"))
+	float RutGaugeCm = 130.f;
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="0.0", ClampMax="1.0"))
+	float GrassBetweenRuts = 0.6f;
+
+	// The meadow's own colours seen from afar and the worn border of ways and yards: 0 the plain ground, 1 all of what stands below.
+	// The console command aedir.GroundLook sets it while playing.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="0.0", ClampMax="1.0"))
+	float GroundLook = 0.f;
+
+	// How much dry and lush stretches change the meadow's colour, and how much light and dark of tufts it has beyond the real grass.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="0.0", ClampMax="1.0"))
+	float MeadowVariation = 0.85f;
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="0.0", ClampMax="1.0"))
+	float MeadowTufts = 0.7f;
+
+	// How far from the worn ground the grass thins and yellows (cm).
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="0.0", Units="cm"))
+	float WornBorderCm = 130.f;
+
+	// The dry and the lush grass (linear; a brightness of 0.42 leaves the ground as light as it is).
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground")
+	FLinearColor MeadowDry = FLinearColor(0.58f, 0.48f, 0.20f);
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground")
+	FLinearColor MeadowDeep = FLinearColor(0.22f, 0.36f, 0.10f);
+
+	// Tufts of rank grass where no foot or scythe comes: at the walls, along the fences, on the edges of the ways. How far apart
+	// (cm), how high (cm), and how many of the places keep one (0 to 1).
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="10.0", Units="cm"))
+	float TuftSpacingCm = 26.f;
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(Units="cm"))
+	FVector2D TuftHeightMinMaxCm = FVector2D(14.0, 42.0);
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Ground", meta=(ClampMin="0.0", ClampMax="1.0"))
+	float TuftShare = 0.7f;
+
+	// What stands about in the yards: washing, chopping block, troughs, tools.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Village|Houses")
+	bool bYardThings = true;
 
 	// ---- Round the village: rock outcrops on the hills that ring it, boulders on the rough ground nearer, a wood's edge.
 

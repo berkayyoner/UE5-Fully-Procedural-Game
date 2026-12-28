@@ -38,7 +38,6 @@ CSV_DEFINE_CATEGORY(AedirRain, true);
 namespace
 {
 	TAutoConsoleVariable<int32> CVarAedirRainMarksDump(TEXT("aedir.RainMarksDump"), 0, TEXT("Write the drawn marks of the first drops of rain to Saved/RainMarks.png as they are wiped (1)."));
-	TAutoConsoleVariable<int32> CVarAedirRainOldOnset(TEXT("aedir.RainOldOnset"), 0, TEXT("Measuring only."));
 	TAutoConsoleVariable<int32> CVarAedirRainFar(TEXT("aedir.RainFar"), 1, TEXT("Draw the far rain, the sheets of streaks and mist past the near drops (1), or not (0)."));
 	TAutoConsoleVariable<int32> CVarAedirRainFarLog(TEXT("aedir.RainFarLog"), 0, TEXT("Log the far rain's strength, mist, lean and roof fade twice a second (1)."));
 	TAutoConsoleVariable<int32> CVarAedirRainRoofTest(TEXT("aedir.RainRoofTest"), 0, TEXT("Dev: put a roof slab 4 m over the player (1), take it away (0), to see the rain stop under it."));
@@ -61,6 +60,9 @@ namespace
 	constexpr float PrecipRoofSeconds = 0.5f;
 	constexpr float PrecipRoofLookCm = 3000.f;
 	constexpr float PrecipPlaneCm = 100.f;
+	// How near the eye (cm) a falling drop or flake is thinned away to nothing, and from where on it has its full width: right
+	// in front of the eye it would stand across the picture as a broad pale bar.
+	const FVector2f PrecipLensFadeCmMinMax(20.f, 90.f);
 	const FVector2f PrecipRainSize(30.f, 0.45f);
 	const FVector2f PrecipSnowSize(2.6f, 2.6f);
 	const FLinearColor PrecipRainColor(0.55f, 0.6f, 0.68f);
@@ -230,13 +232,9 @@ void UAedirPrecipitationSubsystem::StepDroplets(float DeltaTime, const FVector& 
 		const float Length = PrecipDropletSizeCm * (1.f + FMath::Min(static_cast<float>(Velocity.Size()) / 300.f, 1.5f));
 		Droplets.Transforms[Index] = FTransform(FRotationMatrix::MakeFromXZ(Along.IsNearlyZero() ? FVector::UpVector : Along, ToEye).ToQuat(), Where, FVector(Length / PrecipPlaneCm, PrecipDropletSizeCm / PrecipPlaneCm, 1.f));
 	}
-	if (const bool bShow = CVarAedirRainOldOnset.GetValueOnGameThread() == 0 || bAny; DropletMesh->IsVisible() != bShow)
-	{
-		DropletMesh->SetVisibility(bShow);
-	}
 	if (bAny || Droplets.Active > 0)
 	{
-		DropletMesh->BatchUpdateInstancesTransforms(0, Droplets.Transforms, true, CVarAedirRainOldOnset.GetValueOnGameThread() != 0, true);
+		DropletMesh->BatchUpdateInstancesTransforms(0, Droplets.Transforms, true, false, true);
 		DropletMaterial->SetScalarParameterValue(TEXT("Strength"), PrecipDropletStrength);
 	}
 	Droplets.Active = bAny ? 1 : 0;
@@ -249,14 +247,10 @@ void UAedirPrecipitationSubsystem::Spawn(FFall& Fall, int32 Index, const FVector
 	Fall.Velocities[Index] = Wind + FVector(Random.FRandRange(-Sideways, Sideways), Random.FRandRange(-Sideways, Sideways), -FallSpeed * Random.FRandRange(0.85f, 1.15f));
 }
 
-void UAedirPrecipitationSubsystem::Step(FFall& Fall, UInstancedStaticMeshComponent* Mesh, UMaterialInstanceDynamic* Material, float Wanted, float DeltaTime, const FVector& Eye, const FVector& Wind, float FallSpeed, float Sideways, const FVector2f& Size, bool bAlongFall)
+void UAedirPrecipitationSubsystem::Step(FFall& Fall, UInstancedStaticMeshComponent* Mesh, UMaterialInstanceDynamic* Material, float Wanted, float DeltaTime, float ViewSeconds, const FVector& Eye, const FVector& Wind, float FallSpeed, float Sideways, const FVector2f& Size, bool bAlongFall)
 {
-	Fall.Fade = FMath::FInterpConstantTo(Fall.Fade, bUnderRoof ? 0.f : Wanted, DeltaTime, PrecipFadeSpeed);
+	Fall.Fade = FMath::FInterpConstantTo(Fall.Fade, bUnderRoof ? 0.f : Wanted, ViewSeconds, PrecipFadeSpeed);
 	const int32 Count = FMath::RoundToInt(Fall.Positions.Num() * FMath::Clamp(Fall.Fade, 0.f, 1.f));
-	if (const bool bShow = CVarAedirRainOldOnset.GetValueOnGameThread() == 0 || Count > 0; Mesh->IsVisible() != bShow)
-	{
-		Mesh->SetVisibility(bShow);
-	}
 	if (Count == 0 && Fall.Active == 0)
 	{
 		return;
@@ -305,13 +299,36 @@ void UAedirPrecipitationSubsystem::Step(FFall& Fall, UInstancedStaticMeshCompone
 				Where.Z += PrecipTopCm + PrecipBottomCm;
 			}
 		}
+		const float Lens = FMath::SmoothStep(PrecipLensFadeCmMinMax.X, PrecipLensFadeCmMinMax.Y, static_cast<float>(FVector::Dist(Eye, Where)));
 		const FVector ToEye = (Eye - Where).GetSafeNormal();
 		const FVector Along = bAlongFall ? Fall.Velocities[Index].GetSafeNormal() : FVector::UpVector;
-		Fall.Transforms[Index] = FTransform(FRotationMatrix::MakeFromXZ(Along, ToEye).ToQuat(), Where, FVector(Size.X / PrecipPlaneCm, Size.Y / PrecipPlaneCm, 1.f));
+		Fall.Transforms[Index] = FTransform(FRotationMatrix::MakeFromXZ(Along, ToEye).ToQuat(), Where, FVector(Size.X / PrecipPlaneCm, Size.Y * Lens / PrecipPlaneCm, 1.f));
 	}
 	if (Touched > 0)
 	{
-		Mesh->BatchUpdateInstancesTransforms(0, TArrayView<const FTransform>(Fall.Transforms.GetData(), Touched), true, CVarAedirRainOldOnset.GetValueOnGameThread() != 0, true);
+		Mesh->BatchUpdateInstancesTransforms(0, TArrayView<const FTransform>(Fall.Transforms.GetData(), Touched), true, false, true);
+	}
+}
+
+void UAedirPrecipitationSubsystem::BringSplashes(const FVector& Eye)
+{
+	if (bUnderRoof)
+	{
+		return;
+	}
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AedirPrecipSplash), false);
+	for (int32 Index = 0; Index < SplashPlaces.Num(); ++Index)
+	{
+		if (SplashAges[Index] >= PrecipSplashLife || FVector::DistSquared2D(SplashPlaces[Index], Eye) <= FMath::Square(PrecipSplashRadiusCm))
+		{
+			continue;
+		}
+		const FVector Spot = Eye + FRotator(0.f, Random.FRandRange(0.f, 360.f), 0.f).Vector() * (PrecipSplashRadiusCm * FMath::Square(Random.FRand()));
+		FHitResult Hit;
+		if (GetWorld()->LineTraceSingleByChannel(Hit, Spot + FVector(0.f, 0.f, 400.f), Spot - FVector(0.f, 0.f, 900.f), ECC_Visibility, Params))
+		{
+			SplashPlaces[Index] = Hit.ImpactPoint + FVector(0.f, 0.f, 0.5f);
+		}
 	}
 }
 
@@ -320,10 +337,6 @@ void UAedirPrecipitationSubsystem::StepSplashes(float DeltaTime, const FVector& 
 	UWorld* World = GetWorld();
 	const float Share = bUnderRoof ? 0.f : FMath::Clamp(Rain.Fade, 0.f, 1.f);
 	const bool bAny = Share > 0.f || SplashAges.ContainsByPredicate([](float Age) { return Age < PrecipSplashLife; });
-	if (const bool bShow = CVarAedirRainOldOnset.GetValueOnGameThread() == 0 || bAny; SplashMesh->IsVisible() != bShow)
-	{
-		SplashMesh->SetVisibility(bShow);
-	}
 	if (!bAny)
 	{
 		// The last splashes gone: their crowns are put away at no size once.
@@ -333,7 +346,7 @@ void UAedirPrecipitationSubsystem::StepSplashes(float DeltaTime, const FVector& 
 			{
 				Splash.SetScale3D(FVector(0.f));
 			}
-			SplashMesh->BatchUpdateInstancesTransforms(0, SplashTransforms, true, CVarAedirRainOldOnset.GetValueOnGameThread() != 0, true);
+			SplashMesh->BatchUpdateInstancesTransforms(0, SplashTransforms, true, false, true);
 			bSplashesCleared = true;
 		}
 		return;
@@ -390,7 +403,7 @@ void UAedirPrecipitationSubsystem::StepSplashes(float DeltaTime, const FVector& 
 		const FVector ToEye = (Eye - Where).GetSafeNormal2D();
 		SplashTransforms[Index] = FTransform(FRotationMatrix::MakeFromXZ(FVector::UpVector, ToEye.IsNearlyZero() ? FVector::ForwardVector : ToEye).ToQuat(), Where, FVector(FMath::Max(Height, 0.01f), Width, 1.f));
 	}
-	SplashMesh->BatchUpdateInstancesTransforms(0, SplashTransforms, true, CVarAedirRainOldOnset.GetValueOnGameThread() != 0, true);
+	SplashMesh->BatchUpdateInstancesTransforms(0, SplashTransforms, true, false, true);
 	SplashMaterial->SetScalarParameterValue(TEXT("Strength"), PrecipSplashStrength);
 }
 
@@ -528,7 +541,7 @@ void UAedirPrecipitationSubsystem::StepMarks(const FVector& Eye, float Wetness, 
 		WaitingMarks.Append(NewMarks);
 	}
 	MarkDrawTimer += DeltaTime;
-	if (!WaitingMarks.IsEmpty() && (MarkDrawTimer >= PrecipMarkDrawSeconds || CVarAedirRainOldOnset.GetValueOnGameThread() != 0))
+	if (!WaitingMarks.IsEmpty() && MarkDrawTimer >= PrecipMarkDrawSeconds)
 	{
 		MarkDrawTimer = 0.f;
 		CSV_SCOPED_TIMING_STAT(AedirRain, MarkDraw);
@@ -561,24 +574,13 @@ void UAedirPrecipitationSubsystem::StepMarks(const FVector& Eye, float Wetness, 
 				Tri.V2_Color = FLinearColor::White;
 			}
 		}
-		const TArray<FVector2D> Old = WaitingMarks;
 		MarksLaid += WaitingMarks.Num();
 		WaitingMarks.Reset();
 		UCanvas* Canvas = nullptr;
 		FVector2D Size;
 		FDrawToRenderTargetContext Context;
 		UKismetRenderingLibrary::BeginDrawCanvasToRenderTarget(this, MarkTarget, Canvas, Size, Context);
-		if (Canvas && CVarAedirRainOldOnset.GetValueOnGameThread() != 0)
-		{
-			for (const FVector2D& Landed : Old)
-			{
-				const double Wide = FMath::Lerp(Settings->RainMarkMinCm, FMath::Max(Settings->RainMarkMinCm, Settings->RainMarkMaxCm), FMath::Square(Random.FRand())) * PixelsPerCm;
-				const FVector2D At(FMath::Wrap(Landed.X, 0.0, static_cast<double>(PrecipMarkTileCm)) * PixelsPerCm, FMath::Wrap(Landed.Y, 0.0, static_cast<double>(PrecipMarkTileCm)) * PixelsPerCm);
-				const int32 Shape = Random.RandRange(0, PrecipMarkShapeSide * PrecipMarkShapeSide - 1);
-				Canvas->K2_DrawTexture(MarkShapes, At - FVector2D(Wide * 0.5), FVector2D(Wide), FVector2D(static_cast<double>(Shape % PrecipMarkShapeSide) * ShapeUv, static_cast<double>(Shape / PrecipMarkShapeSide) * ShapeUv), FVector2D(ShapeUv), FLinearColor::White, BLEND_Translucent);
-			}
-		}
-		else if (Canvas && Canvas->Canvas)
+		if (Canvas && Canvas->Canvas)
 		{
 			Canvas->Canvas->DrawItem(Marks);
 		}
@@ -643,7 +645,7 @@ void UAedirPrecipitationSubsystem::EnsureFar()
 	FarMadeTime = GetWorld()->GetTimeSeconds();
 }
 
-void UAedirPrecipitationSubsystem::StepFar(float DeltaTime, const FVector& Eye, float WantedRain, const FVector& Wind)
+void UAedirPrecipitationSubsystem::StepFar(float DeltaTime, float ViewSeconds, const FVector& Eye, float WantedRain, const FVector& Wind)
 {
 	UWorld* World = GetWorld();
 	// The roof slab for looking at the rain under a roof, put over the player where it stands now.
@@ -679,7 +681,7 @@ void UAedirPrecipitationSubsystem::StepFar(float DeltaTime, const FVector& Eye, 
 	// roof it goes as fast as they do.
 	const bool bOn = CVarAedirRainFar.GetValueOnGameThread() != 0;
 	FarRain = FMath::FInterpConstantTo(FarRain, bOn ? WantedRain : 0.f, DeltaTime, FarFadePerSecond);
-	FarOpen = FMath::FInterpConstantTo(FarOpen, bUnderRoof ? 0.f : 1.f, DeltaTime, FarRoofFadePerSecond);
+	FarOpen = FMath::FInterpConstantTo(FarOpen, bUnderRoof ? 0.f : 1.f, ViewSeconds, FarRoofFadePerSecond);
 	const float Shown = FarRain * FarOpen;
 	const float Streak = FarStreakStrength * FMath::SmoothStep(static_cast<float>(FarStreakRainMinMax.X), static_cast<float>(FMath::Max(FarStreakRainMinMax.Y, FarStreakRainMinMax.X + 0.01)), FarRain) * FarOpen;
 	const float Mist = FarMistStrength * Shown;
@@ -694,10 +696,6 @@ void UAedirPrecipitationSubsystem::StepFar(float DeltaTime, const FVector& Eye, 
 		FarLogTime = World->GetTimeSeconds();
 		UE_LOG(LogAedir, Display, TEXT("[RainFar] t %.2f dt %.4f rain %.3f far %.3f open %.3f streak %.3f mist %.3f lean %.3f %.3f roof %d shown %d"),
 			FarLogTime, DeltaTime, WantedRain, FarRain, FarOpen, Streak, Mist, static_cast<float>(FarLean.X), static_cast<float>(FarLean.Y), bUnderRoof ? 1 : 0, bVisible ? 1 : 0);
-	}
-	if (const bool bShow = CVarAedirRainOldOnset.GetValueOnGameThread() == 0 || bVisible; FarMesh->IsVisible() != bShow)
-	{
-		FarMesh->SetVisibility(bShow);
 	}
 	if (!bVisible)
 	{
@@ -773,7 +771,15 @@ void UAedirPrecipitationSubsystem::Tick(float DeltaTime)
 	}
 
 	const FVector Eye = Viewer->PlayerCameraManager->GetCameraLocation();
-	RoofTimer -= DeltaTime;
+	// In a stopped world the drops hang where they are, but the view may still move: they stay round it, turned to it, and
+	// come and go with a roof over it by real time.
+	const float ViewSeconds = DeltaTime;
+	if (World->IsPaused())
+	{
+		DeltaTime = 0.f;
+		BringSplashes(Eye);
+	}
+	RoofTimer -= ViewSeconds;
 	if (RoofTimer <= 0.f)
 	{
 		RoofTimer = PrecipRoofSeconds;
@@ -786,12 +792,12 @@ void UAedirPrecipitationSubsystem::Tick(float DeltaTime)
 	CSV_CUSTOM_STAT(AedirRain, Wetness, Manager->GetGroundWetness(), ECsvCustomStatOp::Set);
 	CSV_CUSTOM_STAT(AedirRain, Drops, Rain.Active, ECsvCustomStatOp::Set);
 	const FVector Wind = FRotator(0.f, AAedirWeatherManager::WeatherWindYawDegrees, 0.f).Vector() * (Manager->GetWindShare() * PrecipWindCmPerShare);
-	Step(Rain, RainMesh, RainMaterial, WantedRain, DeltaTime, Eye, Wind, PrecipRainSpeed, PrecipRainSideways, PrecipRainSize, true);
-	Step(Snow, SnowMesh, SnowMaterial, WantedSnow, DeltaTime, Eye, Wind * 0.6f, PrecipSnowSpeed, PrecipSnowSideways, PrecipSnowSize, false);
+	Step(Rain, RainMesh, RainMaterial, WantedRain, DeltaTime, ViewSeconds, Eye, Wind, PrecipRainSpeed, PrecipRainSideways, PrecipRainSize, true);
+	Step(Snow, SnowMesh, SnowMaterial, WantedSnow, DeltaTime, ViewSeconds, Eye, Wind * 0.6f, PrecipSnowSpeed, PrecipSnowSideways, PrecipSnowSize, false);
 	StepSplashes(DeltaTime, Eye);
 	StepDroplets(DeltaTime, Eye);
 	StepMarks(Eye, Manager->GetGroundWetness(), WantedRain > 0.f, DeltaTime);
-	StepFar(DeltaTime, Eye, WantedRain, Wind);
+	StepFar(DeltaTime, ViewSeconds, Eye, WantedRain, Wind);
 	RainMaterial->SetScalarParameterValue(TEXT("Strength"), PrecipRainStrength);
 	SnowMaterial->SetScalarParameterValue(TEXT("Strength"), PrecipSnowStrength);
 }

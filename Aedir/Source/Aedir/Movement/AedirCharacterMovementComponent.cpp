@@ -4,6 +4,7 @@
 #include "Combat/AedirDustPuff.h"
 #include "Combat/AedirCombatComponent.h"
 #include "Creature/AedirCreature.h"
+#include "Creature/AedirGestureComponent.h"
 #include "Creature/AedirStatsComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "GameFramework/Character.h"
@@ -343,6 +344,11 @@ float UAedirCharacterMovementComponent::GetMaxSpeed() const
 	{
 		return Super::GetMaxSpeed();
 	}
+	// On its knees, a body that has given up first comes up to its crouch, then walks.
+	if (const AAedirCreature* Kneeler = Cast<AAedirCreature>(GetCharacterOwner()); Kneeler && Kneeler->Gesture && Kneeler->Gesture->GetKneelShare() > 0.f)
+	{
+		return 0.f;
+	}
 
 	float Speed = WalkSpeed;
 
@@ -659,6 +665,56 @@ bool UAedirCharacterMovementComponent::IsWalkable(const FHitResult& Hit) const
 	const FVector From(Over.X, Over.Y, Feet + LowThingCm * 3.0);
 	return !World->LineTraceSingleByChannel(Top, From, FVector(Over.X, Over.Y, Feet - LowThingCm), ECC_Visibility, Params)
 		|| (!Top.bStartPenetrating && Top.ImpactPoint.Z - Feet <= LowThingCm);
+}
+
+bool UAedirCharacterMovementComponent::IsLowThing(const FHitResult& Hit) const
+{
+	const UWorld* World = GetWorld();
+	const double Feet = GetActorFeetLocation().Z;
+	const FVector In = -FVector(Hit.ImpactNormal.X, Hit.ImpactNormal.Y, 0.0).GetSafeNormal();
+	if (LowThingCm <= 0.f || !World || !UpdatedComponent || In.IsNearlyZero() || !IsMovingOnGround() || Hit.ImpactPoint.Z - Feet > LowThingCm)
+	{
+		return false;
+	}
+	// Looked at from the body just over that height, at the thigh and at the chest: nothing stands there past the place met.
+	const FVector Middle = UpdatedComponent->GetComponentLocation();
+	const double Far = FMath::Max(FVector::DotProduct(Hit.ImpactPoint - Middle, In), 0.0) + LowThingLookCm;
+	const FCollisionQueryParams Params(FName(TEXT("AedirLowThing")), false, GetOwner());
+	for (const double Over : { 4.0, 30.0, 80.0 })
+	{
+		const FVector From(Middle.X, Middle.Y, Feet + LowThingCm + Over);
+		FHitResult Wall;
+		if (World->LineTraceSingleByChannel(Wall, From, From + In * Far, ECC_Visibility, Params))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool UAedirCharacterMovementComponent::StepUp(const FVector& GravDir, const FVector& Delta, const FHitResult& Hit, FStepDownResult* OutStepDownResult)
+{
+	const bool bUp = Super::StepUp(GravDir, Delta, Hit, OutStepDownResult);
+	const UWorld* World = GetWorld();
+	if (bUp || !bLogStepRefused || !World || World->GetTimeSeconds() < NextStepRefusedLog)
+	{
+		return bUp;
+	}
+	NextStepRefusedLog = World->GetTimeSeconds() + 0.2;
+	const double Feet = GetActorFeetLocation().Z;
+	const FVector In = Delta.GetSafeNormal2D();
+	FString Tops;
+	const FCollisionQueryParams Params(FName(TEXT("AedirStepLog")), false, GetOwner());
+	for (const double Further : { 5.0, 20.0, 45.0 })
+	{
+		const FVector Over = Hit.ImpactPoint + In * Further;
+		FHitResult Top;
+		const bool bTop = World->LineTraceSingleByChannel(Top, FVector(Over.X, Over.Y, Feet + 180.0), FVector(Over.X, Over.Y, Feet - 60.0), ECC_Visibility, Params);
+		Tops += FString::Printf(TEXT(" %.0f cm in %.0f up slope %.0f;"), Further, bTop ? Top.ImpactPoint.Z - Feet : -999.0, bTop ? FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Top.ImpactNormal.Z, -1.0, 1.0))) : 0.0);
+	}
+	UE_LOG(LogAedir, Log, TEXT("[StepRefused] t %.2f %s: touched %.1f cm over the feet, slope %.0f deg, step at most %.0f cm, may be stepped on %d, walkable %d, moving %.1f cm;%s"), World->GetTimeSeconds(), *GetNameSafe(Hit.GetActor()), Hit.ImpactPoint.Z - Feet,
+		FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Hit.ImpactNormal.Z, -1.0, 1.0))), MaxStepHeight, CanStepUp(Hit) ? 1 : 0, IsWalkable(Hit) ? 1 : 0, Delta.Size(), *Tops);
+	return bUp;
 }
 
 void UAedirCharacterMovementComponent::HandleImpact(const FHitResult& Hit, float TimeSlice, const FVector& MoveDelta)

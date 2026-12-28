@@ -18,6 +18,7 @@
 namespace
 {
 	TAutoConsoleVariable<int32> CVarAedirHeldWeight(TEXT("aedir.HeldWeight"), 1, TEXT("Let the weight of a held weapon pull on the hand."));
+	TAutoConsoleVariable<int32> CVarAedirGripForceLog(TEXT("aedir.GripForceLog"), 0, TEXT("Logs every frame how hard the player's second hand is pulled onto the weapon and the most it may be."));
 	TAutoConsoleVariable<int32> CVarAedirGripSteady(TEXT("aedir.GripSteady"), 1, TEXT("The second hand's turn on a weapon follows the pose's at a steady pace and its own wrist yields to the grip (1), or follows the pose's every frame against a wrist as firm as the first's (0)."));
 	TAutoConsoleVariable<int32> CVarAedirGripHold(TEXT("aedir.GripHold"), 1, TEXT("The second hand on a weapon closes on it the carrying hand's way round and is held to it in its turn too (1), or turns about it with its own elbow and is held only in place (0)."));
 	TAutoConsoleVariable<int32> CVarAedirGripJoint(TEXT("aedir.GripJoint"), 1, TEXT("Hold the second hand on a weapon with a physical joint."));
@@ -116,14 +117,16 @@ void UAedirCombatComponent::UpdateHeldWeight(float DeltaTime)
 			Body->AddForceAtLocation(Force * (1.f - Share), Center, OtherBone);
 		}
 
-		// A grip that cannot take the twist for a moment lets the weapon go.
+		// A grip too weak or worn out for the weapon's weight lets it go after a moment. How hard the arm itself swings it is
+		// not asked: one's own swing never opens the hand.
 		const FVector Lever = Center - Body->GetBoneLocation(HandBone);
-		const float TwistNm = static_cast<float>(FVector::CrossProduct(Lever, Force).Size()) / 10000.f;
+		const FVector Hanging = FVector(0.f, 0.f, GravityZ) * (Item->Weight * Leverage);
+		const float TwistNm = static_cast<float>(FVector::CrossProduct(Lever, Hanging).Size()) / 10000.f;
 		const float HoldNm = (HeldGripBaseNm + Strength * HeldGripPerStrengthNm) * FMath::Lerp(HeldGripTiredShare, 1.f, StaminaShare) * (bShared ? HeldGripTwoHandShare : 1.f);
 		State.StrainSeconds = TwistNm > HoldNm ? State.StrainSeconds + DeltaTime : FMath::Max(State.StrainSeconds - HeldStrainDecay * DeltaTime, 0.f);
 		if (State.StrainSeconds >= HeldStrainSeconds && IsAuthoritative())
 		{
-			UE_LOG(LogAedir, Log, TEXT("%s could not hold %s: %.0f N m against a grip of %.0f"), *Creature->GetName(), *Item->GetName(), TwistNm, HoldNm);
+			UE_LOG(LogAedir, Log, TEXT("[Drop] %s cannot hold %s up any longer: its weight twists the hand with %.0f N m against a grip of %.0f"), *Creature->GetName(), *Item->GetName(), TwistNm, HoldNm);
 			State = FAedirHeldWeight();
 			Creature->Interaction->DropHeld(Hand);
 		}
@@ -269,7 +272,29 @@ void UAedirCombatComponent::UpdateGripJoint(float DeltaTime)
 	GripJoint->SetConstraintReferencePosition(EConstraintFrame::Frame1, PointInPrimary);
 	GripJoint->SetLinearPositionTarget(FVector::ZeroVector);
 	GripJoint->SetLinearVelocityTarget(FVector::ZeroVector);
-	GripJoint->SetLinearDriveParams(GripJointStiffness * Alpha, GripJointDamping * Alpha, 0.f);
+	// The joint's drives pull by how fast they move what they hold, so a force is turned into that by what the two hands weigh.
+	const UAedirBodyControlComponent* Force = Creature->FindComponentByClass<UAedirBodyControlComponent>();
+	const FBodyInstance* FirstBody = Body->GetBodyInstance(PrimaryBone);
+	const FBodyInstance* SecondBody = Body->GetBodyInstance(OtherBone);
+	float MostPull = 0.f;
+	float MostTurn = 0.f;
+	if (Force && FirstBody && SecondBody && (Force->IsArmForceCapped() || CVarAedirGripForceLog.GetValueOnGameThread() != 0))
+	{
+		const double Swinging = 1.0 - FMath::Max(Force->GetArmPressing(0), Force->GetArmPressing(1));
+		const double Share = Force->GetArmForceShare();
+		const double PullGive = UAedirBodyControlComponent::GetPullGive(FirstBody, SecondBody, PalmWorld, FirstBody->GetUnrealWorldTransform().GetRotation());
+		const double TurnGive = UAedirBodyControlComponent::GetTurnGive(FirstBody, SecondBody, SecondBody->GetUnrealWorldTransform().GetRotation());
+		const double Newtons = FMath::Lerp(GripMostNewtonsMinMax.X, GripMostNewtonsMinMax.Y, Swinging) * Share;
+		const double TorqueNm = FMath::Lerp(GripMostTorqueNmMinMax.X, GripMostTorqueNmMinMax.Y, Swinging) * Share;
+		if (Force->IsArmForceCapped())
+		{
+			MostPull = static_cast<float>(FMath::Max(Newtons, 1.0) * 100.0 * PullGive);
+			MostTurn = static_cast<float>(FMath::Max(TorqueNm, 0.1) * 1.0e4 * TurnGive);
+		}
+		UE_CLOG(CVarAedirGripForceLog.GetValueOnGameThread() != 0 && Creature->IsPlayerControlled(), LogAedir, Display, TEXT("[GripForce] t %.4f gap %.2f asks %.0f N most %.0f N, turn most %.1f N m"), GetWorld()->GetTimeSeconds(), FVector::Dist(PalmWorld, TargetWorld),
+			GripJointStiffness * Alpha * FVector::Dist(PalmWorld, TargetWorld) / FMath::Max(PullGive, 1.e-6) / 100.0, MostPull > 0.f ? Newtons : 0.0, MostTurn > 0.f ? TorqueNm : 0.0);
+	}
+	GripJoint->SetLinearDriveParams(GripJointStiffness * Alpha, GripJointDamping * Alpha, MostPull);
 	// In its turn too: the second hand is held to the carrying one as the pose has the two of them, closed on the handle the
 	// same way round, so it neither turns about the handle nor lies crooked on it.
 	UAedirBodyControlComponent* Muscles = Creature->FindComponentByClass<UAedirBodyControlComponent>();
@@ -305,7 +330,7 @@ void UAedirCombatComponent::UpdateGripJoint(float DeltaTime)
 		GripJoint->SetConstraintReferenceOrientation(EConstraintFrame::Frame2, FVector::ForwardVector, FVector::RightVector);
 		GripJoint->SetAngularOrientationTarget(FRotator::ZeroRotator);
 		GripJoint->SetAngularVelocityTarget(FVector::ZeroVector);
-		GripJoint->SetAngularDriveParams(GripJointTurnStiffness * Alpha, GripJointTurnDamping * Alpha, 0.f);
+		GripJoint->SetAngularDriveParams(GripJointTurnStiffness * Alpha, GripJointTurnDamping * Alpha, MostTurn);
 	}
 
 	// Torn away by a blow or by the arms pulling apart: the hand lets go for a moment before it takes hold again.

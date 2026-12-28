@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/TimerHandle.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "AedirVillage.generated.h"
 
@@ -8,6 +9,7 @@ class AActor;
 class AAedirDoor;
 class UBoxComponent;
 class UInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UStaticMesh;
 class UStaticMeshComponent;
@@ -37,6 +39,9 @@ class AEDIR_API UAedirVillageSubsystem : public UWorldSubsystem
 	GENERATED_BODY()
 
 public:
+	// The meadow's colours and the worn borders of the ways, 0 (plain) to 1.
+	void SetGroundLook(float Amount) const;
+
 	virtual void Deinitialize() override;
 
 	// Builds it all once, beside the camp whose middle is on the ground at Camp, facing CampYaw. The camp is left as it is.
@@ -108,6 +113,20 @@ private:
 	void BuildHouse(const FHouse& House, int32 Index, FRandomStream& Random);
 	void BuildRoom(const FHouse& House, int32 Index, FRandomStream& Random);
 	void BuildYards(FRandomStream& Random);
+	// The daily life round a house: what is done there goes by the house's number.
+	void DressYard(const FHouse& House, int32 Index, FRandomStream& Random);
+	// Whether a thing this wide can stand here without standing in a way, a plot, a house or a tree.
+	bool IsYardFree(const FVector2D& At, float RadiusCm) const;
+	// A line between two posts with washing hung on it.
+	void AddWashing(const FVector2D& From, const FVector2D& To, FRandomStream& Random);
+	// A tool leant with its long side up against something that lies the way of Toward.
+	void AddLeaning(const TCHAR* Name, const FVector2D& Foot, const FVector2D& Toward, float LeanDegrees, bool bOtherEndUp);
+	// The ridges of earth between the furrows of a plot.
+	void AddRidges(const FVector2D& Middle, const FVector2D& Along, float HalfLengthCm, float HalfWidthCm, float SpacingCm, float HeightCm, float EdgeCm);
+	// Rank grass at the walls, along the fences and on the edges of the ways.
+	void SowTufts(FRandomStream& Random);
+	UInstancedStaticMeshComponent* Plants(const TCHAR* Name);
+	UMaterialInterface* ClothLook(const FLinearColor& Dye, FRandomStream& Random);
 	// A fence that stops bodies: of woven wattle, or of posts and rails.
 	void BuildFence(const FVector2D& From, const FVector2D& To, bool bWattle, FRandomStream& Random);
 	void AddFloor(const FHouse& House);
@@ -124,6 +143,8 @@ private:
 	void Dress(class UMeshComponent* Piece, const UStaticMesh* Mesh);
 	UInstancedStaticMeshComponent* Instances(UStaticMesh* Mesh);
 	UBoxComponent* AddStop(const FVector& Middle, const FQuat& Turn, const FVector& Extent, bool bBlocksCamera);
+	// A slope up to an edge, for bodies' feet alone, so that nobody running is stopped by its upright side. Edge is the middle of the edge.
+	void AddRise(const FVector2D& Edge, const FVector2D& Out, float TopZ, float HeightCm, float HalfWidthCm);
 	// A model stood on the ground (or at Z when given) at a point, turned, scaled, with a box that stops bodies round it.
 	UStaticMeshComponent* AddProp(const TCHAR* Name, const FVector2D& At, float Yaw, float Scale, bool bStop, float Z = TNumericLimits<float>::Lowest());
 	// A long piece (beam, pole, rail) laid from A to B, as thick as ThicknessCm across.
@@ -141,6 +162,8 @@ private:
 	// The thatch of a house: two slopes from the ridge over the eaves, thick, with their undersides showing in the room.
 	void AddThatch(const FTransform& Frame, float LengthCm, float DepthCm, float WallTopCm, float RiseCm, bool bOneSlope);
 	void AddSmoke(const FVector& At, float Scale);
+	// Leans the smoke over the roofs with the wind there is.
+	void LeanSmoke();
 	void AddSpot(FName Kind, const FVector2D& At, float Yaw);
 	void AddView(FName Name, const FVector2D& Stand, const FVector2D& LookAt);
 
@@ -197,10 +220,25 @@ private:
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> FloorMaterial;
 
+	// Dark turned earth, for the ridges of the field and the garden beds.
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> TilledMaterial;
+
 	// The scanned material of each model folder, made once (null where the folder has no maps).
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> Dressings;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> MaskTexture;
+
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UInstancedStaticMeshComponent>> PlantsByName;
+
+	// The smoke over each roof, how far each stands over at its top for a lean of 1 (cm), and how it leans now (share of its height).
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInstanceDynamic>> Smokes;
+	TArray<float> SmokesTall;
+	FVector2D SmokeLean = FVector2D::ZeroVector;
+	FVector2D SmokeLeanDrawn = FVector2D::ZeroVector;
+	FTimerHandle SmokeTimer;
 };

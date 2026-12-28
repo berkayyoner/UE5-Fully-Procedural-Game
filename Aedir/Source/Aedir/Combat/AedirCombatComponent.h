@@ -545,6 +545,52 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
 	float AIFocusKeepCm = 300.f;
 
+	// How a fight of many breaks up (aedir.FightCrowd). No more than AIMostOnOne go at one man at once; at one stronger than
+	// they are as many more as he is stronger, up to AIMostOnOneStrong. Whoever is over that, the furthest off first, looks
+	// for another foe (a foe with enough on him counts AICrowdedFoeCm further off) or keeps AIWaitRingCm from this one,
+	// going round to his back.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd", meta=(ClampMin="1"))
+	int32 AIMostOnOne = 2;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd", meta=(ClampMin="1"))
+	int32 AIMostOnOneStrong = 5;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd", meta=(ClampMin="0", Units="cm"))
+	float AICrowdedFoeCm = 1500.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd", meta=(ClampMin="0", Units="cm"))
+	float AIWaitRingCm = 330.f;
+
+	// One already at a foe keeps its place there until another is this much nearer to him.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd", meta=(ClampMin="0", Units="cm"))
+	float AIPlaceKeepCm = 80.f;
+
+	// The first of those waiting does not wait politely: the foe's back to it (wider than AIChanceBehindDegrees off the way
+	// he faces), or he reeling or under AIChanceBelowBalance of his balance, it goes in for a time out of AIChanceSecondsMinMax,
+	// then holds off for one out of AIChancePauseSecondsMinMax before it takes another.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd", meta=(ClampMin="0", ClampMax="180", Units="deg"))
+	float AIChanceBehindDegrees = 110.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd", meta=(ClampMin="0", ClampMax="1"))
+	float AIChanceBelowBalance = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd")
+	FVector2D AIChanceSecondsMinMax = FVector2D(1.5, 3.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd")
+	FVector2D AIChancePauseSecondsMinMax = FVector2D(3.0, 6.0);
+
+	// From people of another fight (friends with another foe, foes busy with somebody else) nearer than this it steps away,
+	// harder the nearer (AIOtherFightInput at touching), so the pairs drift apart.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd", meta=(ClampMin="0", Units="cm"))
+	float AIOtherFightRoomCm = 350.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI|Crowd", meta=(ClampMin="0", ClampMax="1"))
+	float AIOtherFightInput = 0.6f;
+
+	// Waiting outside for its turn or a chance.
+	bool IsWaitingOutside() const { return bAIWaits; }
+
 	// A foe nearer than AICloseFoeCm is fought whoever else fights it: the pairing above counts nothing there, all of it from
 	// twice as far. One within AIFeelFoeCm is felt there even unseen and unheard.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|AI", meta=(ClampMin="0", Units="cm"))
@@ -889,6 +935,15 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Combat|Grip")
 	float GripJointTurnDamping = 1500.f;
+
+	// With the arms' force capped (UAedirBodyControlComponent::bArmForceCapped) the second hand holds the weapon with no more
+	// than this, in newtons and newton metres: X while the arms press on something, Y while they swing it; by Strength and
+	// breath as the arms are.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Grip")
+	FVector2D GripMostNewtonsMinMax = FVector2D(350.f, 1200.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Combat|Grip")
+	FVector2D GripMostTorqueNmMinMax = FVector2D(15.f, 60.f);
 
 	// The turn the second hand is held to on the weapon follows the pose's no faster than this (degrees a second): the
 	// hands' turn against each other in the pose shifts a little from frame to frame through a swing, and followed at once
@@ -1861,6 +1916,14 @@ private:
 	bool bAIFriendInWay = false;
 	// Steps away from friends too near, and finds whether one stands in the way of a blow of this reach.
 	void KeepFromFriends(float Reach, bool bArmed);
+	// How many of its side go at this foe at once at most, and whether it waits outside for now.
+	int32 GetMostOn(const AAedirCreature* Foe) const;
+	void UpdateAIWait();
+	// How many of its side stand nearer to its foe than it does.
+	int32 AIAheadOfMe = 0;
+	bool bAIWaits = false;
+	double AIChanceUntil = -1.0;
+	double AINextChance = 0.0;
 	// The fighter's feet carry it toward that place no faster than MostSpeed (cm/s).
 	void BrakeAIClosing(const FVector& Toward, float MostSpeed);
 	// The fight as a run of blows: pressed in for a few, then drawn back out of reach, then circled round the foe a while

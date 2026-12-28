@@ -12,6 +12,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
+#include "Game/AedirVillage.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Net/AedirSaveSubsystem.h"
@@ -537,8 +538,10 @@ static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenKill(TEXT("aedir.Offsc
 	}));
 
 // aedir.Offscreen.Commuter: a villager 5 m from the player whose home is there and whose work is 20 m on; it becomes a body
-// at once, and its day moves it as the hour changes (aedir.Hour). aedir.Offscreen.Where logs where every body of a record is.
-static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenCommuter(TEXT("aedir.Offscreen.Commuter"), TEXT("Adds a villager 5 m from the player with a working day: home there, work 20 m on, meals 10 m to the side."),
+// at once, and its day moves it as the hour changes (aedir.Hour). aedir.Offscreen.Commuter village gives it a day in the
+// village instead: home in the first doorway, work by the road, meals at the well. aedir.Offscreen.Where logs where every body
+// of a record is.
+static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenCommuter(TEXT("aedir.Offscreen.Commuter"), TEXT("Adds a villager 5 m from the player with a working day: home there, work 20 m on, meals 10 m to the side; aedir.Offscreen.Commuter village: home in a doorway of the village, work by the road, meals at the well; aedir.Offscreen.Commuter inside: all day in a house's room."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		UAedirOffscreenSubsystem* Offscreen = OffscreenDevSubsystem(World);
@@ -550,12 +553,42 @@ static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenCommuter(TEXT("aedir.O
 		const FVector Ground = Player->GetActorLocation() - FVector(0.f, 0.f, 90.f);
 		const FVector Ahead = Player->GetActorForwardVector().GetSafeNormal2D();
 		const FVector Side = FVector::CrossProduct(FVector::UpVector, Ahead);
-		const FVector Home = Ground + Side * 500.f;
-		FAedirOffscreenRecord Record = OffscreenDevPerson(TEXT("Commuter"), TEXT("Villagers"), Home, nullptr);
-		Record.Schedule = AedirOffscreen::MakeDaySchedule(Home, 0.f, Home + Ahead * 2000.f, 0.f, Home + Side * 1000.f, 0.f, UAedirOffscreenSettings::Get());
+		FVector Home = Ground + Side * 500.f;
+		FVector Work = Home + Ahead * 2000.f;
+		FVector Meal = Home + Side * 1000.f;
+		if (!Args.IsEmpty() && Args[0] == TEXT("village"))
+		{
+			const UAedirVillageSubsystem* Village = World->GetSubsystem<UAedirVillageSubsystem>();
+			const auto Spot = [Village](const TCHAR* Kind, FVector& Out)
+			{
+				const FAedirVillagerSpot* Found = Village ? Village->GetVillagerSpots().FindByPredicate([Kind](const FAedirVillagerSpot& Each) { return Each.Kind == FName(Kind); }) : nullptr;
+				Out = Found ? Found->Where.GetLocation() : Out;
+				return Found != nullptr;
+			};
+			if (!Spot(TEXT("Doorway"), Home) || !Spot(TEXT("Road"), Work) || !Spot(TEXT("Well"), Meal))
+			{
+				UE_LOG(LogAedir, Warning, TEXT("[Offscreen] Commuter: the village has no doorway, road or well to live by"));
+				return;
+			}
+		}
+		// In the first open house's room: the body must come to stand on its floor, not on its roof.
+		else if (!Args.IsEmpty() && Args[0] == TEXT("inside"))
+		{
+			const UAedirVillageSubsystem* Village = World->GetSubsystem<UAedirVillageSubsystem>();
+			float Yaw = 0.f;
+			if (!Village || !Village->GetView(TEXT("inside"), Home, Yaw))
+			{
+				UE_LOG(LogAedir, Warning, TEXT("[Offscreen] Commuter: the village has no room to live in"));
+				return;
+			}
+			Work = Home;
+			Meal = Home;
+		}
+		FAedirOffscreenRecord Record = OffscreenDevPerson(!Args.IsEmpty() && Args[0] == TEXT("inside") ? TEXT("Indweller") : TEXT("Commuter"), TEXT("Villagers"), Home, nullptr);
+		Record.Schedule = AedirOffscreen::MakeDaySchedule(Home, 0.f, Work, 0.f, Meal, 0.f, UAedirOffscreenSettings::Get());
 		const int32 Id = Offscreen->AddRecord(Record);
 		const AAedirNpc* Body = Offscreen->MakeIntoBody(Id);
-		UE_LOG(LogAedir, Display, TEXT("[Offscreen] Commuter: home %s, work %s, body made %d"), *Home.ToCompactString(), *(Home + Ahead * 2000.f).ToCompactString(), Body ? 1 : 0);
+		UE_LOG(LogAedir, Display, TEXT("[Offscreen] Commuter: home %s, work %s, body made %d"), *Home.ToCompactString(), *Work.ToCompactString(), Body ? 1 : 0);
 	}));
 
 static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenWhere(TEXT("aedir.Offscreen.Where"), TEXT("Logs every body made of a record: where it stands, where its home is now, and what its day has it doing."),
@@ -570,8 +603,11 @@ static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenWhere(TEXT("aedir.Offs
 		{
 			if (const AAedirNpc* Body = Offscreen->GetBody(Record.Id))
 			{
-				UE_LOG(LogAedir, Display, TEXT("[Offscreen] Where: %s at %s, home %s (%.1f m away), activity %d, hour %.2f"), *Record.Name, *Body->GetActorLocation().ToCompactString(),
-					*Body->GetHomeLocation().ToCompactString(), FVector::Dist2D(Body->GetActorLocation(), Body->GetHomeLocation()) / 100.f, static_cast<int32>(Record.Activity), Offscreen->GetHourAt(Offscreen->GetClock()));
+				const FVector Feet = FAedirOffscreenBody::GetBodyLocation(*Body);
+				FVector Land = Feet;
+				FAedirOffscreenBody::FindLand(World, Feet, Land);
+				UE_LOG(LogAedir, Display, TEXT("[Offscreen] Where: %s at %s, feet %.0f cm over the land, home %s (%.1f m away), %.0f cm/s, activity %d, hour %.2f"), *Record.Name, *Body->GetActorLocation().ToCompactString(), Feet.Z - Land.Z,
+					*Body->GetHomeLocation().ToCompactString(), FVector::Dist2D(Body->GetActorLocation(), Body->GetHomeLocation()) / 100.f, Body->GetVelocity().Size2D(), static_cast<int32>(Record.Activity), Offscreen->GetHourAt(Offscreen->GetClock()));
 			}
 		}
 	}));
@@ -655,8 +691,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenRaid(TEXT("aedir.Offsc
 		const auto Ground = [World](FVector Where)
 		{
 			FVector At;
-			FVector Normal;
-			return FAedirOffscreenBody::FindGround(World, Where, At, Normal) ? At : Where;
+			return FAedirOffscreenBody::FindLand(World, Where, At) ? At : Where;
 		};
 		int32 Bodies = 0;
 		for (int32 Index = 0; Index < 10; ++Index)
@@ -698,8 +733,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenGround(TEXT("aedir.Off
 				continue;
 			}
 			FVector At;
-			FVector Normal;
-			if (!FAedirOffscreenBody::FindGround(World, Record.Location + FVector(0.f, 0.f, 5000.f), At, Normal))
+			if (!FAedirOffscreenBody::FindLand(World, Record.Location, At))
 			{
 				++NoGround;
 				continue;

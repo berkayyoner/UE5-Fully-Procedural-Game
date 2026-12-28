@@ -353,6 +353,7 @@ FVector AAedirDoor::GetOpeningWay(const FVector& World) const
 void AAedirDoor::TakeHandle()
 {
 	++HandsOn;
+	bSlidingTo = false;
 	bDriven = false;
 	if (!bLocked)
 	{
@@ -364,6 +365,8 @@ void AAedirDoor::TakeHandle()
 void AAedirDoor::LetGoOfHandle()
 {
 	HandsOn = FMath::Max(HandsOn - 1, 0);
+	const UAedirVillageSettings& S = UAedirVillageSettings::Get();
+	bSlidingTo = HandsOn == 0 && !bLatched && GetOpenDegrees() < S.DoorOpenDegrees * S.DoorSlideShare;
 	LogLeft = FMath::Max(LogLeft, 1.f);
 }
 
@@ -387,6 +390,7 @@ void AAedirDoor::Open()
 	{
 		bOpen = true;
 		bDriven = true;
+		bSlidingTo = false;
 		SetLatched(false);
 		LogLeft = 3.f;
 		UE_LOG(LogAedir, Log, TEXT("[Door] %s told to open, standing at %.0f deg."), *GetName(), GetOpenDegrees());
@@ -473,12 +477,18 @@ void AAedirDoor::Tick(float DeltaSeconds)
 	const float Angle = FMath::DegreesToRadians(GetOpenDegrees());
 	const FVector Up = Post->GetComponentQuat().GetUpVector();
 	const float Spin = static_cast<float>(FVector::DotProduct(Leaf->GetPhysicsAngularVelocityInRadians(), Up)) * OpenSign;
+	if (FMath::Abs(Spin) > FMath::DegreesToRadians(S.DoorMostDegreesPerSecond) * 2.f)
+	{
+		// Faster than anybody opens or rams a door: only to be seen in the log, below it is brought back to its fastest.
+		UE_LOG(LogAedir, Log, TEXT("[Door] %s flung at %.0f deg/s."), *GetName(), FMath::RadiansToDegrees(Spin));
+	}
 	const FBodyPush Push = FindBodyPush(DeltaSeconds);
 	if (Push.bCrash)
 	{
 		CrashLeft = S.DoorCrashClearSeconds;
 	}
-	SetMeets(FindLimbsMeet(), CrashLeft <= 0.f);
+	PassLeft = FMath::Max(PassLeft - DeltaSeconds, 0.f);
+	SetMeets(PassLeft <= 0.f && FindLimbsMeet(), PassLeft <= 0.f && CrashLeft <= 0.f);
 	if (!(bDriven && bOpen) && HandsOn == 0 && Push.Turning <= 0.f && GetOpenDegrees() < S.DoorByHandLatchDegrees && FMath::Abs(FMath::RadiansToDegrees(Spin)) < 40.f)
 	{
 		bOpen = false;
@@ -494,6 +504,7 @@ void AAedirDoor::Tick(float DeltaSeconds)
 		const float Inertia = GetInertia();
 		const float Lever = FMath::Max(WidthCm - S.DoorHandleInCm, 10.f);
 		const bool bPushed = Push.Turning != 0.f;
+		bSlidingTo &= !bPushed;
 		float Next = Spin;
 		if (bDriven && HandsOn == 0 && !bPushed)
 		{
@@ -523,7 +534,7 @@ void AAedirDoor::Tick(float DeltaSeconds)
 				Next = Push.Turning;
 			}
 			const float Slide = FMath::DegreesToRadians(S.DoorSlideDegreesPerSecond);
-			if (HandsOn == 0 && !bPushed && GetOpenDegrees() < S.DoorOpenDegrees * S.DoorSlideShare && Next < Slide)
+			if (HandsOn == 0 && !bPushed && (bSlidingTo || (GetOpenDegrees() < S.DoorOpenDegrees * S.DoorSlideShare && Next < Slide)))
 			{
 				// Nearly shut and let go of: it slides to, the slower the nearer.
 				bOpen = false;
@@ -543,6 +554,11 @@ void AAedirDoor::Tick(float DeltaSeconds)
 		{
 			Next = 0.f;
 			CrashLeft = 0.f;
+		}
+		// Knocked past shut, it does not go on that way.
+		if (GetOpenDegrees() < 0.f)
+		{
+			Next = FMath::Max(Next, 0.f);
 		}
 		if (FMath::Abs(Next - Spin) > 0.0005f)
 		{
@@ -609,6 +625,18 @@ bool AAedirDoor::FindLimbsMeet() const
 		}
 	}
 	return !bStanding;
+}
+
+void AAedirDoor::LetBodiesPass(const UWorld* World, float Seconds)
+{
+	for (const TWeakObjectPtr<AAedirDoor>& Weak : AllDoors)
+	{
+		if (AAedirDoor* Door = Weak.Get(); Door && Door->GetWorld() == World && IsByHand() && Door->Leaf->IsSimulatingPhysics())
+		{
+			Door->PassLeft = Seconds;
+			Door->SetMeets(false, false);
+		}
+	}
 }
 
 void AAedirDoor::SetMeets(bool bLimbs, bool bPeople)

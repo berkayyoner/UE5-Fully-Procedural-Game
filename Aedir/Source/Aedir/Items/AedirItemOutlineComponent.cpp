@@ -11,6 +11,7 @@
 #include "Items/AedirItemActor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Player/AedirOrbitCamera.h"
 #include "Settings/AedirSettingsSubsystem.h"
 
 static TAutoConsoleVariable<int32> CVarAedirOutlineLog(TEXT("aedir.OutlineLog"), 0,
@@ -30,6 +31,8 @@ UAedirItemOutlineComponent::UAedirItemOutlineComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
 	PrimaryComponentTick.TickGroup = TG_PostUpdateWork;
+	// The photo camera may hold the world still, and the outline still has to go.
+	PrimaryComponentTick.bTickEvenWhenPaused = true;
 }
 
 void UAedirItemOutlineComponent::BeginPlay()
@@ -147,6 +150,22 @@ void UAedirItemOutlineComponent::TickComponent(float DeltaTime, ELevelTick TickT
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	const APawn* Pawn = Cast<APawn>(GetOwner());
+	// In the photo camera no edge is drawn, as the compass and the bars are not: it goes at once and fades in again after.
+	const UAedirOrbitCameraComponent* PhotoCamera = Pawn ? Pawn->FindComponentByClass<UAedirOrbitCameraComponent>() : nullptr;
+	if (PhotoCamera && PhotoCamera->IsOrbitWanted())
+	{
+		ReleaseFading();
+		FadeIn = 0.f;
+		if (Screen)
+		{
+			Screen->bEnabled = false;
+		}
+		return;
+	}
+	if (GetWorld()->IsPaused())
+	{
+		return;
+	}
 	const bool bEnabled = UAedirSettingsSubsystem::GetValues().bItemOutline && Pawn && Pawn->IsLocallyControlled();
 	const UAedirInteractionComponent* Interaction = Pawn ? Pawn->FindComponentByClass<UAedirInteractionComponent>() : nullptr;
 	AActor* Now = bEnabled && Interaction ? Interaction->GetLookedAtActor() : nullptr;

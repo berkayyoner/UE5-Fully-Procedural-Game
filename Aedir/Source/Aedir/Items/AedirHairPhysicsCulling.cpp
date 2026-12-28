@@ -7,9 +7,13 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
+#include "GroomAsset.h"
 #include "GroomComponent.h"
+#include "GroomInstance.h"
+#include "GroomResources.h"
 #include "Player/AedirPlayerCharacter.h"
 #include "HAL/IConsoleManager.h"
+#include "RenderingThread.h"
 #include "TimerManager.h"
 
 namespace
@@ -17,6 +21,8 @@ namespace
 	TAutoConsoleVariable<int32> CVarAedirHairPhysicsCull(TEXT("aedir.HairPhysicsCull"), 1, TEXT("NPC hair far off or out of sight hangs still (1), or every hair swings always (0)."));
 	TAutoConsoleVariable<int32> CVarAedirHairNpcCount(TEXT("aedir.HairNpcCount"), 1, TEXT("With many NPCs about, only the nearest few keep their hair swinging (1), or all near and seen do (0)."));
 	TAutoConsoleVariable<int32> CVarAedirHairPhysicsCullLog(TEXT("aedir.HairPhysicsCullLog"), 0, TEXT("Logs each NPC hair stilled and started again (1)."));
+
+	TAutoConsoleVariable<int32> CVarAedirHairNpcThin(TEXT("aedir.HairNpcThin"), 0, TEXT("NPC hair is drawn with fewer strands the smaller it is on screen (1), or always whole (0)."));
 
 	// For measuring: the nearest NPCs are given the player's swinging hair (same groom, binding and physics), on their face.
 	FAutoConsoleCommandWithWorldAndArgs CAedirHairTestNpcs(TEXT("aedir.HairTestNpcs"), TEXT("<count>: the nearest NPCs without hair grow the player's (to measure hair on many bodies)."),
@@ -87,6 +93,101 @@ void UAedirHairPhysicsCulling::RestoreAll()
 	Stilled.Reset();
 }
 
+void UAedirHairPhysicsCulling::ThinOne(UGroomComponent* Hair) const
+{
+	const float ShareLeast = FMath::Clamp(static_cast<float>(HairNpcStrandShareMinMax.X), 0.f, 1.f);
+	const float ShareMost = FMath::Clamp(static_cast<float>(HairNpcStrandShareMinMax.Y), ShareLeast, 1.f);
+	const float SizeSmall = static_cast<float>(HairNpcScreenSizeMinMax.X);
+	const float SizeLarge = FMath::Max(static_cast<float>(HairNpcScreenSizeMinMax.Y), SizeSmall + UE_KINDA_SMALL_NUMBER);
+	const float Falloff = FMath::Max(HairNpcShareFalloff, 0.1f);
+	// The engine adds this of its own to every groom thinned by size (0.1 unless changed): taken off again.
+	static const IConsoleVariable* EngineBiasVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.HairStrands.AutoLOD.Bias"));
+	const float EngineBias = EngineBiasVar ? EngineBiasVar->GetFloat() : 0.f;
+	for (int32 Group = 0; Group < static_cast<int32>(Hair->GetGroupCount()); ++Group)
+	{
+		FHairGroupInstance* Instance = Hair->GetGroupInstance(Group);
+		if (!Instance || !Instance->HairGroupPublicData)
+		{
+			continue;
+		}
+		TRefCountPtr<FHairGroupInstance> Held(Instance);
+		ENQUEUE_RENDER_COMMAND(AedirHairNpcThin)([Held, ShareLeast, ShareMost, SizeSmall, SizeLarge, Falloff, EngineBias](FRHICommandListImmediate&)
+		{
+			// The engine draws its own size for the strands plus what is added here, so the difference gives the share wanted.
+			FHairGroupPublicData& Data = *Held->HairGroupPublicData;
+			const float Alpha = FMath::Clamp((Data.DebugScreenSize - SizeSmall) / (SizeLarge - SizeSmall), 0.f, 1.f);
+			const float Share = FMath::Lerp(ShareLeast, ShareMost, FMath::Pow(Alpha, Falloff));
+			Data.bAutoLOD = true;
+			Data.AutoLODBias = FMath::Clamp(Share - Data.ContinuousLODScreenSize - EngineBias, -1.f, 1.f);
+		});
+	}
+}
+
+void UAedirHairPhysicsCulling::ThinOff(UGroomComponent* Hair)
+{
+	if (!Hair->GroomAsset)
+	{
+		return;
+	}
+	const bool bAuto = Hair->GroomAsset->GetLODMode() == EGroomLODMode::Auto;
+	for (int32 Group = 0; Group < static_cast<int32>(Hair->GetGroupCount()); ++Group)
+	{
+		FHairGroupInstance* Instance = Hair->GetGroupInstance(Group);
+		if (!Instance || !Instance->HairGroupPublicData)
+		{
+			continue;
+		}
+		const float Added = Hair->GroomAsset->GetAutoLODBias(Group);
+		TRefCountPtr<FHairGroupInstance> Held(Instance);
+		ENQUEUE_RENDER_COMMAND(AedirHairNpcThinOff)([Held, bAuto, Added](FRHICommandListImmediate&)
+		{
+			Held->HairGroupPublicData->bAutoLOD = bAuto;
+			Held->HairGroupPublicData->AutoLODBias = Added;
+		});
+	}
+}
+
+void UAedirHairPhysicsCulling::ThinNpcHair()
+{
+	TSet<TWeakObjectPtr<UGroomComponent>> Now;
+	if (CVarAedirHairNpcThin.GetValueOnGameThread() != 0)
+	{
+		TArray<AActor*> Actors;
+		for (TActorIterator<AAedirCreature> It(GetWorld()); It; ++It)
+		{
+			if (It->IsPlayerControlled())
+			{
+				continue;
+			}
+			Actors.Reset();
+			Actors.Add(*It);
+			It->GetAttachedActors(Actors, false, true);
+			for (AActor* Actor : Actors)
+			{
+				TInlineComponentArray<UGroomComponent*> Grooms(Actor);
+				for (UGroomComponent* Hair : Grooms)
+				{
+					if (Hair && Hair->IsRegistered())
+					{
+						ThinOne(Hair);
+						Now.Add(Hair);
+					}
+				}
+			}
+		}
+	}
+	// No longer an NPC's (cut off with the head, taken over by the player), or switched off: whole again.
+	for (const TWeakObjectPtr<UGroomComponent>& Entry : Thinned)
+	{
+		UGroomComponent* Hair = Entry.Get();
+		if (Hair && !Now.Contains(Entry))
+		{
+			ThinOff(Hair);
+		}
+	}
+	Thinned = MoveTemp(Now);
+}
+
 void UAedirHairPhysicsCulling::Sort()
 {
 	UWorld* World = GetWorld();
@@ -94,6 +195,7 @@ void UAedirHairPhysicsCulling::Sort()
 	{
 		return;
 	}
+	ThinNpcHair();
 	if (CVarAedirHairPhysicsCull.GetValueOnGameThread() == 0)
 	{
 		RestoreAll();

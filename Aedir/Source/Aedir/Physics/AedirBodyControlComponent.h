@@ -72,6 +72,25 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body")
 	FVector ArmPressTorqueNm = FVector(80.f, 60.f, 20.f);
 
+	// On, no joint of an arm ever turns with more than a person's torque, whatever the hand carries or meets: up to
+	// ArmSwingTorqueNm (shoulder, elbow, wrist; newton metres) moving freely, coming down to ArmPressTorqueNm where the arm is
+	// stopped by something and presses on it. Both by Strength (ArmStrengthShareMinMax) and breath (ArmTiredShare).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body")
+	bool bArmForceCapped = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body")
+	FVector ArmSwingTorqueNm = FVector(400.f, 250.f, 120.f);
+
+	bool IsArmForceCapped() const;
+	// What this body's arms have of a rested person's strength at ArmStrengthRef (Strength and breath).
+	float GetArmForceShare() const;
+	// How easily two bodies' turn against each other, or a place on both drawn apart, gives to a torque (1/(kg cm2)) or a force
+	// (1/kg): the least of the axes of the given turn, so a bound set by it is never passed on any of them.
+	static double GetTurnGive(const struct FBodyInstance* First, const struct FBodyInstance* Second, const FQuat& Axes);
+	static double GetPullGive(const struct FBodyInstance* First, const struct FBodyInstance* Second, const FVector& At, const FQuat& Axes);
+	// Dev: each joint of an arm, how far it is off its pose, what holds it and the most it may (for aedir.HandMoveLog).
+	FString DescribeArmForces(int32 Side) const;
+
 	// An arm held up in the fight stance makes good this share of what the trunk and the collarbone under it have swung off
 	// the pose, turned at the shoulder by no more than ArmSteadyMostDegrees, so its hand goes where the mouse sends it.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
@@ -233,6 +252,14 @@ public:
 	// straighten them against the ground and push the body along.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
 	float DownAwakeLegShare = 0.3f;
+
+	// Lying awake with nothing asked of them, the arms and the legs keep only these shares of their muscle, so they lie on
+	// the ground by their weight instead of being held in the air over it (see SetDownRest).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
+	float DownRestArmShare = 0.012f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
+	float DownRestLegShare = 0.03f;
 
 	// Just hauled up, the legs' share of their strength they come in from (to all of it as the hold comes in).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
@@ -478,8 +505,17 @@ public:
 	float GetWaistHold() const { return WaistHold; }
 	// The same for the neck and the head.
 	void SetNeckHold(float Share);
-	// How much slacker still the part a blow landed on is (0..1): the trunk, the head, the left arm, the right arm.
-	void SetPartBlowSoftness(const float (&Shares)[4]);
+	// How much slacker still the part a blow landed on is (0..1): the trunk, the head, the left arm, the right arm, the left
+	// leg, the right leg.
+	void SetPartBlowSoftness(const float (&Shares)[6]);
+	// How much of the whole body's slack from a blow the neck takes (1 all of it, 0 only its own).
+	void SetNeckBlowShare(float Share);
+	// How much of RestSoftness the body has all the time, blow or not (0 none, 1 all of it).
+	void SetRestSoftness(float Share);
+	// How far the trunk, the neck, the legs and an arm that hangs free go toward their soft muscles at rest (as
+	// aedir.BodySoftness does); the hands and the wrists stay as firm as they are.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
+	float RestSoftness = 0.25f;
 
 	// Builds the controls on the body's bones; called again whenever the physics bodies are made anew.
 	void Setup(USkeletalMeshComponent* InMesh, UCapsuleComponent* InCapsule);
@@ -530,6 +566,8 @@ public:
 	// pose and can turn, guard and strike from the ground. 0 leaves it as limp as LimpShare.
 	// ArmShare is the same for the arms, which guard and strike from the ground as standing while the rest lies looser.
 	void SetDownAwake(float Share, float ArmShare);
+	// Lying awake, how far each arm and the legs are let down to rest on the ground (0 to 1).
+	void SetDownRest(float LeftArm, float RightArm, float Legs);
 	// Just gone out on its feet: the muscles of the trunk and arms (BodyWeight) and of the legs (LegWeight) still hold this
 	// much of Tone over what a slack body keeps, 0 to 1 each, fading as the body goes down.
 	void SetFaint(float BodyWeight, float LegWeight, float Tone);
@@ -666,7 +704,9 @@ private:
 	// posture, the legs and either arm (collar, then the rest); below 0 to be set again.
 	float AppliedSoftness = 0.f;
 	float AppliedFollow[9] = { 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f };
-	float PartBlowSoftness[4] = { 0.f, 0.f, 0.f, 0.f };
+	float PartBlowSoftness[6] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
+	float NeckBlowShare = 1.f;
+	float RestShare = 0.f;
 	TArray<FName> LegControls;
 	TArray<FName> LeftLegControls;
 	TArray<FName> RightLegControls;
@@ -723,6 +763,7 @@ private:
 	bool bPassableNow = false;
 	float DownAwake = 0.f;
 	float DownAwakeArms = 0.f;
+	float DownRest[3] = { 0.f, 0.f, 0.f };
 	float FaintBodyWeight = 0.f;
 	float FaintLegWeight = 0.f;
 	float FaintTone = 0.f;
@@ -753,4 +794,9 @@ private:
 	float ArmSteady[2] = { 0.f, 0.f };
 	float AppliedPressing[2] = { 0.f, 0.f };
 	float GetPressedMost(const FName& Name, float Most) const;
+	// The bound a joint's torque in newton metres comes to for what its bodies weigh now (rad/s2), 0 with none known.
+	float GetTorqueMost(const FName& Name, double Pressing) const;
+	// What each arm joint was last set to: how fast it is pulled (Hz) and the most (rad/s2).
+	TMap<FName, FVector2f> AppliedArmDrives;
+	bool bAppliedForceCap = false;
 };

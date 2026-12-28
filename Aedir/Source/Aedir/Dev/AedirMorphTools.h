@@ -30,6 +30,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Aedir|Morph")
 	static bool SetLodVertexPositions(USkeletalMesh* Mesh, int32 LodIndex, const TArray<FVector>& Positions);
 
+	// As SetLodVertexPositions, but the normals the mesh was made with are kept and only turned by as much as the surface
+	// turns: where nothing moves nothing changes. How far it turns is read from TurnFrom and TurnTo, the surface's normals
+	// before and after at each vertex; given alike to two meshes that meet at a seam, they stay smooth across it. Both
+	// empty, it is worked out from the mesh's own triangles.
+	UFUNCTION(BlueprintCallable, Category="Aedir|Morph")
+	static bool SetLodVertexPositionsKeepNormals(USkeletalMesh* Mesh, int32 LodIndex, const TArray<FVector>& Positions, const TArray<FVector>& TurnFrom, const TArray<FVector>& TurnTo);
+
 	// Rebuilds the mesh with the morph targets written by SetLodMorphTarget and marks it to be saved.
 	UFUNCTION(BlueprintCallable, Category="Aedir|Morph")
 	static bool FinishMorphTargets(USkeletalMesh* Mesh);

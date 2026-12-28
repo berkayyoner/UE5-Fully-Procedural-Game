@@ -1,6 +1,7 @@
 #include "Wounds/AedirCutSection.h"
 
 #include "Aedir.h"
+#include "Async/ParallelFor.h"
 #include "Algo/Reverse.h"
 #include "AnimationRuntime.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -400,7 +401,7 @@ TArray<TArray<FVector>> AedirCutSection::FindOutline(const TArray<FVector>& Tria
 	return JoinLines(Lines);
 }
 
-FAedirCutFace AedirCutSection::Make(const TArray<FVector>& Shape, const TArray<FVector>& Bone, const TArray<FAedirMuscleLine>& MuscleLines, const FVector& Origin, const FVector& Out, const FAedirCutSectionLook& Look, int32 Seed, float SkirtCm)
+FAedirCutFace AedirCutSection::Make(const TArray<FVector>& Shape, const TArray<FVector>& Bone, const TArray<FAedirMuscleLine>& MuscleLines, const FVector& Origin, const FVector& Out, const FAedirCutSectionLook& Look, int32 Seed, float SkirtCm, const TArray<FAedirCutTube>& Tubes)
 {
 	FAedirCutFace Face;
 	if (Shape.Num() < 3)
@@ -606,7 +607,7 @@ FAedirCutFace AedirCutSection::Make(const TArray<FVector>& Shape, const TArray<F
 	TArray<int32> Whose;
 	Whose.Init(INDEX_NONE, Count);
 	TSet<int32> Shown;
-	for (int32 Index = 0; Index < Count; ++Index)
+	ParallelFor(Count, [&](int32 Index)
 	{
 		double Smallest = TNumericLimits<double>::Max();
 		double Nearest = TNumericLimits<double>::Max();
@@ -637,8 +638,8 @@ FAedirCutFace AedirCutSection::Make(const TArray<FVector>& Shape, const TArray<F
 			}
 		}
 		Whose[Index] = Whose[Index] != INDEX_NONE ? Whose[Index] : NearestIs;
-		Shown.Add(Whose[Index]);
-	}
+	});
+	Shown.Append(Whose);
 	Face.Muscles = Shown.Num();
 
 	// Never narrower than the grid can show.
@@ -713,9 +714,20 @@ FAedirCutFace AedirCutSection::Make(const TArray<FVector>& Shape, const TArray<F
 	{
 		Middle += Places[Index] / Edge.Num();
 	}
-	Face.Vertices.Reserve(Count);
-	Face.FromEdge.Reserve(Count);
+	// Each muscle its own shade, and the shades run into each other over the seam.
+	TArray<float> Shades;
+	Shades.Reserve(Count);
 	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		FRandomStream Own(Seed / 2 * 7919 + Whose[Index] * 104729);
+		Shades.Add(0.5f + Look.MuscleShadeApart * (Own.FRand() - 0.5f));
+	}
+	Evened(Shades, 1);
+	Face.Vertices.SetNum(Count);
+	Face.UV.SetNum(Count);
+	Face.Colors.SetNum(Count);
+	Face.FromEdge.SetNum(Count);
+	ParallelFor(Count, [&](int32 Index)
 	{
 		const FVector2D& At = Places[Index];
 		double Off = TNumericLimits<double>::Max();
@@ -747,15 +759,50 @@ FAedirCutFace AedirCutSection::Make(const TArray<FVector>& Shape, const TArray<F
 		// The bone's own cut end lies over the flesh inside its outline.
 		const float Height = bInBone ? static_cast<float>(Look.FaceCmMinMax.X)
 			: FMath::Clamp(FMath::Lerp(Fat, Meat, Flesh), static_cast<float>(Look.FaceCmMinMax.X), static_cast<float>(Look.FaceCmMinMax.Y));
-		Face.Vertices.Add(Origin + AxisX * At.X + AxisY * At.Y + Up * Height);
-		Face.UV.Add(At / 10.0);
-		Face.FromEdge.Add(FromEdge);
+		Face.Vertices[Index] = Origin + AxisX * At.X + AxisY * At.Y + Up * Height;
+		Face.UV[Index] = At / 10.0;
+		Face.FromEdge[Index] = FromEdge;
 		const float Pale = SectionFatFrom + (SectionFatFull - SectionFatFrom) * Look.SeamPaleShare * Seam;
 		// Blood soaks the fat in patches: there it shows as red as the flesh, or half so.
 		const float Soaked = Look.FatBloodShare * FMath::SmoothStep(-0.25f, 0.3f, Noise(At, Look.FatBloodCm, 17.0) + 0.35f * Noise(At, Look.FatBloodCm * 0.3, 19.0)) * FMath::SmoothStep(0.15f, 0.6f, InRim);
 		const float Ring = FMath::Lerp(FMath::Lerp(1.f, SectionFatFull, InRim), SectionFatFrom + 0.02f, Soaked);
 		const float Red = FMath::Lerp(Ring, Seam > 0.f ? FMath::Lerp(Pale, SectionFatFrom, Soaked) : 0.f, Flesh);
-		Face.Colors.Add(FColor(static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Red, 0.f, 1.f) * 255.f)), 0, 0, 255));
+		Face.Colors[Index] = FColor(static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Red, 0.f, 1.f) * 255.f)), static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Shades[Index], 0.f, 1.f) * 255.f)), 0, 255);
+	});
+
+	// Where a pipe goes in the face is open: its edge there lies under the middle of the pipe's wall.
+	TSet<int32> OnTube;
+	for (const FAedirCutTube& Tube : Tubes)
+	{
+		const FVector2D Centre = Flat(Tube.At);
+		const double Under = (Tube.Outer + Tube.Inner) * 0.5;
+		TArray<bool> Within;
+		Within.SetNum(Count);
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			Within[Index] = FVector2D::DistSquared(Places[Index], Centre) < FMath::Square(Under);
+		}
+		TArray<int32> Kept;
+		Kept.Reserve(Face.Triangles.Num());
+		for (int32 Index = 0; Index + 2 < Face.Triangles.Num(); Index += 3)
+		{
+			if (!Within[Face.Triangles[Index]] || !Within[Face.Triangles[Index + 1]] || !Within[Face.Triangles[Index + 2]])
+			{
+				Kept.Append({ Face.Triangles[Index], Face.Triangles[Index + 1], Face.Triangles[Index + 2] });
+			}
+		}
+		Face.Triangles = MoveTemp(Kept);
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			if (Within[Index])
+			{
+				const FVector2D Way = (Places[Index] - Centre).GetSafeNormal();
+				const FVector2D To = Centre + (Way.IsNearlyZero() ? FVector2D(1.0, 0.0) : Way) * Under;
+				Face.Vertices[Index] += AxisX * (To.X - Places[Index].X) + AxisY * (To.Y - Places[Index].Y);
+				Places[Index] = To;
+				OnTube.Add(Index);
+			}
+		}
 	}
 
 	// The light falls on it as it is made.
@@ -807,6 +854,10 @@ FAedirCutFace AedirCutSection::Make(const TArray<FVector>& Shape, const TArray<F
 			{
 				const int32 A = Use.Key.Key;
 				const int32 B = Use.Key.Value;
+				if (OnTube.Contains(A) || OnTube.Contains(B))
+				{
+					continue;
+				}
 				const int32 UnderA = Under(A);
 				const int32 UnderB = Under(B);
 				const bool bOut = FVector::DotProduct(FVector::CrossProduct(Face.Vertices[UnderA] - Face.Vertices[A], Face.Vertices[B] - Face.Vertices[A]), Face.Normals[UnderA]) >= 0.0;

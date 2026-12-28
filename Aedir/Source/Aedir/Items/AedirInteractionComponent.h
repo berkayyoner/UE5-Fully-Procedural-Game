@@ -110,6 +110,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", ClampMax="1"))
 	float DoorLookCos = 0.8f;
 
+	// Close before the door, looking past the handle by no more than this is enough (cm).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", Units="cm"))
+	float DoorLookMissCm = 80.f;
+
+	// How long the hand tries to get to the handle, the body stepping up to it, before it gives up.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0.5", Units="s"))
+	float DoorReachSeconds = 3.f;
+
 	// How near the wrist must come to its place on the handle for the hand to close on it.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="1", Units="cm"))
 	float DoorHandCloseCm = 14.f;
@@ -121,12 +129,25 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0"))
 	float DoorHandForcePerStrengthN = 5.f;
 
-	// The hand's button down, the mouse moves the hand and the door with it: this far for each count of the mouse (cm), no faster than this (cm/s).
+	// The hand's button down, the mouse moves the hand and the door with it: this far for each unit of the mouse's axis (cm; a unit is
+	// some 14 pixels, so a stroke over a quarter of the screen swings a door 35 to 45 degrees), no faster than this (cm/s).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0"))
-	float DoorMouseCm = 0.5f;
+	float DoorMouseCm = 3.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0"))
 	float DoorMouseMostCm = 160.f;
+
+	// The hand goes on after the mouse has stopped until it has gone the mouse's way: at most this far behind it (cm). What a door
+	// that does not move keeps it from is forgotten over this long.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", Units="cm"))
+	float DoorMouseOwedMostCm = 90.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0.05", Units="s"))
+	float DoorMouseForgetSeconds = 0.6f;
+
+	// Nearer to the door than this there is no room for the arm: the body steps back while the hand goes for the handle (cm, from the shoulder).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0", Units="cm"))
+	float DoorReachRoomCm = 36.f;
 
 	// How long the hand takes to bring the door to the body's own going.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Aedir|Interaction|Door", meta=(ClampMin="0.02", Units="s"))
@@ -599,7 +620,7 @@ private:
 	class AAedirDoor* FindLookedAtDoor(const AAedirItemActor* Instead) const;
 	bool TryGrabDoor(EAedirHand Hand, class AAedirDoor* Door);
 	// The body's walking goes through the arm into the door it holds.
-	void StepUpToDoor(EAedirHand Hand, const FVector& Point) const;
+	void StepUpToDoor(EAedirHand Hand, const class AAedirDoor* Door, const FVector& Point) const;
 	void UpdateDoorHold(EAedirHand Hand, class AAedirDoor* Door, const FVector& Point, const FVector& HandWorld, float DeltaTime);
 	void CloseHandOnBody(EAedirHand Hand);
 	// Where the hand would have what it holds, in the world, no further from its shoulder than the arm reaches.
@@ -621,6 +642,8 @@ private:
 	// The mouse's way since the last frame, and the hand's going by it, right and ahead (cm/s).
 	FVector2D DoorMouse = FVector2D::ZeroVector;
 	FVector2D DoorMouseGoing[2] = { FVector2D::ZeroVector, FVector2D::ZeroVector };
+	// What of the mouse's way the hand has not gone yet (cm, right and ahead of the body): the body is slower than the mouse.
+	FVector2D DoorMouseOwed[2] = { FVector2D::ZeroVector, FVector2D::ZeroVector };
 	// The step the body takes after a hand the mouse has led to the end of its arm: what was asked of the legs, and how long it still counts (s).
 	FVector DoorStepGiven = FVector::ZeroVector;
 	float DoorStepLeft = 0.f;

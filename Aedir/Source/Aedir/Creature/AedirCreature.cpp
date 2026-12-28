@@ -33,6 +33,12 @@
 #include "Surface/AedirFootstepComponent.h"
 #include "Wounds/AedirWoundComponent.h"
 
+// The aged braies on trial, until one is chosen: read when a body is made.
+static TAutoConsoleVariable<int32> CVarAedirBraiesAged(TEXT("aedir.BraiesAged"), 0, TEXT("Bodies made from now on wear braies of coarse yellowed linen (1), or the present ones (0)."));
+static TAutoConsoleVariable<float> CVarAedirBraiesYellowing(TEXT("aedir.BraiesYellowing"), 1.f, TEXT("How yellow the aged braies have gone: 0 as woven, 0.5 a little, 1 middling, 1.6 much."));
+static TAutoConsoleVariable<float> CVarAedirBraiesGrime(TEXT("aedir.BraiesGrime"), 0.6f, TEXT("How much grime lies in the aged braies' seat, thighs, band and hems (0 to 1)."));
+static TAutoConsoleVariable<float> CVarAedirBraiesThreadMm(TEXT("aedir.BraiesThreadMm"), 1.75f, TEXT("How thick the aged braies' threads are, middle to middle (mm); the present linen's are 0.7."));
+static TAutoConsoleVariable<float> CVarAedirBraiesVary(TEXT("aedir.BraiesVary"), 0.25f, TEXT("How far yellowing, grime and wear differ from person to person (share either way)."));
 static TAutoConsoleVariable<int32> CVarAedirBraies(TEXT("aedir.Braies"), 1, TEXT("Every body wears its linen braies under all else (1), or goes bare under it (0), to look at the body itself."));
 static TAutoConsoleVariable<int32> CVarAedirCordLog(TEXT("aedir.CordLog"), 0, TEXT("Log where the player's braies cord hangs as simulated, ten times a second (1), or not (0)."));
 static TAutoConsoleVariable<int32> CVarAedirLinenDebug(TEXT("aedir.LinenDebug"), 0, TEXT("The braies show what their linen reads of the cut instead of the cloth: 1 worn (red), stained (green) and bent (blue); 2 the seams, the stitches and the frayed strip."));
@@ -43,9 +49,26 @@ namespace
 {
 	const TCHAR* const AedirBraiesPath = TEXT("/Game/Megascans/3D_Assets/MedievalBraies/SK_MedievalBraies.SK_MedievalBraies");
 	const TCHAR* const AedirLinenPath = TEXT("/Game/Aedir/Cloth/M_AedirLinen.M_AedirLinen");
+	const TCHAR* const AedirLinenAgedPath = TEXT("/Game/Aedir/Cloth/M_AedirLinenAged.M_AedirLinenAged");
 	const TCHAR* const AedirManBodyPath = TEXT("/Game/Aedir/Characters/MetaHuman/Build/MHC_AedirMan/Body/SKM_MHC_AedirMan_BodyMesh.SKM_MHC_AedirMan_BodyMesh");
 	const TCHAR* const AedirManFaceAnimPath = TEXT("/Game/Aedir/Characters/MetaHuman/Common/Face/ABP_Face.ABP_Face_C");
 	const TCHAR* const AedirManFacePath = TEXT("/Game/Aedir/Characters/MetaHuman/Build/MHC_AedirMan/Face/SKM_MHC_AedirMan_FaceMesh.SKM_MHC_AedirMan_FaceMesh");
+
+	TAutoConsoleVariable<int32> CVarAedirBodyTrial(TEXT("aedir.BodyTrial"), 0,
+		TEXT("Trial of the sculpted bodies, read as a body comes into the world: 0 the usual one, 1 thin, 2 middle, 3 strong. Set it before the map loads (-dpcvars=aedir.BodyTrial=1)."));
+
+	// The trial's own copy of a part ("Body", "Face" or "Braies"), or none when the trial is off or was not made.
+	USkeletalMesh* LoadBodyTrialPart(const TCHAR* Part)
+	{
+		static const TCHAR* const Builds[] = { TEXT("Thin"), TEXT("Middle"), TEXT("Strong") };
+		const int32 Trial = CVarAedirBodyTrial.GetValueOnGameThread();
+		if (Trial < 1 || Trial > static_cast<int32>(UE_ARRAY_COUNT(Builds)))
+		{
+			return nullptr;
+		}
+		const FString Name = FString::Printf(TEXT("SKM_BodyTrial_%s_%s"), Builds[Trial - 1], Part);
+		return LoadObject<USkeletalMesh>(nullptr, *FString::Printf(TEXT("/Game/Aedir/Characters/BodyTrial/%s.%s"), *Name, *Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	}
 }
 
 namespace
@@ -71,6 +94,11 @@ namespace
 	constexpr float AedirWalkStuckCm = 25.f;
 	constexpr float AedirWalkDetourSeconds = 1.4f;
 	constexpr float AedirWalkMaxDropCm = 200.f;
+}
+
+namespace
+{
+	TAutoConsoleVariable<int32> CVarAedirFaceAnimEarly(TEXT("aedir.FaceAnimEarly"), 0, TEXT("A new body's face has its animation from the start and is set up once (1), or is given it as the body enters play and is set up again (0)."));
 }
 
 AAedirCreature::AAedirCreature(const FObjectInitializer& ObjectInitializer)
@@ -142,18 +170,29 @@ AAedirCreature::AAedirCreature(const FObjectInitializer& ObjectInitializer)
 	if (ManFace.Succeeded() && ManBody.Succeeded())
 	{
 		Face->SetSkeletalMeshAsset(ManFace.Object);
+		static ConstructorHelpers::FClassFinder<UAnimInstance> ManFaceAnim(AedirManFaceAnimPath);
+		if (ManFaceAnim.Succeeded() && CVarAedirFaceAnimEarly.GetValueOnGameThread() != 0)
+		{
+			Face->SetAnimInstanceClass(ManFaceAnim.Class);
+		}
 	}
 }
 
 void AAedirCreature::UseManBody()
 {
-	USkeletalMesh* Body = LoadObject<USkeletalMesh>(nullptr, AedirManBodyPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	USkeletalMesh* const TrialBody = LoadBodyTrialPart(TEXT("Body"));
+	USkeletalMesh* const TrialFace = TrialBody ? LoadBodyTrialPart(TEXT("Face")) : nullptr;
+	USkeletalMesh* Body = TrialBody ? TrialBody : LoadObject<USkeletalMesh>(nullptr, AedirManBodyPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
 	if (Body && GetMesh() && GetMesh()->GetSkeletalMeshAsset() != Body)
 	{
 		GetMesh()->SetSkeletalMeshAsset(Body);
 	}
 	if (Face && Body)
 	{
+		if (TrialFace)
+		{
+			Face->SetSkeletalMeshAsset(TrialFace);
+		}
 		if (!Face->GetSkeletalMeshAsset())
 		{
 			Face->SetSkeletalMeshAsset(LoadObject<USkeletalMesh>(nullptr, AedirManFacePath, nullptr, LOAD_NoWarn | LOAD_Quiet));
@@ -167,8 +206,12 @@ void AAedirCreature::UseManBody()
 		if (FaceAnim)
 		{
 			Face->SetLeaderPoseComponent(nullptr);
-			Face->SetAnimationMode(EAnimationMode::AnimationBlueprint);
-			Face->SetAnimInstanceClass(FaceAnim);
+			// Already its own, it is not set up a second and third time.
+			if (Face->GetAnimClass() != FaceAnim)
+			{
+				Face->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+				Face->SetAnimInstanceClass(FaceAnim);
+			}
 			// It takes the body's bones once physics has moved them: taken before, it copied the animated pose, and the head
 			// stood upright where the pose had it while the struck or falling body bent and turned under it.
 			if (bFaceAfterPhysics)
@@ -273,6 +316,10 @@ void AAedirCreature::BeginPlay()
 
 	// The braies, on a body that is drawn; a build without them goes in the body's own underwear.
 	USkeletalMesh* BraiesModel = GetNetMode() != NM_DedicatedServer ? LoadObject<USkeletalMesh>(nullptr, AedirBraiesPath, nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
+	if (USkeletalMesh* TrialBraies = BraiesModel ? LoadBodyTrialPart(TEXT("Braies")) : nullptr)
+	{
+		BraiesModel = TrialBraies;
+	}
 	if (BraiesModel && GetMesh())
 	{
 		Braies = NewObject<USkeletalMeshComponent>(this, TEXT("Braies"));
@@ -331,7 +378,12 @@ void AAedirCreature::UpdateBraies()
 
 void AAedirCreature::ApplyBraiesLook()
 {
-	UMaterialInterface* Linen = LoadObject<UMaterialInterface>(nullptr, AedirLinenPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	UMaterialInterface* Linen = CVarAedirBraiesAged.GetValueOnGameThread() != 0 ? LoadObject<UMaterialInterface>(nullptr, AedirLinenAgedPath, nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
+	const bool bAged = Linen != nullptr;
+	if (!Linen)
+	{
+		Linen = LoadObject<UMaterialInterface>(nullptr, AedirLinenPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	}
 	if (!Braies)
 	{
 		return;
@@ -347,12 +399,25 @@ void AAedirCreature::ApplyBraiesLook()
 	}
 	UMaterialInstanceDynamic* Look = UMaterialInstanceDynamic::Create(Linen, Braies);
 	Look->SetVectorParameterValue(TEXT("Tint"), BraiesTint);
-	Look->SetScalarParameterValue(TEXT("WeaveCm"), BraiesWeaveCm);
-	Look->SetScalarParameterValue(TEXT("WeaveContrast"), BraiesWeaveContrast);
-	Look->SetScalarParameterValue(TEXT("WearAmount"), BraiesWear);
-	Look->SetScalarParameterValue(TEXT("StainAmount"), BraiesStain);
-	Look->SetScalarParameterValue(TEXT("Fuzz"), BraiesFuzz);
 	Look->SetScalarParameterValue(TEXT("FrayAmount"), BraiesFray);
+	if (bAged)
+	{
+		// The coarse weave's tile is 128 threads across. Each person's differ a little, the same for that person every time.
+		const FRandomStream Person(static_cast<int32>(GetTypeHash(GetName())));
+		const float Vary = FMath::Clamp(CVarAedirBraiesVary.GetValueOnGameThread(), 0.f, 1.f);
+		Look->SetScalarParameterValue(TEXT("WeaveCm"), FMath::Max(CVarAedirBraiesThreadMm.GetValueOnGameThread(), 0.1f) * 12.8f);
+		Look->SetScalarParameterValue(TEXT("Yellowing"), CVarAedirBraiesYellowing.GetValueOnGameThread() * (1.f + Person.FRandRange(-Vary, Vary)));
+		Look->SetScalarParameterValue(TEXT("Grime"), CVarAedirBraiesGrime.GetValueOnGameThread() * (1.f + Person.FRandRange(-Vary, Vary)));
+		Look->SetScalarParameterValue(TEXT("WearAmount"), BraiesWear * (1.f + Person.FRandRange(-Vary, Vary)));
+	}
+	else
+	{
+		Look->SetScalarParameterValue(TEXT("WeaveCm"), BraiesWeaveCm);
+		Look->SetScalarParameterValue(TEXT("WeaveContrast"), BraiesWeaveContrast);
+		Look->SetScalarParameterValue(TEXT("WearAmount"), BraiesWear);
+		Look->SetScalarParameterValue(TEXT("StainAmount"), BraiesStain);
+		Look->SetScalarParameterValue(TEXT("Fuzz"), BraiesFuzz);
+	}
 	Look->SetScalarParameterValue(TEXT("NearerCm"), BraiesNearerCm);
 	Look->SetScalarParameterValue(TEXT("DebugLook"), static_cast<float>(CVarAedirLinenDebug.GetValueOnGameThread()));
 	for (int32 Slot = 0; Slot < FMath::Max(Braies->GetNumMaterials(), 1); ++Slot)
@@ -797,6 +862,15 @@ void AAedirCreature::ApplyStrengthShape()
 {
 	USkeletalMeshComponent* Body = GetMesh();
 	const USkeletalMesh* BodyMesh = Body ? Body->GetSkeletalMeshAsset() : nullptr;
+	if (CVarAedirBodyTrial.GetValueOnGameThread() > 0)
+	{
+		// The trial's bodies are whole shapes of their own: neither the morph nor the thickened bones come on top of them.
+		if (Stats)
+		{
+			Stats->bBulkFromShape = true;
+		}
+		return;
+	}
 	const bool bHasMorph = BodyMesh && !StrengthMorphName.IsNone() && BodyMesh->FindMorphTarget(StrengthMorphName) != nullptr;
 	if (Stats)
 	{

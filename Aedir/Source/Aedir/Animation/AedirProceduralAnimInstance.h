@@ -136,6 +136,10 @@ private:
 	FVector GripElbowNaturalWay = FVector(-0.1f, 0.65f, 0.75f);
 	float GripElbowNaturalWeight = 1.5f;
 	float GripElbowInWeight = 1.f;
+	bool bGripElbowFullRightAhead = false;
+	FVector GripElbowFullRightWay = FVector(1.f, 0.f, 0.2f);
+	float GripElbowFullRightWeight = 4.f;
+	FVector2D GripElbowFullRightTrunkDegreesMinMax = FVector2D(35.f, 75.f);
 	float GripKeepWeight = 0.15f;
 	float GripShoulderWidthCm = 36.f;
 	float GripTrunkHalfWidthCm = 17.f;
@@ -335,6 +339,21 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0"))
 	float GripElbowInWeight = 1.f;
+
+	// Drawn far round to the right, the second elbow faces ahead, towards the foe, instead of hanging down before the trunk:
+	// the way it then lies about the body's own facing (ahead, out to its own side, down), how much it holds to that, and the
+	// trunk's turn to the right from which it starts to and by which it does fully.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand")
+	bool bGripElbowFullRightAhead = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand")
+	FVector GripElbowFullRightWay = FVector(1.f, 0.f, 0.2f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0"))
+	float GripElbowFullRightWeight = 4.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand")
+	FVector2D GripElbowFullRightTrunkDegreesMinMax = FVector2D(35.f, 75.f);
 
 	// How clearly better another way must be before the second arm leaves the one it has.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Second hand", meta=(ClampMin="0"))

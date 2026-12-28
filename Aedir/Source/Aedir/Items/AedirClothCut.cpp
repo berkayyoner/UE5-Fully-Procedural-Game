@@ -11,7 +11,7 @@ namespace AedirClothMarks
 	bool Draws(UMaterialInterface* Material)
 	{
 		const UMaterial* Base = Material ? Material->GetBaseMaterial() : nullptr;
-		return Base && (Base->GetName() == TEXT("M_AedirClothWorn") || Base->GetName() == TEXT("M_AedirLinen"));
+		return Base && (Base->GetName() == TEXT("M_AedirClothWorn") || (Base->GetName() == TEXT("M_AedirLinen") || Base->GetName() == TEXT("M_AedirLinenAged")));
 	}
 
 	void Draw(TObjectPtr<UTexture2D>& Data, UMaterialInstanceDynamic* Look, const TArray<FAedirBloodStain>& Stains,

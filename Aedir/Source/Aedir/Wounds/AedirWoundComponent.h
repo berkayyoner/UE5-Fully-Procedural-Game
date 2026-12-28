@@ -290,6 +290,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0.3"))
 	float BruiseFistRadiusCm = 2.2f;
 
+	// A fist's bruise by how hard the blow was, from the slightest that bruises to the worst: the blood spreads under the skin past
+	// the knuckles, so its mark is a hand's width across. At 0 it is BruiseFistRadiusCm at any force.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt")
+	FVector2D BruiseFistRadiusMinMaxCm = FVector2D(3.6f, 5.f);
+
+	// A fist's blow within this share of a bruise's radius of it lands on the same bruise.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0"))
+	float BruiseFistSameSpotShare = 0.75f;
+
+	// Each blow that lands on a bruise already there makes it this much larger (cm, its radius), up to BruiseMostRadiusCm.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0", Units="cm"))
+	float BruiseGrowCm = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0", Units="cm"))
+	float BruiseMostRadiusCm = 7.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Blunt", meta=(ClampMin="0.3"))
 	float BruiseBodyRadiusCm = 3.5f;
 
@@ -844,10 +860,18 @@ public:
 	float GraveSpurtLeastDeepShare = 0.4f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0"))
-	FVector2D GraveSpurtFlowMinMax = FVector2D(0.5f, 0.8f);
+	FVector2D GraveSpurtFlowMinMax = FVector2D(0.5f, 0.9f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0", ClampMax="1"))
 	float GraveSpurtLeastSeverityShare = 0.6f;
+
+	// The hands come to a wound a moment late, and until then it spurts freely to see. So that nobody dies sooner for it,
+	// the body loses only this share of the blood for a wound's first seconds (1 = all of it).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Bleeding", meta=(ClampMin="0", ClampMax="1"))
+	float BleedFirstShare = 0.75f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Bleeding", meta=(ClampMin="0", Units="s"))
+	float BleedFirstSeconds = 1.5f;
 
 	// A stab, whose depth is not told apart, reaches an artery from this badness up.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0", ClampMax="1"))
@@ -867,7 +891,7 @@ public:
 	FVector2D ArteryJetSpeedMinMax = FVector2D(60.f, 420.f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0"))
-	FVector2D ArteryDropsPerSecondMinMax = FVector2D(80.f, 4500.f);
+	FVector2D ArteryDropsPerSecondMinMax = FVector2D(40.f, 3200.f);
 
 	// Far from the eye fewer of them are thrown, from all of them at ArteryFarCmMinMax.X to ArteryFarDropsShare at .Y.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery")
@@ -877,13 +901,36 @@ public:
 	float ArteryFarDropsShare = 0.25f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0", ClampMax="1"))
-	FVector2D ArteryDropSizeMinMax = FVector2D(0.25f, 0.32f);
+	FVector2D ArteryDropSizeMinMax = FVector2D(0.22f, 0.4f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0", ClampMax="60", Units="deg"))
 	float ArteryJetSpreadDegrees = 3.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0", ClampMax="60", Units="deg"))
 	float ArteryJetWaverDegrees = 7.f;
+
+	// The stream breaks up as it leaves: it goes out in strings of drops close behind each other, each lasting ArteryStringSecondsMinMax
+	// with a gap of ArteryStringGapSecondsMinMax after it, every one its own way within ArteryJetSpreadDegrees and up to
+	// ArteryStringSpeedShare faster or slower than the next. A string winds by ArteryStringWaveDegrees and is
+	// ArteryStringSpreadDegrees wide, its ends thinner than its middle; ArteryLooseShare of the drops fly by themselves round
+	// them, also in the gaps. With both times at 0 the drops leave evenly.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery")
+	FVector2D ArteryStringSecondsMinMax = FVector2D(0.012f, 0.04f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery")
+	FVector2D ArteryStringGapSecondsMinMax = FVector2D(0.01f, 0.03f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0", ClampMax="1"))
+	float ArteryStringSpeedShare = 0.08f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0", ClampMax="30", Units="deg"))
+	float ArteryStringWaveDegrees = 1.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0", ClampMax="30", Units="deg"))
+	float ArteryStringSpreadDegrees = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0", ClampMax="1"))
+	float ArteryLooseShare = 0.18f;
 
 	// How a beat goes: up to its top in ArteryRiseShare of it, then falling away, ArteryFallPower the quicker.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Artery", meta=(ClampMin="0.01", ClampMax="0.9"))

@@ -67,6 +67,7 @@ namespace
 	constexpr float AedirAIMouseArrivedShare = 0.08f;
 	constexpr float AedirAIMouseRecoverSeconds = 0.15f;
 	constexpr float AedirAIMouseOverheadChance = 0.3f;
+	TAutoConsoleVariable<int32> CVarAedirFightCrowd(TEXT("aedir.FightCrowd"), 0, TEXT("In a fight of many only a few go at one man at once, the rest wait outside, take his back or another foe, and the pairs drift apart (1), or all go in as they come (0)."));
 	TAutoConsoleVariable<int32> CVarAedirNotSeen(TEXT("aedir.NotSeen"), 0, TEXT("The ones nobody plays do not see, hear or turn on anyone played (1): they leave the player alone even when struck."));
 	TAutoConsoleVariable<int32> CVarAedirBodyList(TEXT("aedir.BodyList"), 1, TEXT("Sight and blade clashes find the bodies around from the list of bodies (1), or by a sphere query in the physics scene (0)."));
 	TAutoConsoleVariable<int32> CVarAedirNpcStill(TEXT("aedir.NpcStill"), 0, TEXT("The ones nobody plays stand still and fight nobody (1)."));
@@ -1588,15 +1589,18 @@ void UAedirCombatComponent::ResolveHeldCollision(EAedirHand Hand, FAedirArmDynam
 		return;
 	}
 
-	// Caught fast enough, the weapon is wrenched out of the hand instead of stopping the arm.
+	// Caught fast, one's own swing stings: the blade springs back off what stopped it and shakes the arm. The hand stays
+	// closed on it, for it is the arm's own going that was stopped.
 	const float CaughtSpeed = static_cast<float>((Arm.HandVelocity + (Arm.WeaponDir - PrevDir) * (Length / FMath::Max(DeltaTime, KINDA_SMALL_NUMBER))).Size());
 	const float Strength = Creature->Stats ? Creature->Stats->Strength : AedirDefaultStat;
 	const float WrenchSpeed = (AedirWrenchSpeedBase + Strength * AedirWrenchSpeedPerStrength) * (IsGripHeld() ? AedirWrenchTwoHandShare : 1.f);
-	if (CaughtSpeed > WrenchSpeed && IsAuthoritative() && Creature->Interaction)
+	if (CaughtSpeed > WrenchSpeed)
 	{
-		UE_LOG(LogAedir, Log, TEXT("%s had %s wrenched from the hand at %.0f cm/s"), *Creature->GetName(), *Item->GetName(), CaughtSpeed);
-		Creature->Interaction->DropHeld(Hand);
-		return;
+		UE_LOG(LogAedir, Log, TEXT("%s's %s is stopped at %.0f cm/s: it springs back and shakes the arm"), *Creature->GetName(), *Item->GetName(), CaughtSpeed);
+		if (UAedirFistArms* Stung = Creature->FindComponentByClass<UAedirFistArms>())
+		{
+			Stung->ResistBlade(Hand, -Stung->BladeReboundShare, 0.f, ComputeImpactEnergy(Item->Weight + ForearmMass, CaughtSpeed), Hit.ImpactNormal);
+		}
 	}
 
 	// The swing stops at the last pose that was still clear.
@@ -6442,8 +6446,9 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 	const float Scale = static_cast<float>(Creature->GetActorScale3D().X);
 	const float Reach = (AedirAIArmReachCm + (bArmed ? Weapon->GetWeaponLength() * AedirAIWeaponReachShare : 0.f)) * Scale;
 
+	UpdateAIWait();
 	// Too far off for a fight yet: just get there, hands down.
-	if (Distance > Reach + AedirAIStanceExtraCm * Scale)
+	if (Distance > FMath::Max(Reach + AedirAIStanceExtraCm * Scale, bAIWaits ? (AIWaitRingCm + AIStandOffBandCm) * Scale : 0.f))
 	{
 		ReleaseAIFistArms();
 		CancelSwing(EAedirHand::Left);
@@ -6510,7 +6515,7 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 		}
 	}
 	UpdateAITactic(DeltaTime, Distance, bArmed);
-	const bool bPressing = AITactic == EAedirAITactic::Press;
+	const bool bPressing = AITactic == EAedirAITactic::Press && !bAIWaits;
 	// Bare-handed and done waiting for the next blow, it steps right in to where the fist is thrown from instead of waiting
 	// to drift there; armed it comes in to strike only then, and waits out beyond the foe's reach the rest of the time.
 	const bool bReadyToThrow = bFistArms && !bAIResting && bPressing && AIMousePhase == 0 && AIMouseTimer >= AIMouseWait;
@@ -6518,6 +6523,10 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 	if (bArmed && !bReadyToThrow && AIMousePhase == 0)
 	{
 		KeepAt = FMath::Max(KeepAt, Reach * AIArmedWaitShare);
+	}
+	if (bAIWaits)
+	{
+		KeepAt = FMath::Max(KeepAt, AIWaitRingCm * Scale);
 	}
 	if (CVarAedirHitLog.GetValueOnGameThread() != 0 && GetWorld() && GetWorld()->GetTimeSeconds() >= NextAIKeepLogTime)
 	{
@@ -6555,7 +6564,7 @@ void UAedirCombatComponent::UpdateAI(float DeltaTime)
 			Creature->AddMovementInput(Creature->GetActorForwardVector(), -AedirAIBackOffInput * FMath::Clamp((KeepAt - Distance) / Band + 0.4f, 0.f, 1.f));
 		}
 		// Waiting its moment it goes round the foe, not standing before it.
-		if (AITactic == EAedirAITactic::Circle && AIMousePhase == 0)
+		if ((AITactic == EAedirAITactic::Circle || bAIWaits) && AIMousePhase == 0)
 		{
 			Creature->AddMovementInput(Creature->GetActorRightVector(), AICircleInput * AICircleSide);
 		}
@@ -6628,8 +6637,22 @@ void UAedirCombatComponent::KeepFromFriends(float Reach, bool bArmed)
 	const float ArcCos = FMath::Cos(FMath::DegreesToRadians(bArmed ? AIWeaponArcDegrees : AIFistArcDegrees));
 	FVector Away = FVector::ZeroVector;
 	const AAedirCreature* InWay = nullptr;
+	const bool bDrift = CVarAedirFightCrowd.GetValueOnGameThread() != 0 && AITarget;
+	const float OtherRoom = AIOtherFightRoomCm * Scale;
+	FVector Drift = FVector::ZeroVector;
 	for (const AAedirCreature* Friend : UAedirBodyList::Of(World))
 	{
+		// People of another fight: neither its foe, nor one going at it, nor one going at the same foe.
+		if (bDrift && Friend != Creature && Friend != AITarget && Friend->Combat)
+		{
+			const AAedirCreature* His = Friend->Combat->GetAITarget();
+			const FVector From = (Self - Friend->GetActorLocation()) * FVector(1.0, 1.0, 0.0);
+			const float Cm = static_cast<float>(From.Size());
+			if (His && His != Creature && His != AITarget && Cm < OtherRoom && Cm > KINDA_SMALL_NUMBER && !(Friend->Stats && (Friend->Stats->IsDead() || Friend->Stats->IsDying() || Friend->Stats->IsKnockedOut())))
+			{
+				Drift += From / Cm * (1.f - Cm / OtherRoom);
+			}
+		}
 		// One too far off to crowd it or stand in its blow is passed over before anything else is asked of it.
 		const FVector To = (Friend->GetActorLocation() - Self) * FVector(1.0, 1.0, 0.0);
 		const float Apart = static_cast<float>(To.Size());
@@ -6663,6 +6686,10 @@ void UAedirCombatComponent::KeepFromFriends(float Reach, bool bArmed)
 	if (!Away.IsNearlyZero())
 	{
 		Creature->AddMovementInput(Away.GetClampedToMaxSize(1.0), AIFriendRoomInput);
+	}
+	if (!Drift.IsNearlyZero())
+	{
+		Creature->AddMovementInput(Drift.GetClampedToMaxSize(1.0), AIOtherFightInput);
 	}
 	bAIFriendInWay = InWay != nullptr;
 	UE_CLOG(bAIFriendInWay && CVarAedirHitLog.GetValueOnGameThread() != 0 && GFrameCounter % 20 == 0, LogAedir, Log, TEXT("[NpcFriend] %s holds its blow: %s stands where it would go"), *Creature->GetName(), *InWay->GetName());
@@ -7683,6 +7710,9 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 
 	// Which foes friends of its own already fight, and by how many.
 	TMap<const AAedirCreature*, int32> FoughtByFriends;
+	// And how many of those stand nearer to that foe than it does.
+	const bool bCrowd = CVarAedirFightCrowd.GetValueOnGameThread() != 0;
+	TMap<const AAedirCreature*, int32> NearerFriends;
 	for (AAedirCreature* Friend : UAedirBodyList::Of(World))
 	{
 		if (bBodyList && Friend != Creature && ReachesBody(OwnerLocation, AISightRange, Friend))
@@ -7696,6 +7726,11 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 		if (const AAedirCreature* Fought = Friend->Combat->GetAITarget())
 		{
 			FoughtByFriends.FindOrAdd(Fought)++;
+			if (bCrowd)
+			{
+				const double Keep = Fought == AITarget && !bAIWaits ? AIPlaceKeepCm : 0.0;
+				NearerFriends.FindOrAdd(Fought) += FVector::Dist2D(Friend->GetActorLocation(), Fought->GetActorLocation()) < FVector::Dist2D(OwnerLocation, Fought->GetActorLocation()) - Keep ? 1 : 0;
+			}
 		}
 	}
 
@@ -7743,7 +7778,11 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 			const double Near = FMath::Clamp((Raw - AICloseFoeCm * Scale) / FMath::Max(AICloseFoeCm * Scale, 1.0), 0.0, 1.0);
 			Distance += FoughtByFriends.FindRef(Candidate) * AIPairUpExtraCm * Near;
 		}
-		if (Candidate == AITarget && !bOut)
+		// Enough on him already, nearer than it: any other foe comes first, but one coming at it is fought all the same.
+		const bool bFull = bCrowd && !bGrudge && NearerFriends.FindRef(Candidate) >= GetMostOn(Candidate)
+			&& !(Candidate->Combat && Candidate->Combat->GetAITarget() == Creature);
+		Distance += bFull ? AICrowdedFoeCm : 0.f;
+		if (Candidate == AITarget && !bOut && !bFull)
 		{
 			Distance -= AIFocusKeepCm;
 		}
@@ -7791,6 +7830,7 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 		UE_CLOG(BestTarget != AITarget, LogAedir, Log, TEXT("[NpcFoe] %s turns to %s (%d of its friends on it)%s"), *Creature->GetName(), *BestTarget->GetName(), FoughtByFriends.FindRef(BestTarget), BestTarget == Striker ? TEXT(", struck by it") : TEXT(""));
 		AITarget = BestTarget;
 		AILastSeenTime = Now;
+		AIAheadOfMe = NearerFriends.FindRef(BestTarget);
 		return;
 	}
 
@@ -7806,6 +7846,47 @@ void UAedirCombatComponent::UpdateAITarget(double Now)
 		UE_LOG(LogAedir, Log, TEXT("[Npc] %s loses %s: %s"), *Creature->GetName(), *GetNameSafe(AITarget), !IsValid(AITarget) ? TEXT("gone") : AITarget->Stats && AITarget->Stats->IsDead() ? TEXT("dead") : TEXT("out of sight too long"));
 		AITarget = nullptr;
 	}
+}
+
+int32 UAedirCombatComponent::GetMostOn(const AAedirCreature* Foe) const
+{
+	const float Own = Creature && Creature->Stats ? Creature->Stats->GetStrengthGrowth() : 1.f;
+	const float His = Foe && Foe->Stats ? Foe->Stats->GetStrengthGrowth() : 1.f;
+	return FMath::Clamp(FMath::RoundToInt32(AIMostOnOne * His / FMath::Max(Own, 0.1f)), FMath::Max(AIMostOnOne, 1), FMath::Max(AIMostOnOneStrong, AIMostOnOne));
+}
+
+void UAedirCombatComponent::UpdateAIWait()
+{
+	const bool bWas = bAIWaits;
+	const UWorld* World = GetWorld();
+	const AAedirCreature* Foe = AITarget.Get();
+	const int32 Most = GetMostOn(Foe);
+	bAIWaits = CVarAedirFightCrowd.GetValueOnGameThread() != 0 && World && Foe && AIAheadOfMe >= Most && !(Foe->Combat && Foe->Combat->GetAITarget() == Creature);
+	if (!bAIWaits)
+	{
+		UE_CLOG(bWas, LogAedir, Log, TEXT("[NpcCrowd] %s goes in at %s: there is room"), *Creature->GetName(), *GetNameSafe(Foe));
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	if (Now >= AINextChance && Now >= AIChanceUntil && AIAheadOfMe == Most)
+	{
+		const FVector ToMe = (Creature->GetActorLocation() - Foe->GetActorLocation()).GetSafeNormal2D();
+		const bool bBehind = FVector::DotProduct(Foe->GetActorForwardVector(), ToMe) < FMath::Cos(FMath::DegreesToRadians(AIChanceBehindDegrees));
+		const bool bReels = Foe->Balance && (Foe->Balance->IsStumbling() || Foe->Balance->GetBalance() < AIChanceBelowBalance);
+		if (bBehind || bReels)
+		{
+			AIChanceUntil = Now + FMath::FRandRange(AIChanceSecondsMinMax.X, AIChanceSecondsMinMax.Y);
+			AINextChance = AIChanceUntil + FMath::FRandRange(AIChancePauseSecondsMinMax.X, AIChancePauseSecondsMinMax.Y);
+			SetAITactic(EAedirAITactic::Press, bBehind ? TEXT("the foe's back is turned") : TEXT("the foe reels"));
+		}
+	}
+	bAIWaits = Now >= AIChanceUntil;
+	if (bAIWaits)
+	{
+		// Round to his back by the shorter way.
+		AICircleSide = FVector::CrossProduct(Foe->GetActorForwardVector(), Creature->GetActorLocation() - Foe->GetActorLocation()).Z > 0.0 ? -1.f : 1.f;
+	}
+	UE_CLOG(bAIWaits != bWas, LogAedir, Log, TEXT("[NpcCrowd] %s %s %s, %d of its side nearer to him"), *Creature->GetName(), bAIWaits ? TEXT("waits outside about") : TEXT("takes a chance at"), *Foe->GetName(), AIAheadOfMe);
 }
 
 bool UAedirCombatComponent::HasClearLineTo(const AAedirCreature* Target) const
@@ -7883,6 +7964,12 @@ void UAedirCombatComponent::KeepAwayGivenUp(float DeltaTime)
 		return;
 	}
 	SetAIFleeing(false);
+	// Once on its knees it stays there, however near anybody comes.
+	if (Creature->Gesture && Creature->Gesture->StaysKneeling())
+	{
+		AIKeepingAway = nullptr;
+		return;
+	}
 	// Hands up, it keeps its distance: a foe on its feet coming too near, it backs away from, facing it.
 	const AAedirCreature* Nearest = nullptr;
 	double NearestCm = AISurrenderKeepAwayCm * Creature->GetActorScale3D().X;

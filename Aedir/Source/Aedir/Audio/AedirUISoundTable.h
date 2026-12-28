@@ -153,6 +153,11 @@ struct AEDIR_API FAedirUISoundEntry
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound", meta=(ClampMin="0", Units="s"))
 	float MinGapSeconds = 0.03f;
+
+	// Heard again while its last one still rings, the last one fades out over this long, so the tails of a long, soft
+	// sound do not pile up in a fast run through a menu. 0 lets it ring on.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|UISound", meta=(ClampMin="0", ClampMax="2", Units="s"))
+	float FadeLastSeconds = 0.f;
 };
 
 // The one table every menu, item and moment sound is played through. Its defaults are the sounds made for Aedir under

@@ -21,11 +21,14 @@ namespace
 		float PitchMax;
 		float MinGap;
 		float VolumeJitterDb = 0.f;
+		float FadeLast = 0.f;
 	};
 
 	const FAedirUISoundSource UISoundSources[] =
 	{
-		{ EAedirUISound::MenuHover, TEXT("UI"), TEXT("S_UI_Hover"), 3, 1.f, 1.f, 1.f, 0.035f },
+		// A deep, soft drum with a tail: each new one fades the last out sooner than a third may start, so a fast run over
+		// many rows is never more than two at once.
+		{ EAedirUISound::MenuHover, TEXT("UI"), TEXT("S_UI_Hover"), 3, 1.f, 1.f, 1.f, 0.12f, 0.f, 0.1f },
 		{ EAedirUISound::MenuConfirm, TEXT("UI"), TEXT("S_UI_Confirm"), 3, 1.f, 1.f, 1.f, 0.05f },
 		{ EAedirUISound::MenuBack, TEXT("UI"), TEXT("S_UI_Back"), 3, 1.f, 1.f, 1.f, 0.05f },
 		{ EAedirUISound::MenuTab, TEXT("UI"), TEXT("S_UI_Tab"), 3, 1.f, 1.f, 1.f, 0.05f },
@@ -148,6 +151,7 @@ UAedirUISoundTable::UAedirUISoundTable()
 	for (const FAedirUISoundSource& Source : UISoundSources)
 	{
 		Entries.Add(MakeEntry(Source.Sound, Source.Folder, Source.Stem, Source.Takes, Source.Volume, Source.PitchMin, Source.PitchMax, Source.MinGap, Source.VolumeJitterDb));
+		Entries.Last().FadeLastSeconds = Source.FadeLast;
 	}
 	for (int32 Kind = 0; Kind < static_cast<int32>(EAedirItemSoundKind::Count); ++Kind)
 	{

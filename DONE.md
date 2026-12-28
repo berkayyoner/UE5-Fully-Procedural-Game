@@ -1039,3 +1039,8 @@ Swing keeps the point on the enemy to half the mouse travel then opens round beh
 - Lying down moved from held Ctrl to held Space: a tap on Space jumps (0.44 s after the press), a tap on Ctrl keeps the crouch, held Ctrl crouches only while held
 - A blow to the body takes the hold over 0.3 to 0.4 s instead of in one frame: the hips sink 5 to 13 cm and rise again, a felling blow lets the body down over about 0.7 s
 - Two-handed blade between the middle and 60% left keeps its point 3 to 15 degrees off the foe, the right wrist bending up on the way
+- Rain starts without the 16 s drop to 5 fps, and far rain no longer leaves a pale rim round the hair
+- Village doors follow the hand, open to walking and ramming, latch and lock, at 60 fps (aedir.DoorByHand, off until checked at 30 and 20)
+- Surrendered people sink onto their knees while still, followers keep their orders at 60 fps
+- One's own press or pull no longer opens the hand on a stuck weapon, a swing caught by something hard rebounds instead of disarming; the drop needs a cause from outside (not yet measured in play)
+- Hovering a menu row plays a deeper drum with a short hall, quiet behind the music, never more than two at once

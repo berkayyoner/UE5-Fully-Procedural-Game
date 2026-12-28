@@ -1272,6 +1272,7 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 
 	// A bruise is as wide as what struck touched the skin, and another blow lands on it only within its own width.
 	uint8 BruiseMm = 0;
+	float SameSpot = BruiseSameSpotShare;
 	if (Type == EAedirWoundType::Bruise)
 	{
 		float Contact = BruiseBodyRadiusCm;
@@ -1280,7 +1281,9 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 			UPrimitiveComponent* Weapon = Cast<UPrimitiveComponent>(Striker);
 			if (Striker->IsA<USkeletalMeshComponent>() && !SprayStrikerBone.IsNone())
 			{
-				Contact = BruiseFistRadiusCm;
+				const bool bByForce = BruiseFistRadiusMinMaxCm.Y > 0.0;
+				Contact = bByForce ? FMath::Lerp(static_cast<float>(BruiseFistRadiusMinMaxCm.X), static_cast<float>(BruiseFistRadiusMinMaxCm.Y), FMath::Clamp(Severity, 0.f, 1.f)) : BruiseFistRadiusCm;
+				SameSpot = bByForce ? BruiseFistSameSpotShare : SameSpot;
 			}
 			else if (Weapon)
 			{
@@ -1292,14 +1295,14 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 		UE_CLOG(CVarAedirSkinBloodLog.GetValueOnGameThread() != 0, LogAedir, Log, TEXT("[Wounds] bruise on %s from %s: %.1f cm across"), *ResolvedBone.ToString(), *GetNameSafe(SprayStriker.Get()), Contact * 2.f);
 	}
 	const float Scale = FMath::Max(static_cast<float>(Mesh->GetComponentScale().X), 0.01f);
-	const float Merge = Type == EAedirWoundType::Bruise ? BruiseSameSpotShare * static_cast<float>(BruiseMm) * 0.1f / Scale : MergeCm > 0.f ? MergeCm : WoundMergeDistance;
+	const float Merge = Type == EAedirWoundType::Bruise ? SameSpot * static_cast<float>(BruiseMm) * 0.1f / Scale : MergeCm > 0.f ? MergeCm : WoundMergeDistance;
 	// On the face, a wound at one eye merges only with one at the same eye, and one at neither with one at neither: the
 	// eyes lie nearer each other than wounds merge.
 	const bool bFace = WoundIsFace(ResolvedBone);
 	const int32 Eye = bFace ? UAedirEyeComponent::FindEyeAt(GetOwner(), WorldLocation) : INDEX_NONE;
 	FAedirWound* Existing = ActiveWounds.FindByPredicate([&](const FAedirWound& Wound)
 	{
-		return Wound.Bone == ResolvedBone && Wound.Type == Type && FVector::Dist(Wound.Offset, LocalOffset) <= (Type == EAedirWoundType::Bruise ? FMath::Max(Merge, BruiseSameSpotShare * Wound.BruiseMm * 0.1f / Scale) : Merge)
+		return Wound.Bone == ResolvedBone && Wound.Type == Type && FVector::Dist(Wound.Offset, LocalOffset) <= (Type == EAedirWoundType::Bruise ? FMath::Max(Merge, SameSpot * Wound.BruiseMm * 0.1f / Scale) : Merge)
 			&& (!bFace || UAedirEyeComponent::FindEyeAt(GetOwner(), Reference.TransformPosition(Wound.Offset)) == Eye);
 	});
 
@@ -1320,6 +1323,10 @@ void UAedirWoundComponent::OpenWound(FName ResolvedBone, const FVector& WorldLoc
 	if (Existing)
 	{
 		Existing->Severity255 = bAdd ? static_cast<uint8>(FMath::Min(255, static_cast<int32>(Existing->Severity255) + static_cast<int32>(AddedSeverity255))) : FMath::Max(Existing->Severity255, AddedSeverity255);
+		if (Type == EAedirWoundType::Bruise && ServerTime - Existing->StartServerTime > WoundSameBlowSeconds && Existing->BruiseMm * 0.1f < BruiseMostRadiusCm)
+		{
+			Existing->BruiseMm = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(FMath::Min(Existing->BruiseMm * 0.1f + BruiseGrowCm, BruiseMostRadiusCm) * 10.f), 3, 255));
+		}
 		Existing->StartServerTime = ServerTime;
 		if (bToBone && !Existing->bToBone)
 		{
@@ -2111,7 +2118,22 @@ void UAedirWoundComponent::UpdateJets(float DeltaTime, const UAedirStatsComponen
 		}
 		const float Pressed = FMath::Clamp((1.f - Kept) / FMath::Max(ArteryPressedShare, 0.01f), 0.f, 1.f);
 		const float Open = 1.f - Pressed * (1.f - FMath::Clamp(ArteryPressedLeastOpen, 0.f, 1.f));
-		constexpr double Step = 0.005;
+		constexpr double Step = 0.0025;
+		// The string leaving now: from when to when, when the next begins, its way, its speed and where in its winding it starts.
+		struct FJetString
+		{
+			double From = 0.0;
+			double Till = 0.0;
+			double Next = 0.0;
+			FVector Aim = FVector::UpVector;
+			FVector Across = FVector::ForwardVector;
+			float Speed = 1.f;
+			float Phase = 0.f;
+		};
+		FJetString Cord;
+		double CordBeat = -1.0;
+		FRandomStream Cords;
+		const bool bCords = ArteryStringSecondsMinMax.Y > 0.0;
 		for (double At = Begin; At < End; At += Step)
 		{
 			RunHeart(At);
@@ -2140,13 +2162,50 @@ void UAedirWoundComponent::UpdateJets(float DeltaTime, const UAedirStatsComponen
 					Gap = Aim.RotateAngleAxis(ArteryPressedSideDegrees * Pressed, FVector::CrossProduct(LocalOut, Round).GetSafeNormal());
 				}
 			}
+			if (bCords)
+			{
+				// Told off from the beat's own beginning, so they are the same however the time is cut into looks.
+				if (CordBeat != Began)
+				{
+					CordBeat = Began;
+					Cords.Initialize(static_cast<int32>(FMath::Fmod(Began * 1000.0, 1.0e6)) * 31 + GetTypeHash(Bone));
+					Cord.Next = Began;
+				}
+				while (Cord.Next <= At)
+				{
+					Cord.From = Cord.Next;
+					Cord.Till = Cord.From + FMath::Max(Cords.FRandRange(ArteryStringSecondsMinMax.X, ArteryStringSecondsMinMax.Y), 0.002);
+					Cord.Next = Cord.Till + FMath::Max(Cords.FRandRange(ArteryStringGapSecondsMinMax.X, ArteryStringGapSecondsMinMax.Y), 0.0);
+					Cord.Aim = Cords.VRandCone(Gaps[Cords.RandRange(0, 2)], FMath::DegreesToRadians(FMath::Lerp(ArteryJetSpreadDegrees, ArteryPressedSpreadDegrees, Pressed)));
+					Cord.Across = FVector::CrossProduct(Cord.Aim, Cords.VRand()).GetSafeNormal();
+					Cord.Speed = 1.f + Cords.FRandRange(-ArteryStringSpeedShare, ArteryStringSpeedShare);
+					Cord.Phase = Cords.FRandRange(0.f, UE_TWO_PI);
+				}
+			}
 			for (; Debt >= 1.f; Debt -= 1.f)
 			{
 				const bool bSeeps = FMath::FRand() > Open;
+				if (bCords && !bSeeps && FMath::FRand() >= ArteryLooseShare)
+				{
+					// In a gap none leave: what would have is in the strings before and after.
+					const double When = At + FMath::FRandRange(0.0, Step);
+					if (When > Cord.Till)
+					{
+						continue;
+					}
+					const float Along = static_cast<float>((When - Cord.From) / (Cord.Till - Cord.From));
+					// It winds once in some 25 ms, a hand's width of it.
+					const float Wound = FMath::DegreesToRadians(ArteryStringWaveDegrees) * FMath::Sin(Cord.Phase + static_cast<float>(When - Cord.From) * 250.f);
+					const FVector Out = FMath::VRandCone((Cord.Aim + Cord.Across * Wound).GetSafeNormal(), FMath::DegreesToRadians(FMath::Lerp(ArteryStringSpreadDegrees, ArteryPressedSpreadDegrees * 0.5f, Pressed)));
+					const float Speed = FMath::Lerp(static_cast<float>(ArteryJetSpeedMinMax.X), static_cast<float>(ArteryJetSpeedMinMax.Y), FMath::Sqrt(Pressure * Strength)) * Cord.Speed * FMath::FRandRange(0.985f, 1.015f) * FMath::Lerp(1.f, ArteryPressedSpeedShare, Pressed);
+					const float Thick = FMath::Sin(UE_PI * FMath::Clamp(Along, 0.05f, 0.95f));
+					Blood.SpawnJetDrop(Mesh, Bone, Local, Out * Speed, When, FMath::Lerp(static_cast<float>(ArteryDropSizeMinMax.X), static_cast<float>(FMath::Max(ArteryDropSizeMinMax.X, ArteryDropSizeMinMax.Y)), Thick * FMath::FRandRange(0.6f, 1.f)));
+					continue;
+				}
 				// As the square root of the pressure behind it, as a liquid leaves a hole.
 				const float Speed = bSeeps ? ArterySeepSpeed * FMath::FRandRange(0.4f, 1.f)
-					: FMath::Lerp(static_cast<float>(ArteryJetSpeedMinMax.X), static_cast<float>(ArteryJetSpeedMinMax.Y), FMath::Sqrt(Pressure * Strength)) * FMath::FRandRange(0.9f, 1.05f) * FMath::Lerp(1.f, ArteryPressedSpeedShare, Pressed);
-				const FVector Out = FMath::VRandCone(bSeeps ? LocalOut : Gaps[FMath::RandRange(0, 2)], FMath::DegreesToRadians(bSeeps ? ArterySeepSpreadDegrees : FMath::Lerp(ArteryJetSpreadDegrees, ArteryPressedSpreadDegrees, Pressed)));
+					: FMath::Lerp(static_cast<float>(ArteryJetSpeedMinMax.X), static_cast<float>(ArteryJetSpeedMinMax.Y), FMath::Sqrt(Pressure * Strength)) * (bCords ? FMath::FRandRange(0.7f, 1.05f) : FMath::FRandRange(0.9f, 1.05f)) * FMath::Lerp(1.f, ArteryPressedSpeedShare, Pressed);
+				const FVector Out = FMath::VRandCone(bSeeps ? LocalOut : Gaps[FMath::RandRange(0, 2)], FMath::DegreesToRadians(bSeeps ? ArterySeepSpreadDegrees : FMath::Lerp(ArteryJetSpreadDegrees * (bCords ? 2.f : 1.f), ArteryPressedSpreadDegrees, Pressed)));
 				const float Size = static_cast<float>(FMath::FRandRange(ArteryDropSizeMinMax.X, FMath::Max(ArteryDropSizeMinMax.X, ArteryDropSizeMinMax.Y))) * (bSeeps ? 0.5f : 1.f);
 				Blood.SpawnJetDrop(Mesh, Bone, Local, Out * Speed, At + FMath::FRandRange(0.0, Step), Size);
 			}
@@ -2271,7 +2330,10 @@ float UAedirWoundComponent::ComputeTotalBleedRate(double Now) const
 	float Total = 0.f;
 	for (const FAedirWound& Wound : ActiveWounds)
 	{
-		Total += ComputeBleedRate(Wound.Type, Wound.GetSeverity(), static_cast<float>(Now - Wound.StartServerTime), GetBleedScale(Wound)) * GetPressKept(Wound);
+		const float Age = static_cast<float>(Now - Wound.StartServerTime);
+		// Before the hands are there less of it counts as lost: they come a moment late, and nobody dies sooner for it.
+		const float First = Age < BleedFirstSeconds ? FMath::Clamp(BleedFirstShare, 0.f, 1.f) : 1.f;
+		Total += ComputeBleedRate(Wound.Type, Wound.GetSeverity(), Age, GetBleedScale(Wound)) * GetPressKept(Wound) * First;
 	}
 
 	return Total;

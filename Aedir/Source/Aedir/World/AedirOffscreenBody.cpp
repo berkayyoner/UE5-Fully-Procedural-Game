@@ -11,6 +11,7 @@
 #include "Items/AedirCatalogItem.h"
 #include "Items/AedirClothSoilComponent.h"
 #include "Items/AedirInteractionComponent.h"
+#include "LandscapeProxy.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Npc/AedirNpc.h"
 #include "Physics/AedirBalanceComponent.h"
@@ -25,6 +26,8 @@ namespace
 	// The ground is looked for this far above and below a place (cm).
 	constexpr float OffscreenGroundUpCm = 500.f;
 	constexpr float OffscreenGroundDownCm = 3000.f;
+	// The land itself is looked for from this far above and below a place (cm), whatever stands on it.
+	constexpr float OffscreenLandReachCm = 50000.f;
 	// A wound opened off-screen is laid on the skin found by a line from this far out (cm) in to its bone.
 	constexpr float OffscreenWoundReachCm = 40.f;
 	// Where no skin is found that way, it lies this far out from the bone (cm).
@@ -444,11 +447,22 @@ bool FAedirOffscreenBody::FindGround(const UWorld* World, const FVector& Near, F
 	Ground.AddObjectTypesToQuery(ECC_WorldStatic);
 	FCollisionQueryParams Query(SCENE_QUERY_STAT(AedirOffscreenGround), false, Ignore);
 	Query.bReturnPhysicalMaterial = OutMaterial != nullptr;
-	FHitResult Hit;
-	if (!World->LineTraceSingleByObjectType(Hit, Near + FVector(0.f, 0.f, OffscreenGroundUpCm), Near - FVector(0.f, 0.f, OffscreenGroundDownCm), Ground, Query))
+	// Of all that lies under and over the place the nearest to its own height: a room's floor and not the roof over it.
+	TArray<FHitResult> Hits;
+	World->LineTraceMultiByObjectType(Hits, Near + FVector(0.f, 0.f, OffscreenGroundUpCm), Near - FVector(0.f, 0.f, OffscreenGroundDownCm), Ground, Query);
+	const FHitResult* Nearest = nullptr;
+	for (const FHitResult& Each : Hits)
+	{
+		if (!Each.bStartPenetrating && (!Nearest || FMath::Abs(Each.ImpactPoint.Z - Near.Z) < FMath::Abs(Nearest->ImpactPoint.Z - Near.Z)))
+		{
+			Nearest = &Each;
+		}
+	}
+	if (!Nearest)
 	{
 		return false;
 	}
+	const FHitResult& Hit = *Nearest;
 	OutGround = Hit.ImpactPoint;
 	OutNormal = Hit.ImpactNormal;
 	if (OutMaterial)
@@ -456,6 +470,26 @@ bool FAedirOffscreenBody::FindGround(const UWorld* World, const FVector& Near, F
 		*OutMaterial = Hit.PhysMaterial.Get();
 	}
 	return true;
+}
+
+bool FAedirOffscreenBody::FindLand(const UWorld* World, const FVector& Near, FVector& OutGround)
+{
+	if (!World)
+	{
+		return false;
+	}
+	TArray<FHitResult> Hits;
+	World->LineTraceMultiByObjectType(Hits, Near + FVector(0.f, 0.f, OffscreenLandReachCm), Near - FVector(0.f, 0.f, OffscreenLandReachCm), FCollisionObjectQueryParams(ECC_WorldStatic),
+		FCollisionQueryParams(SCENE_QUERY_STAT(AedirOffscreenLand), false));
+	const FHitResult* Land = Hits.FindByPredicate([](const FHitResult& Each) { return Each.GetActor() && Each.GetActor()->IsA<ALandscapeProxy>(); });
+	if (Land)
+	{
+		OutGround = Land->ImpactPoint;
+		return true;
+	}
+	// A map without a landscape: whatever ground is nearest the place's own height.
+	FVector Normal;
+	return FindGround(World, Near, OutGround, Normal);
 }
 
 void FAedirOffscreenBody::StoreBody(const AAedirNpc& Npc, double Clock, FAedirOffscreenRecord& Record)

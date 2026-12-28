@@ -74,6 +74,31 @@ struct FAedirCutSectionLook
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="1"))
 	float BoneLeastShare = 0.6f;
 
+	// In the neck, in front of the bone, the windpipe, the gullet behind it and an artery on either side are cut through too:
+	// how wide each is, wall and all, and its wall (cm); how far the windpipe lies under the skin of the throat, how far out
+	// to the sides the arteries lie, and how deep one sees into them.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
+	FVector2D WindpipeAcrossWallCm = FVector2D(2.1f, 0.22f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
+	FVector2D GulletAcrossWallCm = FVector2D(1.3f, 0.4f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers")
+	FVector2D NeckArteryAcrossWallCm = FVector2D(0.8f, 0.13f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", Units="cm"))
+	float WindpipeUnderSkinCm = 1.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", Units="cm"))
+	float NeckArteryAsideCm = 2.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0.1", Units="cm"))
+	float TubeDeepCm = 2.5f;
+
+	// How unlike in shade two muscles beside each other are (0 all alike).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0", ClampMax="1"))
+	float MuscleShadeApart = 0.8f;
+
 	// How many times over the notches in the skin's cut edge at the shoulder, the hip and the neck are evened out.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Wounds|Layers", meta=(ClampMin="0"))
 	int32 EdgeSmoothTimes = 10;
@@ -95,13 +120,21 @@ struct FAedirMuscleLine
 	int32 Muscle = 0;
 };
 
+// A pipe the cut goes through, square to it: where, how wide it is, and its hollow.
+struct FAedirCutTube
+{
+	FVector At = FVector::ZeroVector;
+	double Outer = 0.0;
+	double Inner = 0.0;
+};
+
 // The cut face of a limb made as a real surface.
 struct FAedirCutFace
 {
 	TArray<FVector> Vertices;
 	TArray<FVector> Normals;
 	TArray<FVector2D> UV;
-	// Red: 1 at the skin's cut edge, over the fat, to 0 on the muscle.
+	// Red: 1 at the skin's cut edge, over the fat, to 0 on the muscle. Green: the shade of the muscle there.
 	TArray<FColor> Colors;
 	TArray<int32> Triangles;
 	// How far each point lies from the skin's cut edge (cm).
@@ -125,6 +158,6 @@ namespace AedirCutSection
 
 	// The face over Shape (triangles lying on the plane through Origin, three points each), looking the way of Out: the muscles
 	// by where their surfaces cross the plane, sunk round Bone (triangles on the plane too). SkirtCm over 0 lets its edge go
-	// back that far under the skin round it.
-	FAedirCutFace Make(const TArray<FVector>& Shape, const TArray<FVector>& Bone, const TArray<FAedirMuscleLine>& Muscles, const FVector& Origin, const FVector& Out, const FAedirCutSectionLook& Look, int32 Seed, float SkirtCm);
+	// back that far under the skin round it. Open where Tubes go in.
+	FAedirCutFace Make(const TArray<FVector>& Shape, const TArray<FVector>& Bone, const TArray<FAedirMuscleLine>& Muscles, const FVector& Origin, const FVector& Out, const FAedirCutSectionLook& Look, int32 Seed, float SkirtCm, const TArray<FAedirCutTube>& Tubes = TArray<FAedirCutTube>());
 }

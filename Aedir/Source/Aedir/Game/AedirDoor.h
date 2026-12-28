@@ -82,6 +82,8 @@ public:
 	void TakeHandle();
 	void LetGoOfHandle();
 	bool IsHandOn() const { return HandsOn > 0; }
+	// Before a dev command sets somebody down elsewhere: their limbs are dragged there in one frame, and would fling a door on the way.
+	static void LetBodiesPass(const UWorld* World, float Seconds);
 
 	// Whether the player's hand takes doors by the handle and bodies push them (aedir.DoorByHand); else one press swings them.
 	static bool IsByHand();
@@ -138,6 +140,10 @@ private:
 	// Being swung by the spring to where it was told; else only hands, bodies and the hinge's own friction move it.
 	bool bDriven = false;
 	int32 HandsOn = 0;
+	// Let go of nearly shut: it slides to, though it was still going the other way.
+	bool bSlidingTo = false;
+	// Bodies and people pass through the leaf for this long yet (LetBodiesPass).
+	float PassLeft = 0.f;
 	UPROPERTY(EditAnywhere, Category="Aedir|Door")
 	bool bLocked = false;
 

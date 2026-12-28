@@ -69,6 +69,8 @@ struct AEDIR_API FAedirGaitState
 	// forward, the elbows bent).
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	float HoistPoseShare = 0.f;
+	// How much of the slack pose's bends a body down keeps (less once it stretches out to rest).
+	float LimpBendShare = 1.f;
 
 	UPROPERTY(BlueprintReadOnly, Category="Aedir|Gait")
 	float HoistHipBend = 0.f;
@@ -668,6 +670,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0", Units="cm"))
 	float FootRoomFromRiseCm = 12.f;
 
+	// A place too steep to stand on is the side of a stone: its top is looked for up to this much further on (aedir.StepOver).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0", Units="cm"))
+	float FootFurtherMostCm = 36.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0", Units="cm"))
 	float FootHalfLengthCm = 9.f;
 
@@ -677,9 +683,27 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0", Units="cm"))
 	float FootWallRoomCm = 14.f;
 
+	// Only a cut this deep (share of the way to the bone) bends the body over it: not at all up to X, in full from Y on. A cut
+	// just through the skin into the muscle is 0.25 deep.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainWoundDeepMinMax = FVector2D(0.35, 0.5);
+
 	// Things no higher than this over the ground (a knee; for a body of size 1) are walked onto and over (aedir.StepOver).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="5", Units="cm"))
-	float StepOntoCm = 48.f;
+	float StepOntoCm = 52.f;
+
+	// With one foot more than this over the other, it is on a step, and the hips go with the foot that carries (aedir.StepOver).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="1", Units="cm"))
+	float HipStepFromCm = 8.f;
+
+	// Stepping down, the hips go this share of the way down over the carrying leg's bending knee before the foot is on the
+	// ground, so the leg reaches it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(ClampMin="0", ClampMax="1"))
+	float StepDownHipShare = 0.65f;
+
+	// On a step the hips rise and sink no faster than this, X standing to Y at a full run.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Footing", meta=(Units="cm/s"))
+	FVector2D StepHipSpeedMinMax = FVector2D(140.0, 340.0);
 
 	// The capsule goes up or down a step in one frame: more than this off the slope it walks on, and the body stays where it
 	// was and follows as the legs carry it.
@@ -1051,6 +1075,8 @@ public:
 	// How much the hands press the wound of that number now: each hand on it counts from 0 (off it, NearCmMinMax.Y away or
 	// more) to 1 (within NearCmMinMax.X, all the way there), so 0 to 2.
 	float GetWoundPressHands(int32 WoundId, const FVector2D& NearCmMinMax) const;
+	// That hand (0 left, 1 right) lies on a wound now, or is more than half way there.
+	bool IsPressingWound(int32 Slot) const { return PressWoundId[Slot] != INDEX_NONE && ClutchAlpha[Slot] > 0.5f; }
 	// Dev: each hand's wound, how far it is in and how far off its place, for aedir.MortalLog.
 	FString DescribePress() const;
 
@@ -2002,14 +2028,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0.05", Units="s"))
 	float PainOutSeconds = 2.5f;
 
-	// The bend is made by the hips this share and by the back the rest; the neck hangs PainNeckDegrees further at the most
-	// forward. At the most the hips go PainHipBackCm back, which keeps the weight over the feet, and the knees give by
+	// The bend is made by the hips this share and by the back the rest; the head looks down towards the wound, bent
+	// PainNeckDegreesMinMax further forward than the chest, X for a slight bend to Y at the most forward. At the most the hips go PainHipBackCm back, which keeps the weight over the feet, and the knees give by
 	// PainKneeGiveCm.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", ClampMax="1"))
 	float PainHipHingeShare = 0.4f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", ClampMax="60", Units="deg"))
-	float PainNeckDegrees = 15.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain")
+	FVector2D PainNeckDegreesMinMax = FVector2D(8.0, 16.0);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Gait|Pain", meta=(ClampMin="0", Units="cm"))
 	float PainHipBackCm = 16.f;
@@ -2117,11 +2143,16 @@ private:
 	bool LookDown(const FVector& WorldXY, float BottomZ, FVector& OutLocation, FVector& OutNormal, const TCHAR*& OutFault) const;
 	// A wall on the way from the body to a spot at a step's height: how far along it a foot may go short of it.
 	bool FindWallBefore(const FVector& WorldXY, float BottomZ, FVector& OutSpot) const;
+	// How high the ground under the body's weight is, with one foot up on a step: that of the foot it stands on, and with both
+	// down, going from the lower to the higher as the hips pass from over the one to over the other.
+	float GetWeightGroundZ(const FVector (&Contact)[2], const FVector& Hips) const;
 	// Lets the capsule onto knee-high things, and gives back how far it went up (or down) a step in this frame.
 	float TakeCapsuleStep(UAedirCharacterMovementComponent* Movement, float BottomZ, bool bAirborne, float ActorScale);
 	FVector CapsuleWas = FVector::ZeroVector;
 	bool bCapsuleKnown = false;
 	float CapsuleStepBefore = -1.f;
+	// The hips are still on their way up or down a step.
+	bool bHipsOnStep = false;
 	// Dev (aedir.FootCheck): a foot just set down where none can stand is logged.
 	void CheckFooting(int32 Foot, float BottomZ) const;
 	// The every-frame ground looks (each foot's landing, the ground ahead of it, the ground under it) are kept and reused
@@ -2239,6 +2270,8 @@ private:
 	// The pain bend (degrees forward and right), how fast it goes, and when each part that can come off was first seen gone.
 	FVector2D PainBend = FVector2D::ZeroVector;
 	FVector2D PainBendSpeed = FVector2D::ZeroVector;
+	// How far the pain bent the neck last frame: taken off again before the look is eased, or it would add up.
+	float PainNeckPitch = 0.f;
 	double PainLostTime[12] = {};
 	uint16 PainLostKnown = 0;
 	bool bPainLooked = false;

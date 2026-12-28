@@ -35,6 +35,19 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aedir|Hair", meta = (ClampMin = "0"))
 	FIntPoint HairSimNpcCountMinMax = FIntPoint(4, 6);
 
+	// The part of an NPC's strands drawn: X of them with its hair this small on screen or smaller, Y (all) with it this large
+	// or larger. Size is the hair's height against the view's, so it follows the distance and the zoom. About 0.37 at 1.6 m,
+	// 0.13 at 4.5 m, 0.05 at 12 m. The player's own hair is always drawn whole.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aedir|Hair", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	FVector2D HairNpcStrandShareMinMax = FVector2D(0.04f, 1.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aedir|Hair", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	FVector2D HairNpcScreenSizeMinMax = FVector2D(0.05f, 0.35f);
+
+	// How the part drawn falls between the two sizes: 1 evenly, more keeps the full hair for close by.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aedir|Hair", meta = (ClampMin = "0.1"))
+	float HairNpcShareFalloff = 1.75f;
+
 	// How often every NPC's hair is sorted into swinging and still.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aedir|Hair", meta = (ClampMin = "0.02"))
 	float HairPhysicsCheckSeconds = 0.1f;
@@ -46,8 +59,16 @@ private:
 	void Sort();
 	void RestoreAll();
 
+	// Draws fewer of an NPC's strands the smaller its hair is on screen.
+	void ThinNpcHair();
+	void ThinOne(UGroomComponent* Hair) const;
+	static void ThinOff(UGroomComponent* Hair);
+
 	// The grooms this has stilled.
 	TSet<TWeakObjectPtr<UGroomComponent>> Stilled;
+
+	// The grooms drawn with fewer strands by this.
+	TSet<TWeakObjectPtr<UGroomComponent>> Thinned;
 
 	FTimerHandle SortTimer;
 };

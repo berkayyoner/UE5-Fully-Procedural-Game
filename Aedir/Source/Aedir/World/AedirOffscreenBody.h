@@ -81,6 +81,9 @@ struct AEDIR_API FAedirOffscreenBody
 	// Where the body is: its hips once it lies down, else where it stands.
 	static FVector GetBodyLocation(const AAedirNpc& Npc);
 
-	// The ground under a place (traced down from above it); false where there is none.
+	// The ground at a place: of what lies under and over it the nearest to its own height; false where there is none.
 	static bool FindGround(const UWorld* World, const FVector& Near, FVector& OutGround, FVector& OutNormal, const AActor* Ignore = nullptr, class UPhysicalMaterial** OutMaterial = nullptr);
+
+	// The land under or over a place, past roofs and trees: where somebody walking far off goes; false where there is none.
+	static bool FindLand(const UWorld* World, const FVector& Near, FVector& OutGround);
 };
