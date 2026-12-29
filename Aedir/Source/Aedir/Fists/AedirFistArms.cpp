@@ -657,9 +657,13 @@ FVector2D UAedirFistArms::PressKeep(const FVector2D& Wanted) const
 void UAedirFistArms::OnArmHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComponent, FVector NormalImpulse, const FHitResult& Hit)
 {
 	// What an arm, or the blade that is part of its hand, meets this step, and how hard the two press on each other.
+	++ArmHitsAnyCount;
 	const FString Bone = Hit.MyBoneName.ToString();
-	const int32 Side = Bone.EndsWith(TEXT("_l")) ? 0 : Bone.EndsWith(TEXT("_r")) ? 1 : -1;
-	if (Side < 0 || !(Bone.StartsWith(TEXT("hand")) || Bone.StartsWith(TEXT("lowerarm"))))
+	const AActor* Struck = HitComponent ? HitComponent->GetOwner() : nullptr;
+	const bool bWeapon = Struck && Struck != GetOwner();
+	// A held weapon, part of the hand's body as it is, tells of what it meets itself.
+	const int32 Side = bWeapon ? (Struck == AedirFistsHeldItem(GetOwner(), 1) ? 1 : Struck == AedirFistsHeldItem(GetOwner(), 0) ? 0 : -1) : Bone.EndsWith(TEXT("_l")) ? 0 : Bone.EndsWith(TEXT("_r")) ? 1 : -1;
+	if (Side < 0 || (!bWeapon && !Bone.StartsWith(TEXT("hand")) && !Bone.StartsWith(TEXT("lowerarm"))))
 	{
 		return;
 	}
@@ -672,6 +676,7 @@ void UAedirFistArms::OnArmHit(UPrimitiveComponent* HitComponent, AActor* OtherAc
 	{
 		return;
 	}
+	++ArmHitsHeardCount[Side];
 	const float Size = static_cast<float>(NormalImpulse.Size());
 	if (Size > ArmHitBiggest[Side])
 	{
@@ -691,6 +696,21 @@ void UAedirFistArms::ReadArmHits(float DeltaTime)
 	}
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
+		const AAedirItemActor* Now = AedirFistsHeldItem(GetOwner(), Side);
+		UPrimitiveComponent* NowPart = Now ? Cast<UPrimitiveComponent>(Now->GetRootComponent()) : nullptr;
+		if (ArmHitsHeardOn[Side].Get() != NowPart)
+		{
+			// Held in both hands it is in both slots: let go of by one, the other still hears it.
+			if (UPrimitiveComponent* Before = ArmHitsHeardOn[Side].Get(); Before && Before != ArmHitsHeardOn[1 - Side].Get())
+			{
+				Before->OnComponentHit.RemoveDynamic(this, &UAedirFistArms::OnArmHit);
+			}
+			ArmHitsHeardOn[Side] = NowPart;
+			if (NowPart)
+			{
+				NowPart->OnComponentHit.AddUniqueDynamic(this, &UAedirFistArms::OnArmHit);
+			}
+		}
 		ArmTouchNewtons[Side] = DeltaTime > KINDA_SMALL_NUMBER ? ArmHitImpulse[Side] / DeltaTime / 100.f : 0.f;
 		ArmTouchWith[Side] = ArmHitImpulse[Side] > 0.f ? ArmHitWith[Side] : nullptr;
 		ArmHitImpulse[Side] = ArmHitBiggest[Side] = 0.f;
@@ -816,8 +836,11 @@ void UAedirFistArms::HoldPress(int32 Slot, const AAedirItemActor* Item, float De
 		const float LogDepth = Slot >= 0 && Item ? MeasureBladeInFixed(Item, LogOut, LogThing) : 0.f;
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
-			UE_LOG(LogAedir, Display, TEXT("[ArmForce] phase %d t %.4f dt %.4f slot %d touch %.1f with %s in %.2f stuck %d pull %.1f pressing %.2f |%s"), CVarAedirHandMoveLog.GetValueOnGameThread(), GetWorld()->GetTimeSeconds(), DeltaTime, Side, ArmTouchNewtons[Side],
-				ArmTouchWith[Side].IsValid() ? *GetNameSafe(ArmTouchWith[Side]->GetOwner()) : TEXT("-"), Side == Slot ? LogDepth : 0.f, bCaught && Side == CaughtSlot ? 1 : 0, bCaught && Side == CaughtSlot ? CaughtPullNewtons : 0.f, Body->GetArmPressing(Side), *Body->DescribeArmForces(Side));
+			UE_LOG(LogAedir, Display, TEXT("[ArmForce] phase %d t %.4f dt %.4f slot %d touch %.1f with %s in %.2f stuck %d pull %.1f pressing %.2f grip at %s point at %s chest at %s told %d of %d welded %d listening %d left %.2f |%s"), CVarAedirHandMoveLog.GetValueOnGameThread(), GetWorld()->GetTimeSeconds(), DeltaTime, Side, ArmTouchNewtons[Side],
+				ArmTouchWith[Side].IsValid() ? *GetNameSafe(ArmTouchWith[Side]->GetOwner()) : TEXT("-"), Side == Slot ? LogDepth : 0.f, bCaught && Side == CaughtSlot ? 1 : 0, bCaught && Side == CaughtSlot ? CaughtPullNewtons : 0.f, Body->GetArmPressing(Side),
+				Side == Slot && Item ? *Item->GetGripWorld().ToCompactString().Replace(TEXT(" "), TEXT("")) : TEXT("-"), Side == Slot && Item ? *(Item->GetGripWorld() + Item->GetActorForwardVector() * Item->GetWeaponLength()).ToCompactString().Replace(TEXT(" "), TEXT("")) : TEXT("-"),
+				*Holder->GetMesh()->GetSocketLocation(TEXT("spine_05")).ToCompactString().Replace(TEXT(" "), TEXT("")), ArmHitsHeardCount[Side], ArmHitsAnyCount,
+				ArmHitsHeardOn[Side].IsValid() && ArmHitsHeardOn[Side]->IsWelded() ? 1 : 0, ArmHitsHeardOn[Side].IsValid() ? 1 : 0, Body->GetArmLeft(Side), *Body->DescribeArmForces(Side));
 		}
 	}
 	if (bCapped)
@@ -1089,7 +1112,8 @@ void UAedirFistArms::UpdateBladeOnFixed(float DeltaTime)
 		const float Strong = Stats ? FMath::Clamp(Stats->Strength / FMath::Max(BladeGripRefStrength, 1.f), static_cast<float>(BladeGripStrengthShareMinMax.X), static_cast<float>(BladeGripStrengthShareMinMax.Y)) : 1.f;
 		const float Breath = FMath::Lerp(BladeGripTiredShare, 1.f, Stats ? Stats->GetStaminaFraction() : 1.f);
 		const float Lever = InBody ? FMath::GetMappedRangeValueClamped(BoneWrenchWeaponKgMinMax, BoneWrenchGripShareMinMax, Item->Weight) : 1.f;
-		const float GripHolds = BladeGripHoldNewtons * Strong * Breath * Lever;
+		const UAedirBodyControlComponent* Weakness = GetOwner()->FindComponentByClass<UAedirBodyControlComponent>();
+		const float GripHolds = BladeGripHoldNewtons * Strong * Breath * Lever * (Weakness ? (GripAlpha > 0.5f ? 0.5f * (Weakness->GetArmLeft(0) + Weakness->GetArmLeft(1)) : Weakness->GetArmLeft(CaughtSlot)) : 1.f);
 		// A body falling or reeling away with the blade in its bone drags on it: where the bone holds harder than the hand,
 		// the bite keeps the blade and the hand is what gives, the weapon wrenched out of it; a hand that holds harder
 		// tears the blade out of the bone instead, as the shift says.

@@ -17,6 +17,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Net/AedirSaveSubsystem.h"
 #include "Npc/AedirNpc.h"
+#include "TimerManager.h"
 #include "World/AedirOffscreenBody.h"
 #include "World/AedirOffscreenSettings.h"
 #include "World/AedirOffscreenSubsystem.h"
@@ -535,6 +536,50 @@ static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenKill(TEXT("aedir.Offsc
 		AAedirNpc* Body = Offscreen->MakeIntoBody(Id);
 		UE_LOG(LogAedir, Display, TEXT("[Offscreen] Kill: %s bled out in %.0f s with %d wounds, leaving %d blood traces; body made %d, dead %d, %d wounds on it"),
 			*Offscreen->FindRecord(Id)->Name, Lived, Wounds, Sink.Blood.Num(), Body ? 1 : 0, Body && Body->Stats && Body->Stats->IsDead() ? 1 : 0, Body && Body->Wounds ? Body->Wounds->ActiveWounds.Num() : -1);
+	}));
+
+// aedir.Offscreen.Again <name>: the body of the first record whose name starts so (_ for a space) put away and made again; logs
+// how far its hips and the way it lies went from where they were.
+static FAutoConsoleCommandWithWorldAndArgs GAedirOffscreenAgain(TEXT("aedir.Offscreen.Again"), TEXT("Puts the body of the last record whose name starts with <name> (_ for a space) away and makes it again: aedir.Offscreen.Again <name>."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UAedirOffscreenSubsystem* Offscreen = OffscreenDevSubsystem(World);
+		if (!Offscreen || Args.IsEmpty())
+		{
+			return;
+		}
+		const FString Name = Args[0].Replace(TEXT("_"), TEXT(" "));
+		int32 Id = 0;
+		for (const FAedirOffscreenRecord& Record : Offscreen->GetRecords())
+		{
+			Id = Record.Name.StartsWith(Name) && Offscreen->GetBody(Record.Id) ? Record.Id : Id;
+		}
+		AAedirNpc* Body = Offscreen->GetBody(Id);
+		if (!Body)
+		{
+			UE_LOG(LogAedir, Warning, TEXT("[Offscreen] Again: no body of a record named %s"), *Name);
+			return;
+		}
+		const FVector WasAt = FAedirOffscreenBody::GetBodyLocation(*Body);
+		FVector WasHead = FVector::ZeroVector;
+		FVector WasBelly = FVector::ZeroVector;
+		FAedirOffscreenBody::ReadLie(*Body, WasHead, WasBelly);
+		Offscreen->TakeIntoRecord(Body);
+		const bool bMade = Offscreen->MakeIntoBody(Id) != nullptr;
+		UE_LOG(LogAedir, Display, TEXT("[Offscreen] Again: %s put away at %s and made again %d"), *Name, *WasAt.ToCompactString(), bMade ? 1 : 0);
+		// Once it has settled.
+		FTimerHandle Timer;
+		World->GetTimerManager().SetTimer(Timer, FTimerDelegate::CreateWeakLambda(Offscreen, [Offscreen, Id, WasAt, WasHead, WasBelly]()
+		{
+			FVector Head;
+			FVector Belly;
+			const AAedirNpc* Now = Offscreen->GetBody(Id);
+			if (Now && FAedirOffscreenBody::ReadLie(*Now, Head, Belly))
+			{
+				UE_LOG(LogAedir, Display, TEXT("[Offscreen] Again: settled %.0f cm from where it lay, the trunk %.0f degrees and the belly %.0f degrees from how it lay"), FVector::Dist(FAedirOffscreenBody::GetBodyLocation(*Now), WasAt),
+					FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Head, WasHead), -1.0, 1.0))), FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Belly, WasBelly), -1.0, 1.0))));
+			}
+		}), 2.5f, false);
 	}));
 
 // aedir.Offscreen.Commuter: a villager 5 m from the player whose home is there and whose work is 20 m on; it becomes a body

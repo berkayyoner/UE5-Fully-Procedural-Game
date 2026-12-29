@@ -472,6 +472,69 @@ bool FAedirOffscreenBody::FindGround(const UWorld* World, const FVector& Near, F
 	return true;
 }
 
+bool FAedirOffscreenBody::ReadLie(const AAedirNpc& Npc, FVector& OutHead, FVector& OutBelly)
+{
+	const USkeletalMeshComponent* Mesh = Npc.GetMesh();
+	if (!Mesh || Mesh->GetBoneIndex(TEXT("pelvis")) == INDEX_NONE || Mesh->GetBoneIndex(TEXT("neck_01")) == INDEX_NONE || Mesh->GetBoneIndex(TEXT("thigh_l")) == INDEX_NONE || Mesh->GetBoneIndex(TEXT("thigh_r")) == INDEX_NONE)
+	{
+		return false;
+	}
+	// To the neck and not the head, which a stump may lack and which hangs its own way.
+	const FVector Head = (Mesh->GetBoneLocation(TEXT("neck_01")) - Mesh->GetBoneLocation(TEXT("pelvis"))).GetSafeNormal();
+	const FVector Belly = FVector::CrossProduct(Mesh->GetBoneLocation(TEXT("thigh_r")) - Mesh->GetBoneLocation(TEXT("thigh_l")), Head).GetSafeNormal();
+	if (Head.IsNearlyZero() || Belly.IsNearlyZero())
+	{
+		return false;
+	}
+	OutHead = Head;
+	OutBelly = Belly;
+	return true;
+}
+
+bool FAedirOffscreenBody::LayDown(AAedirNpc& Npc, const FAedirOffscreenRecord& Record)
+{
+	const UAedirOffscreenSettings& Settings = UAedirOffscreenSettings::Get();
+	USkeletalMeshComponent* Mesh = Npc.GetMesh();
+	FVector HeadNow;
+	FVector BellyNow;
+	const FBodyInstance* Hips = Mesh ? Mesh->GetBodyInstance(TEXT("pelvis")) : nullptr;
+	if (!Hips || !Hips->IsInstanceSimulatingPhysics() || !ReadLie(Npc, HeadNow, BellyNow))
+	{
+		return false;
+	}
+	FVector Ground = Record.Location;
+	FVector Normal = FVector::UpVector;
+	FindGround(Npc.GetWorld(), Record.Location, Ground, Normal, &Npc);
+	FVector Head = Record.LieHead;
+	FVector Belly = Record.LieBelly;
+	if (Head.IsNearlyZero() || Belly.IsNearlyZero())
+	{
+		// Nobody has seen it lying: along the ground some way, the same way each time it is made.
+		FRandomStream Dice(Record.Id * 7919 + 17);
+		const FVector Some = FRotator(0.f, Record.Yaw + Dice.FRandRange(0.f, 360.f), 0.f).Vector();
+		Head = FVector::VectorPlaneProject(Some, Normal).GetSafeNormal();
+		const float Roll = Dice.FRandRange(static_cast<float>(Settings.LayRollDegreesMinMax.X), static_cast<float>(Settings.LayRollDegreesMinMax.Y));
+		Belly = (Normal * (Dice.FRand() < 0.5f ? 1.f : -1.f)).RotateAngleAxis(Roll, Head);
+	}
+	const FQuat Turn = FRotationMatrix::MakeFromZX(Head, Belly).ToQuat() * FRotationMatrix::MakeFromZX(HeadNow, BellyNow).ToQuat().Inverse();
+	const FVector From = Hips->GetUnrealWorldTransform().GetLocation();
+	const FVector To = Ground + Normal * Settings.LayLiftCm * FMath::Max(Record.BodyScale, 0.5f);
+	for (FBodyInstance* Piece : Mesh->Bodies)
+	{
+		if (Piece && Piece->IsValidBodyInstance())
+		{
+			const FTransform Was = Piece->GetUnrealWorldTransform();
+			Piece->SetBodyTransform(FTransform(Turn * Was.GetRotation(), To + Turn.RotateVector(Was.GetLocation() - From)), ETeleportType::TeleportPhysics);
+			if (Piece->IsInstanceSimulatingPhysics())
+			{
+				Piece->SetLinearVelocity(FVector::ZeroVector, false);
+				Piece->SetAngularVelocityInRadians(FVector::ZeroVector, false);
+			}
+		}
+	}
+	return true;
+}
+
 bool FAedirOffscreenBody::FindLand(const UWorld* World, const FVector& Near, FVector& OutGround)
 {
 	if (!World)
@@ -506,6 +569,12 @@ void FAedirOffscreenBody::StoreBody(const AAedirNpc& Npc, double Clock, FAedirOf
 	Record.Location = GetBodyLocation(Npc);
 	Record.Yaw = static_cast<float>(Npc.GetActorRotation().Yaw);
 	Record.BodyScale = static_cast<float>(Npc.GetActorScale3D().Z);
+	Record.LieHead = FVector::ZeroVector;
+	Record.LieBelly = FVector::ZeroVector;
+	if (Npc.Balance && Npc.Balance->IsRagdoll())
+	{
+		ReadLie(Npc, Record.LieHead, Record.LieBelly);
+	}
 	// One with no day of its own keeps to its home, as the body's routine does.
 	if (Record.Schedule.IsEmpty())
 	{

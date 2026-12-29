@@ -125,6 +125,8 @@ private:
 	float NearestPlayerDistance(const FVector& Where, const TArray<FVector>& Players) const;
 	void SweepBodies(const TArray<FVector>& Players);
 	void ChangeBodies();
+	// Lays the bodies made lying down on the ground, once each has gone limp.
+	void LayBodies();
 	void StepRecords(double StartSeconds, double BudgetSeconds, float DeltaTime);
 	void LiveSlice(FAedirOffscreenRecord& Record, float Seconds, double At, AedirOffscreen::FTraceSink& Sink);
 	/** Sets a record that walked Moved cm onto the ground under it, where there is ground to find. */
@@ -177,6 +179,8 @@ private:
 	int32 LookCursor = 0;
 	TArray<int32> ToMake;
 	TArray<int32> ToTake;
+	// The bodies made of people off their feet, and the world's time by which each must have gone limp to be laid down.
+	TMap<int32, double> ToLay;
 	float ProximityLeft = 0.f;
 	float LookLeft = 0.f;
 	int32 StepCursor = 0;

@@ -239,7 +239,7 @@ public:
 	// A jet is made of strings of beads close behind each other, which show its way by themselves: each bead is drawn at most
 	// this many times its radius long, near the eye (X) and far from it (Y), or the jet reads as straight lines of rain.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Blood|Drops")
-	FVector2D JetMostStretchNearFar = FVector2D(4.f, 9.f);
+	FVector2D JetMostStretchNearFar = FVector2D(6.f, 12.f);
 
 	// The least a drop in the air is drawn across, in pixels. At 0 every drop is drawn at its true size in the world at any
 	// distance and shrinks with it as any real thing does; over 0 a far drop is drawn larger than it is (at 1.8 a drop of two

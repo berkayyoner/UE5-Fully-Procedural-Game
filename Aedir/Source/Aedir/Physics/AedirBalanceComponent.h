@@ -1009,13 +1009,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow", meta=(ClampMin="1"))
 	float SoftBlowMostOver = 1.35f;
 
+	// The stagger's own lean comes on top of these: together a 60 J dev blow ends at 20-28 degrees.
 	// How far the trunk bends and turns: away from a blow on the chest, over one in the belly or the flank, round from one on
 	// the shoulder, down to the side of a leg struck; and the most of it however many come.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow", meta=(Units="deg"))
-	FVector2D SoftTrunkDegreesMinMax = FVector2D(5.0, 20.0);
+	FVector2D SoftTrunkDegreesMinMax = FVector2D(4.5, 11.0);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow", meta=(ClampMin="0", Units="deg"))
-	float SoftTrunkMostDegrees = 32.f;
+	float SoftTrunkMostDegrees = 20.f;
 
 	// How far the hips sink with the knees giving, and how fast they are carried along.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow", meta=(Units="cm"))
@@ -1025,7 +1026,7 @@ public:
 	float SoftHipSinkMostCm = 20.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow", meta=(Units="cm/s"))
-	FVector2D SoftHipSpeedMinMax = FVector2D(8.0, 40.0);
+	FVector2D SoftHipSpeedMinMax = FVector2D(6.0, 20.0);
 
 	// An arm or a leg struck goes along with the blow at this speed, and its muscles lose this share of their hold.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow", meta=(Units="cm/s"))
@@ -1036,10 +1037,19 @@ public:
 
 	// The same for the whole body's muscles, and for the neck's: it gets no knock of its own, only a little softer.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow")
-	FVector2D SoftBodySlackMinMax = FVector2D(0.1, 0.35);
+	FVector2D SoftBodySlackMinMax = FVector2D(0.06, 0.12);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow")
 	FVector2D SoftNeckSlackMinMax = FVector2D(0.1, 0.2);
+
+	// The stumble a blow starts is walked at this share of its speed: a body driven back faster than the blow could throw it
+	// left its feet behind and went over, sooner the fewer frames there were to step in.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow", meta=(ClampMin="0", ClampMax="1"))
+	float SoftStumbleShare = 0.57f;
+
+	// Of the push a blow on the head sends on into the chest and the trunk, this share is left.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Balance|SoftBlow", meta=(ClampMin="0", ClampMax="1"))
+	float SoftHeadOnChestShare = 0.15f;
 
 	// A blow on the head lands this share of its way off the head's middle, and for SoftNeckWatchSeconds after a blow the neck
 	// turns the head no further off its place on the chest than this (X round, Y in bending).

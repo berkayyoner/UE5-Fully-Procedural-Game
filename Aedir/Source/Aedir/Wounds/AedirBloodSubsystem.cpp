@@ -471,7 +471,8 @@ void UAedirBloodSubsystem::Throw(const FVector& Location, const FVector& Velocit
 	Drop.From = Location;
 	Drop.LookedTo = Location;
 	Drop.bJet = bJet;
-	Drop.bFine = Drop.bMarks && Radius <= SpatterDropMostCm;
+	// A jet's drops too, however thick: it leaves a spread spatter, not a stain for each.
+	Drop.bFine = Drop.bMarks && (bJet || Radius <= SpatterDropMostCm);
 	Drop.Source = Source;
 }
 
@@ -498,7 +499,8 @@ void UAedirBloodSubsystem::Fly(float DeltaTime)
 			// A body or a cut-off piece carries its own blood on its skin: a drop ends on it without a stain.
 			if (Drop.bStains)
 			{
-				const float Ml = 4.f / 3.f * UE_PI * FMath::Cube(Drop.Radius);
+				// The jet is drawn thicker than what it carries, so its pool grows as slowly as from fine drops.
+				const float Ml = 4.f / 3.f * UE_PI * FMath::Cube(Drop.bJet ? FMath::Min(Drop.Radius, SpatterDropMostCm) : Drop.Radius);
 				if (!Drop.bFine || !AddSpatter(Drop.LandsAt, Drop.LandsNormal, Drop.Velocity, Ml))
 				{
 					const float Spread = FMath::Lerp(static_cast<float>(StainSpreadMinMax.X), static_cast<float>(StainSpreadMinMax.Y), FMath::Clamp(static_cast<float>(Drop.Velocity.Size()) / StainFastCmPerSec, 0.f, 1.f));

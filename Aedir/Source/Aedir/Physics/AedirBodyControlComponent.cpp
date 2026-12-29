@@ -19,6 +19,9 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/World.h"
 #include "PhysicsEngine/PhysicsAsset.h"
+#include "HAL/IConsoleManager.h"
+#include "Chaos/ParticleHandle.h"
+#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 
 static TAutoConsoleVariable<float> CVarAedirHeadPosture(TEXT("aedir.HeadPosture"), -1.f, TEXT("Share of the trunk's upright hold in the world that the neck and the head get; below 0 uses the component's HeadPostureShare."));
 static TAutoConsoleVariable<float> CVarAedirBodyPosture(TEXT("aedir.BodyPosture"), -1.f, TEXT("Hz of the trunk's upright hold in the world; below 0 uses the component's own."));
@@ -44,6 +47,7 @@ static TAutoConsoleVariable<int32> CVarAedirArmEndLog(TEXT("aedir.ArmEndLog"), 0
 static TAutoConsoleVariable<float> CVarAedirBodyArm(TEXT("aedir.BodyArm"), -1.f, TEXT("Hz of the arms' joints; below 0 uses the component's own."));
 static TAutoConsoleVariable<float> CVarAedirArmMostAccel(TEXT("aedir.ArmMostAccel"), -1.f, TEXT("How fast up an arm's joints can be turned at the reference strength, empty-handed and rested (rad/s2); 0 leaves them unbounded, below 0 uses the component's own."));
 static TAutoConsoleVariable<int32> CVarAedirArmForceCap(TEXT("aedir.ArmForceCap"), -1, TEXT("The arms' joints and the second hand's hold have no more than a person's force (1) or are bounded only by how fast they turn a joint (0); below 0 as set on the body."));
+static TAutoConsoleVariable<int32> CVarAedirArmWeakens(TEXT("aedir.ArmWeakens"), -1, TEXT("A struck, wounded or broken arm is weaker in all it does: 0 off, 1 on, -1 the component's own (bArmWeakens)."));
 static TAutoConsoleVariable<float> CVarAedirSecondWristShare(TEXT("aedir.SecondWristShare"), -1.f, TEXT("Wrist strength share of the second hand on a weapon held in both; below 0 uses the component's own."));
 static TAutoConsoleVariable<float> CVarAedirHandDepenetration(TEXT("aedir.HandDepenetration"), -1.f, TEXT("How fast (cm/s) a hand or forearm inside something is pushed out of it; 0 as fast as the physics likes; below 0 uses the component's own."));
 static TAutoConsoleVariable<int32> CVarAedirHandsSwept(TEXT("aedir.HandsSwept"), -1, TEXT("The hands and what they hold are swept between frames (1) or not (0); below 0 uses the component's own."));
@@ -639,7 +643,7 @@ float UAedirBodyControlComponent::GetArmMostAcceleration(int32 Side, bool bWrist
 	const float Breath = FMath::Lerp(FMath::Clamp(ArmTiredShare, 0.f, 1.f), 1.f, Stats ? Stats->GetStaminaFraction() : 1.f);
 	const float Load = Side == 0 ? LeftLoadShare : RightLoadShare;
 	const float Carry = Wanted >= 0.f ? 1.f : FMath::Lerp(1.f, FMath::Max(ArmCarryAccelerationShare, 1.f), GetArmCarry(Side));
-	return Most * Carry * Strong * Breath * Load * Load;
+	return Most * Carry * Strong * Breath * Load * Load * GetArmLeft(Side);
 }
 
 float UAedirBodyControlComponent::GetArmCarry(int32 Side) const
@@ -821,6 +825,18 @@ void UAedirBodyControlComponent::SetArmPressing(float Left, float Right)
 	ArmPressing[1] = FMath::Clamp(Right, 0.f, 1.f);
 }
 
+float UAedirBodyControlComponent::GetArmLeft(int32 Side) const
+{
+	const int32 Asked = CVarAedirArmWeakens.GetValueOnGameThread();
+	if (bLimp || !(Asked >= 0 ? Asked != 0 : bArmWeakens))
+	{
+		return 1.f;
+	}
+	const int32 Arm = FMath::Clamp(Side, 0, 1);
+	const float Left = (Arm == 0 ? LeftArmShare : RightArmShare) * (1.f - PartBlowSoftness[2 + Arm]);
+	return FMath::Clamp(Left, static_cast<float>(ArmLeftShareMinMax.X), static_cast<float>(ArmLeftShareMinMax.Y));
+}
+
 bool UAedirBodyControlComponent::IsArmForceCapped() const
 {
 	const int32 Asked = CVarAedirArmForceCap.GetValueOnGameThread();
@@ -837,46 +853,112 @@ float UAedirBodyControlComponent::GetArmForceShare() const
 
 namespace
 {
-	// How readily a body turns about an axis under a torque about it (1/(kg cm2)); a fixed one not at all.
-	double AedirTurnGiveOf(const FBodyInstance* Body, const FVector& Axis)
+	// One of a joint's two bodies as the physics reckons with it: how readily it moves (1/kg) and turns about its own axes
+	// (1/(kg cm2)).
+	struct FAedirJointEnd
 	{
-		if (!Body || !Body->IsValidBodyInstance() || !Body->IsInstanceSimulatingPhysics())
-		{
-			return 0.0;
-		}
-		const FVector Hard = Body->GetBodyInertiaTensor();
-		const FVector Own = Body->GetMassSpaceToWorldSpace().GetRotation().UnrotateVector(Axis);
-		return Own.X * Own.X / FMath::Max(Hard.X, 0.01) + Own.Y * Own.Y / FMath::Max(Hard.Y, 0.01) + Own.Z * Own.Z / FMath::Max(Hard.Z, 0.01);
-	}
+		double Moves = 0.0;
+		FVector Turns = FVector::ZeroVector;
+		FTransform Frame = FTransform::Identity;
 
-	// The same for a place on it pulled along a way (1/kg): it goes along with the body and turns with it.
-	double AedirPullGiveOf(const FBodyInstance* Body, const FVector& At, const FVector& Way)
-	{
-		if (!Body || !Body->IsValidBodyInstance() || !Body->IsInstanceSimulatingPhysics())
+		double TurnGive(const FVector& Axis) const
 		{
-			return 0.0;
+			const FVector Own = Frame.GetRotation().UnrotateVector(Axis);
+			return Own.X * Own.X * Turns.X + Own.Y * Own.Y * Turns.Y + Own.Z * Own.Z * Turns.Z;
 		}
-		const FVector Turning = FVector::CrossProduct(At - Body->GetCOMPosition(), Way);
-		return 1.0 / FMath::Max(static_cast<double>(Body->GetBodyMass()), 0.01) + Turning.SizeSquared() * AedirTurnGiveOf(Body, Turning.GetSafeNormal());
+		double PullGive(const FVector& At, const FVector& Way) const
+		{
+			const FVector Turning = FVector::CrossProduct(At - Frame.GetLocation(), Way);
+			return Moves + Turning.SizeSquared() * TurnGive(Turning.GetSafeNormal());
+		}
+	};
+
+	// The physics does not take a joint's bodies as light as they are: each has more hardness to turn than its shape gives it,
+	// the ratio of its axes is kept in bounds, and the one the joint hangs from is never lighter than a share of the other. The
+	// torque a bound on the turning comes to is by these, several times what the bare bodies would say.
+	void AedirReadJoint(const FBodyInstance* Parent, const FBodyInstance* Child, FAedirJointEnd& OutParent, FAedirJointEnd& OutChild)
+	{
+		static const IConsoleVariable* LeastShare = IConsoleManager::Get().FindConsoleVariable(TEXT("p.Chaos.Solver.Joint.MinParentMassRatio"));
+		static const IConsoleVariable* MostRatio = IConsoleManager::Get().FindConsoleVariable(TEXT("p.Chaos.Solver.Joint.MaxInertiaRatio"));
+		const double Least = LeastShare ? LeastShare->GetFloat() : 0.2;
+		const double Most = MostRatio ? MostRatio->GetFloat() : 5.0;
+		const FBodyInstance* const Bodies[2] = { Parent, Child };
+		FAedirJointEnd* const Ends[2] = { &OutParent, &OutChild };
+		double Kilos[2] = { 0.0, 0.0 };
+		FVector Hard[2] = { FVector::ZeroVector, FVector::ZeroVector };
+		for (int32 End = 0; End < 2; ++End)
+		{
+			const FBodyInstance* Body = Bodies[End];
+			if (!Body || !Body->IsValidBodyInstance() || !Body->IsInstanceSimulatingPhysics())
+			{
+				continue;
+			}
+			Kilos[End] = FMath::Max(static_cast<double>(Body->GetBodyMass()), 0.01);
+			Hard[End] = Body->GetBodyInertiaTensor().ComponentMax(FVector(0.01));
+			Ends[End]->Frame = Body->GetMassSpaceToWorldSpace();
+			const FPhysicsActorHandle Proxy = Body->GetPhysicsActor();
+			const Chaos::FGeometryParticleHandle* Handle = Proxy ? Proxy->GetHandle_LowLevel() : nullptr;
+			if (const Chaos::FPBDRigidParticleHandle* Rigid = Handle ? Handle->CastToRigidParticle() : nullptr)
+			{
+				const FVector Turns(Rigid->ConditionedInvI());
+				if (Turns.GetMin() > 0.0)
+				{
+					Hard[End] = FVector(1.0 / Turns.X, 1.0 / Turns.Y, 1.0 / Turns.Z);
+				}
+			}
+			const double Small = Hard[End].GetMin();
+			const double Big = Hard[End].GetMax();
+			if (Most > 0.0 && Big / Small > Most)
+			{
+				const double From = Big / Most;
+				for (int32 Axis = 0; Axis < 3; ++Axis)
+				{
+					Hard[End][Axis] = FMath::Lerp(From, Big, (Hard[End][Axis] - Small) / (Big - Small));
+				}
+			}
+		}
+		if (Kilos[0] > 0.0 && Kilos[1] > 0.0 && Least > 0.0)
+		{
+			Kilos[0] = FMath::Max(Kilos[0], Kilos[1] * Least);
+			const double Share = Hard[0].GetMax() / Hard[1].GetMax();
+			if (Share < Least)
+			{
+				Hard[0] *= Least / Share;
+			}
+		}
+		for (int32 End = 0; End < 2; ++End)
+		{
+			if (Kilos[End] > 0.0)
+			{
+				Ends[End]->Moves = 1.0 / Kilos[End];
+				Ends[End]->Turns = FVector(1.0 / Hard[End].X, 1.0 / Hard[End].Y, 1.0 / Hard[End].Z);
+			}
+		}
 	}
 }
 
-double UAedirBodyControlComponent::GetTurnGive(const FBodyInstance* First, const FBodyInstance* Second, const FQuat& Axes)
+double UAedirBodyControlComponent::GetTurnGive(const FBodyInstance* Parent, const FBodyInstance* Child, const FQuat& Axes)
 {
+	FAedirJointEnd First;
+	FAedirJointEnd Second;
+	AedirReadJoint(Parent, Child, First, Second);
 	double Least = TNumericLimits<double>::Max();
 	for (const FVector& Axis : { Axes.GetAxisX(), Axes.GetAxisY(), Axes.GetAxisZ() })
 	{
-		Least = FMath::Min(Least, AedirTurnGiveOf(First, Axis) + AedirTurnGiveOf(Second, Axis));
+		Least = FMath::Min(Least, First.TurnGive(Axis) + Second.TurnGive(Axis));
 	}
 	return Least;
 }
 
-double UAedirBodyControlComponent::GetPullGive(const FBodyInstance* First, const FBodyInstance* Second, const FVector& At, const FQuat& Axes)
+double UAedirBodyControlComponent::GetPullGive(const FBodyInstance* Parent, const FBodyInstance* Child, const FVector& At, const FQuat& Axes)
 {
+	FAedirJointEnd First;
+	FAedirJointEnd Second;
+	AedirReadJoint(Parent, Child, First, Second);
 	double Least = TNumericLimits<double>::Max();
 	for (const FVector& Axis : { Axes.GetAxisX(), Axes.GetAxisY(), Axes.GetAxisZ() })
 	{
-		Least = FMath::Min(Least, AedirPullGiveOf(First, At, Axis) + AedirPullGiveOf(Second, At, Axis));
+		Least = FMath::Min(Least, First.PullGive(At, Axis) + Second.PullGive(At, Axis));
 	}
 	return Least;
 }
@@ -895,7 +977,7 @@ float UAedirBodyControlComponent::GetTorqueMost(const FName& Name, double Pressi
 	const FVector Torques = FMath::Lerp(ArmSwingTorqueNm, ArmPressTorqueNm, FMath::Clamp(Pressing, 0.0, 1.0));
 	const double Torque = Joint == 2 ? Torques.Z : Joint == 1 ? Torques.Y : Torques.X;
 	// The muscles are bounded by how fast they turn a joint, so the torque is turned into that by what the two bodies weigh.
-	return static_cast<float>(FMath::Max(Torque, 0.1) * 1.0e4 * GetTurnGive(Under, Moved, Moved->GetUnrealWorldTransform().GetRotation())) * GetArmForceShare();
+	return static_cast<float>(FMath::Max(Torque, 0.1) * 1.0e4 * GetTurnGive(Under, Moved, Moved->GetUnrealWorldTransform().GetRotation())) * GetArmForceShare() * GetArmLeft(ArmEndControls[0].Contains(Name) ? 0 : 1);
 }
 
 FString UAedirBodyControlComponent::DescribeArmForces(int32 Side) const
@@ -1819,8 +1901,11 @@ void UAedirBodyControlComponent::ApplyMultipliers()
 	// Down or dead, the elbows and the wrists go slacker still than the rest of the arm.
 	const float LimpForearm = FMath::Lerp(LimpForearmShare, 1.f, ArmAwake);
 	const float Slack[2] = { bBroken[0] ? LimpForearmShare : bLimp ? LimpForearm : 1.f, bBroken[1] ? LimpForearmShare : bLimp ? LimpForearm : 1.f };
-	Apply(LeftHandControls, LeftArmHz * WristOf[0] * Slack[0] * SoftHz(SoftFreeArm, HandLoose[0]), 0.f, WristMost[0], SoftDamping(SoftFreeArm, HandLoose[0], ArmDampingRatio));
-	Apply(RightHandControls, RightArmHz * WristOf[1] * Slack[1] * SoftHz(SoftFreeArm, HandLoose[1]), 0.f, WristMost[1], SoftDamping(SoftFreeArm, HandLoose[1], ArmDampingRatio));
+	// Struck, the wrist goes slack with the arm above it.
+	const bool bWeak = CVarAedirArmWeakens.GetValueOnGameThread() >= 0 ? CVarAedirArmWeakens.GetValueOnGameThread() != 0 : bArmWeakens;
+	const float WristLeft[2] = { bWeak ? PartSoft(2) : 1.f, bWeak ? PartSoft(3) : 1.f };
+	Apply(LeftHandControls, LeftArmHz * WristLeft[0] * WristOf[0] * Slack[0] * SoftHz(SoftFreeArm, HandLoose[0]), 0.f, WristMost[0], SoftDamping(SoftFreeArm, HandLoose[0], ArmDampingRatio));
+	Apply(RightHandControls, RightArmHz * WristLeft[1] * WristOf[1] * Slack[1] * SoftHz(SoftFreeArm, HandLoose[1]), 0.f, WristMost[1], SoftDamping(SoftFreeArm, HandLoose[1], ArmDampingRatio));
 	// What each part is told of the pose's own speed: told all of it, no muscle lags however soft it is.
 	{
 		// Just stood up, until the hold is whole, no part is told any (SetHoldEase).

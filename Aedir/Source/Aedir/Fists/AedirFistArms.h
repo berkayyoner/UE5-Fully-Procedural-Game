@@ -1803,6 +1803,10 @@ private:
 	float ArmTouchNewtons[2] = { 0.f, 0.f };
 	TWeakObjectPtr<UPrimitiveComponent> ArmTouchWith[2];
 	bool bArmHitsHeard = false;
+	TWeakObjectPtr<UPrimitiveComponent> ArmHitsHeardOn[2];
+	// Dev: how many touches were told of since the start, all of them and those of each arm.
+	int32 ArmHitsAnyCount = 0;
+	int32 ArmHitsHeardCount[2] = { 0, 0 };
 	// How far each arm presses rather than moves (0 to 1), how long that still holds, and where its end was the frame before.
 	float PressShare[2] = { 0.f, 0.f };
 	float PressShareLeft[2] = { 0.f, 0.f };

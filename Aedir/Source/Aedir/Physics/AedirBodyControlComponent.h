@@ -82,12 +82,24 @@ public:
 	FVector ArmSwingTorqueNm = FVector(400.f, 250.f, 120.f);
 
 	bool IsArmForceCapped() const;
+	// A struck, wounded or broken arm has less strength in all of it, the most each joint pulls with, its wrist and its grip,
+	// not only a softer spring: at the most it can pull, as in a swing, a softer spring alone changed nothing.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body")
+	bool bArmWeakens = false;
+
+	// The least and the most of its strength such an arm is left with: at the least it still lifts its own weight.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body")
+	FVector2D ArmLeftShareMinMax = FVector2D(0.4f, 1.f);
+
+	// What an arm (0 left, 1 right) has left of its strength after its wounds, a break and the slack of a blow just now.
+	float GetArmLeft(int32 Side) const;
 	// What this body's arms have of a rested person's strength at ArmStrengthRef (Strength and breath).
 	float GetArmForceShare() const;
 	// How easily two bodies' turn against each other, or a place on both drawn apart, gives to a torque (1/(kg cm2)) or a force
 	// (1/kg): the least of the axes of the given turn, so a bound set by it is never passed on any of them.
-	static double GetTurnGive(const struct FBodyInstance* First, const struct FBodyInstance* Second, const FQuat& Axes);
-	static double GetPullGive(const struct FBodyInstance* First, const struct FBodyInstance* Second, const FVector& At, const FQuat& Axes);
+	// The parent is the body a muscle hangs from, or a joint's second one.
+	static double GetTurnGive(const struct FBodyInstance* Parent, const struct FBodyInstance* Child, const FQuat& Axes);
+	static double GetPullGive(const struct FBodyInstance* Parent, const struct FBodyInstance* Child, const FVector& At, const FQuat& Axes);
 	// Dev: each joint of an arm, how far it is off its pose, what holds it and the most it may (for aedir.HandMoveLog).
 	FString DescribeArmForces(int32 Side) const;
 
@@ -515,7 +527,7 @@ public:
 	// How far the trunk, the neck, the legs and an arm that hangs free go toward their soft muscles at rest (as
 	// aedir.BodySoftness does); the hands and the wrists stay as firm as they are.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Aedir|Body", meta=(ClampMin="0", ClampMax="1"))
-	float RestSoftness = 0.25f;
+	float RestSoftness = 0.18f;
 
 	// Builds the controls on the body's bones; called again whenever the physics bodies are made anew.
 	void Setup(USkeletalMeshComponent* InMesh, UCapsuleComponent* InCapsule);

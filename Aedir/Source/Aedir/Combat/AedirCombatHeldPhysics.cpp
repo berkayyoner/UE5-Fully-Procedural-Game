@@ -122,7 +122,10 @@ void UAedirCombatComponent::UpdateHeldWeight(float DeltaTime)
 		const FVector Lever = Center - Body->GetBoneLocation(HandBone);
 		const FVector Hanging = FVector(0.f, 0.f, GravityZ) * (Item->Weight * Leverage);
 		const float TwistNm = static_cast<float>(FVector::CrossProduct(Lever, Hanging).Size()) / 10000.f;
-		const float HoldNm = (HeldGripBaseNm + Strength * HeldGripPerStrengthNm) * FMath::Lerp(HeldGripTiredShare, 1.f, StaminaShare) * (bShared ? HeldGripTwoHandShare : 1.f);
+		// A struck or wounded arm holds it with what it has left; in two hands each gives its part.
+		const UAedirBodyControlComponent* Weakness = Creature->FindComponentByClass<UAedirBodyControlComponent>();
+		const float HoldNm = (HeldGripBaseNm + Strength * HeldGripPerStrengthNm) * FMath::Lerp(HeldGripTiredShare, 1.f, StaminaShare) * (bShared ? HeldGripTwoHandShare : 1.f)
+			* (Weakness ? (bShared ? 0.5f * (Weakness->GetArmLeft(0) + Weakness->GetArmLeft(1)) : Weakness->GetArmLeft(Index)) : 1.f);
 		State.StrainSeconds = TwistNm > HoldNm ? State.StrainSeconds + DeltaTime : FMath::Max(State.StrainSeconds - HeldStrainDecay * DeltaTime, 0.f);
 		if (State.StrainSeconds >= HeldStrainSeconds && IsAuthoritative())
 		{
@@ -281,9 +284,9 @@ void UAedirCombatComponent::UpdateGripJoint(float DeltaTime)
 	if (Force && FirstBody && SecondBody && (Force->IsArmForceCapped() || CVarAedirGripForceLog.GetValueOnGameThread() != 0))
 	{
 		const double Swinging = 1.0 - FMath::Max(Force->GetArmPressing(0), Force->GetArmPressing(1));
-		const double Share = Force->GetArmForceShare();
-		const double PullGive = UAedirBodyControlComponent::GetPullGive(FirstBody, SecondBody, PalmWorld, FirstBody->GetUnrealWorldTransform().GetRotation());
-		const double TurnGive = UAedirBodyControlComponent::GetTurnGive(FirstBody, SecondBody, SecondBody->GetUnrealWorldTransform().GetRotation());
+		const double Share = Force->GetArmForceShare() * Force->GetArmLeft(OtherHand == EAedirHand::Left ? 0 : 1);
+		const double PullGive = UAedirBodyControlComponent::GetPullGive(SecondBody, FirstBody, PalmWorld, FirstBody->GetUnrealWorldTransform().GetRotation());
+		const double TurnGive = UAedirBodyControlComponent::GetTurnGive(SecondBody, FirstBody, SecondBody->GetUnrealWorldTransform().GetRotation());
 		const double Newtons = FMath::Lerp(GripMostNewtonsMinMax.X, GripMostNewtonsMinMax.Y, Swinging) * Share;
 		const double TorqueNm = FMath::Lerp(GripMostTorqueNmMinMax.X, GripMostTorqueNmMinMax.Y, Swinging) * Share;
 		if (Force->IsArmForceCapped())

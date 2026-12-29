@@ -164,6 +164,13 @@ struct AEDIR_API FAedirOffscreenRecord
 	UPROPERTY()
 	float Yaw = 0.f;
 
+	// How it lay when it was last a body: from its hips to its head, and the way its belly faced; zero when never seen lying.
+	UPROPERTY()
+	FVector LieHead = FVector::ZeroVector;
+
+	UPROPERTY()
+	FVector LieBelly = FVector::ZeroVector;
+
 	// How tall the body stands against the plain one (the actor's scale), for the size of its feet.
 	UPROPERTY()
 	float BodyScale = 1.f;

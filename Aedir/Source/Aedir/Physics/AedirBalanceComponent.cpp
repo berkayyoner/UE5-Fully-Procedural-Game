@@ -180,7 +180,7 @@ namespace
 	// How much of the older, springy answer to a blow is left beside it.
 	float AedirOldGiveShare() { return 1.f - FMath::Min(AedirHitSoftness(), 1.f); }
 	TAutoConsoleVariable<int32> CVarAedirBlowGiveLog(TEXT("aedir.BlowGiveLog"), 0, TEXT("Logs every frame for three seconds after a blow the hold, the hips' height, the trunk's angle and the muscles left (1: the player, 2: everyone)."));
-	TAutoConsoleVariable<int32> CVarAedirMortalSag(TEXT("aedir.MortalSag"), 0, TEXT("Mortally wounded and on both knees, the hold eases out and the body tips over by its own weight (1), or it is let go at once with a shove (0, for comparing)."));
+	TAutoConsoleVariable<int32> CVarAedirMortalSag(TEXT("aedir.MortalSag"), 1, TEXT("Mortally wounded and on both knees, the hold eases out and the body tips over by its own weight (1), or it is let go at once with a shove (0, for comparing)."));
 	TAutoConsoleVariable<int32> CVarAedirStaggerTilt(TEXT("aedir.StaggerTilt"), 1, TEXT("Staggering or falling, the hips tip after the weight off the middle of the feet (1), or not (0, for comparing)."));
 	TAutoConsoleVariable<int32> CVarAedirPressGetUp(TEXT("aedir.PressGetUp"), 0, TEXT("Getting up, a hand on a wound stays on it and the other one alone pushes (1), or both go to the ground (0, for comparing)."));
 	TAutoConsoleVariable<int32> CVarAedirSoftTilt(TEXT("aedir.SoftTilt"), 0, TEXT("The hips' leans share one most, come and go softly and follow the feet left behind the hips (1), or stack up after the weight (0, for comparing)."));
@@ -2399,11 +2399,11 @@ void UAedirBalanceComponent::ApplyHitReaction(const FAedirImpactInfo& Impact)
 		// by little, so the same blow moves it much further than it would a limb.
 		if (Impact.Zone == EAedirBodyZone::Head && BodyMesh->GetBodyInstance(TEXT("spine_05")))
 		{
-			MulticastBoneImpulse(TEXT("spine_05"), Impact.Direction * (ImpulseSize * HitReactionHeadChestShare), Impact.Location);
+			MulticastBoneImpulse(TEXT("spine_05"), Impact.Direction * (ImpulseSize * HitReactionHeadChestShare * FMath::Lerp(SoftHeadOnChestShare, 1.f, AedirOldGiveShare())), Impact.Location);
 		}
 		if (BodyMesh->GetBodyInstance(TEXT("spine_03")) && Impact.Bone != TEXT("spine_03"))
 		{
-			MulticastBoneImpulse(TEXT("spine_03"), Impact.Direction * (ImpulseSize * HitReactionTrunkShare), Impact.Location);
+			MulticastBoneImpulse(TEXT("spine_03"), Impact.Direction * (ImpulseSize * HitReactionTrunkShare * (bHead ? FMath::Lerp(SoftHeadOnChestShare, 1.f, AedirOldGiveShare()) : 1.f)), Impact.Location);
 		}
 	}
 
@@ -5221,7 +5221,8 @@ void UAedirBalanceComponent::UpdateStumbleWalk(float DeltaTime)
 	const FVector Way = CharacterOwner->GetActorTransform().TransformVectorNoScale(FVector(LeanDirection.X, LeanDirection.Y, 0.f)).GetSafeNormal2D();
 	// At least this fast the way it goes over, whatever else the legs were doing; quicker than that it may go.
 	const bool bUnfelled = StumbleWorld && StumbleWorld->GetTimeSeconds() < UnfelledUntil;
-	const float Wanted = StumbleWalkSpeed * FMath::Lerp(StumbleWalkMinShare, 1.f, Share) * Fade * (bUnfelled ? UnfelledStumbleShare : 1.f);
+	const float Wanted = StumbleWalkSpeed * FMath::Lerp(StumbleWalkMinShare, 1.f, Share) * Fade * (bUnfelled ? UnfelledStumbleShare : 1.f)
+		* (StumbleWorld && StumbleWorld->GetTimeSeconds() - SoftBlowTime < StumbleWalkSeconds ? FMath::Lerp(SoftStumbleShare, 1.f, AedirOldGiveShare()) : 1.f);
 	const float Along = static_cast<float>(FVector::DotProduct(Movement->Velocity, Way));
 	// The legs walk it, so they are not braking against it, and are hurried on where they lag behind.
 	CharacterOwner->AddMovementInput(Way, FMath::Clamp(Wanted / FMath::Max(Movement->GetMaxSpeed(), 1.f), 0.f, 1.f));

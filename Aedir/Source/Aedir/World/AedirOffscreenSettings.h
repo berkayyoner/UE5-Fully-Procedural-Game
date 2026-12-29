@@ -272,4 +272,16 @@ public:
 
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Offscreen|Body", meta=(ClampMin="0", ClampMax="1"))
 	float DecayTintShare = 0.55f;
+
+	// A body that comes back lying is laid with its hips this far over the ground (cm) and let settle from there.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Offscreen|Body", meta=(ClampMin="5.0", Units="cm"))
+	float LayLiftCm = 22.f;
+
+	// One nobody has seen lying yet lies on its back or its face, turned over from there by this many degrees either way.
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Offscreen|Body", meta=(Units="deg"))
+	FVector2D LayRollDegreesMinMax = FVector2D(-50.f, 50.f);
+
+	// How long a body is waited for to go limp before it is left as it is (s).
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category="Aedir|Offscreen|Body", meta=(ClampMin="0.1", Units="s"))
+	float LayWaitSeconds = 2.f;
 };

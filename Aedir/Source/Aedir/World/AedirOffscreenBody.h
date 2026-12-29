@@ -84,6 +84,13 @@ struct AEDIR_API FAedirOffscreenBody
 	// The ground at a place: of what lies under and over it the nearest to its own height; false where there is none.
 	static bool FindGround(const UWorld* World, const FVector& Near, FVector& OutGround, FVector& OutNormal, const AActor* Ignore = nullptr, class UPhysicalMaterial** OutMaterial = nullptr);
 
+	// How a body lies: from its hips to its head and the way its belly faces, both of length 1; false without those bones.
+	static bool ReadLie(const AAedirNpc& Npc, FVector& OutHead, FVector& OutBelly);
+
+	// Lays a body gone limp down where its record has it, as it lay before, or on its back or face when nobody has seen it
+	// lying: it is turned over whole about its hips instead of dropping from its feet.
+	static bool LayDown(AAedirNpc& Npc, const FAedirOffscreenRecord& Record);
+
 	// The land under or over a place, past roofs and trees: where somebody walking far off goes; false where there is none.
 	static bool FindLand(const UWorld* World, const FVector& Near, FVector& OutGround);
 };

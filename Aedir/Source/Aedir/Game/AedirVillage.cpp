@@ -2149,16 +2149,17 @@ void UAedirVillageSubsystem::AddRidges(const FVector2D& Middle, const FVector2D&
 	Earth->CreateMeshSection(0, Verts, Tris, Normals, UVs, TArray<FColor>(), Tangents, true);
 	if (!TilledMaterial)
 	{
-		// The rammed floor's material with the scan of dark wet earth on it.
+		// The rammed floor's material with dark turned earth on it.
 		TilledMaterial = AedirScannedMaterial::Make(Village, TEXT("EarthFloor"), true);
 		if (UMaterialInstanceDynamic* Look = Cast<UMaterialInstanceDynamic>(TilledMaterial))
 		{
-			for (const TCHAR* Map : { TEXT("BaseColor"), TEXT("Normal") })
+			if (UTexture* Dark = LoadObject<UTexture>(nullptr, TEXT("/Game/Aedir/Megascans/TilledEarth/T_TilledEarth_BaseColor.T_TilledEarth_BaseColor"), nullptr, LOAD_NoWarn | LOAD_Quiet))
 			{
-				if (UTexture* Scan = LoadObject<UTexture>(nullptr, *FString::Printf(TEXT("/Game/Aedir/Megascans/MuddyGround/T_MuddyGround_%s.T_MuddyGround_%s"), Map, Map), nullptr, LOAD_NoWarn | LOAD_Quiet))
-				{
-					Look->SetTextureParameterValue(Map, Scan);
-				}
+				Look->SetTextureParameterValue(TEXT("BaseColor"), Dark);
+			}
+			if (UTexture* Clods = LoadObject<UTexture>(nullptr, TEXT("/Game/Aedir/Megascans/MuddyGround/T_MuddyGround_Normal.T_MuddyGround_Normal"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+			{
+				Look->SetTextureParameterValue(TEXT("Normal"), Clods);
 			}
 		}
 	}

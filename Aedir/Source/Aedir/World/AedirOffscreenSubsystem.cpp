@@ -26,6 +26,7 @@
 #include "Wounds/AedirBloodSubsystem.h"
 #include "Wounds/AedirWoundComponent.h"
 
+static TAutoConsoleVariable<int32> CVarAedirOffscreenLay(TEXT("aedir.OffscreenLay"), 0, TEXT("A body made of somebody dead or down off-screen is laid on the ground as it lay (1), instead of dropping from its feet (0)."));
 static TAutoConsoleVariable<int32> CVarAedirOffscreenLog(TEXT("aedir.OffscreenLog"), 0, TEXT("Logs what the people kept as records off-screen do: becoming records and bodies, meeting, blows, running, falling, dying, traces laid (1)."));
 
 namespace
@@ -293,6 +294,7 @@ void UAedirOffscreenSubsystem::Tick(float DeltaTime)
 	// Bodies are made and put away outside the budget: they are the bodies' own cost, a few a frame at the most.
 	const double BodiesStart = FPlatformTime::Seconds();
 	ChangeBodies();
+	LayBodies();
 	const double BodiesSeconds = FPlatformTime::Seconds() - BodiesStart;
 
 	double Mark = FPlatformTime::Seconds();
@@ -490,6 +492,22 @@ int32 UAedirOffscreenSubsystem::TakeIntoRecord(AAedirNpc* Npc)
 	return Id;
 }
 
+void UAedirOffscreenSubsystem::LayBodies()
+{
+	const double Now = ToLay.IsEmpty() ? 0.0 : GetWorld()->GetTimeSeconds();
+	for (auto It = ToLay.CreateIterator(); It; ++It)
+	{
+		AAedirNpc* Npc = GetBody(It.Key());
+		const FAedirOffscreenRecord* Record = FindRecord(It.Key());
+		const bool bLaid = Npc && Record && Npc->Balance && Npc->Balance->IsRagdoll() && FAedirOffscreenBody::LayDown(*Npc, *Record);
+		if (bLaid || !Npc || !Record || Now > It.Value())
+		{
+			UE_CLOG(OffscreenLogOn() && Record, LogAedir, Log, TEXT("[Offscreen] %s (%d) %s"), *Record->Name, Record->Id, bLaid ? TEXT("is laid down where it lay") : TEXT("did not go limp and is left as it is"));
+			It.RemoveCurrent();
+		}
+	}
+}
+
 AAedirNpc* UAedirOffscreenSubsystem::MakeIntoBody(int32 Id)
 {
 	FAedirOffscreenRecord* Record = FindRecord(Id);
@@ -511,6 +529,10 @@ AAedirNpc* UAedirOffscreenSubsystem::MakeIntoBody(int32 Id)
 		? EAedirOffscreenState::Routine : Record->State;
 	Bodies.Add(Id, Npc);
 	RecordOfBody.Add(Npc, Id);
+	if (CVarAedirOffscreenLay.GetValueOnGameThread() != 0 && !Record->IsStanding())
+	{
+		ToLay.Add(Id, GetWorld()->GetTimeSeconds() + UAedirOffscreenSettings::Get().LayWaitSeconds);
+	}
 	UE_CLOG(OffscreenLogOn(), LogAedir, Log, TEXT("[Offscreen] %s (%d) becomes a body at %s: %s, health %.1f, blood %.2f, %d wounds"),
 		*Record->Name, Id, *Npc->GetActorLocation().ToCompactString(), OffscreenStateName(Record->State), Record->Health, Record->Blood, Record->Wounds.Num());
 	return Npc;
